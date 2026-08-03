@@ -5,182 +5,18 @@
 //! in a floating-point texture, exact non-zero winding, and analytic quadratic
 //! closest-point antialiasing in the fragment shader.
 
-use std::{collections::HashMap, sync::Arc, time::Instant};
+use std::{sync::Arc, time::Instant};
 
+use analytic_outline::OutlineStore;
 use anyhow::{Result, bail};
 use bytemuck::{Pod, Zeroable};
 use glow::{HasContext as _, PixelUnpackData};
 use text_render_core::{
     FontData, FrameMetrics, Layout, RendererInfo, ResourceKind, ResourceLedger,
 };
-use ttf_parser::{GlyphId, OutlineBuilder};
 
 const SEGMENT_TEXTURE_WIDTH: usize = 1024;
 const AA_PAD_PX: f32 = 2.0;
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
-struct Segment {
-    // Two RGBA32F texels. `kind` is 0 for a line and 1 for a quadratic.
-    p0_p1: [f32; 4],
-    p2_kind: [f32; 4],
-}
-
-impl Segment {
-    fn line(p0: [f32; 2], p1: [f32; 2]) -> Self {
-        Self {
-            p0_p1: [p0[0], p0[1], p1[0], p1[1]],
-            p2_kind: [p1[0], p1[1], 0.0, 0.0],
-        }
-    }
-
-    fn quadratic(p0: [f32; 2], control: [f32; 2], p2: [f32; 2]) -> Self {
-        Self {
-            p0_p1: [p0[0], p0[1], control[0], control[1]],
-            p2_kind: [p2[0], p2[1], 1.0, 0.0],
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct GlyphOutline {
-    segment_start: usize,
-    segment_count: usize,
-    bounds: [f32; 4],
-}
-
-#[derive(Default)]
-struct OutlineCollector {
-    segments: Vec<Segment>,
-    current: Option<[f32; 2]>,
-    contour_start: Option<[f32; 2]>,
-    cubic_segments: usize,
-}
-
-impl OutlineCollector {
-    fn point(x: f32, y: f32) -> [f32; 2] {
-        [x, y]
-    }
-
-    fn finish_contour(&mut self) {
-        if let (Some(current), Some(start)) = (self.current, self.contour_start)
-            && current != start
-        {
-            self.segments.push(Segment::line(current, start));
-        }
-        self.current = None;
-        self.contour_start = None;
-    }
-}
-
-impl OutlineBuilder for OutlineCollector {
-    fn move_to(&mut self, x: f32, y: f32) {
-        self.finish_contour();
-        let point = Self::point(x, y);
-        self.current = Some(point);
-        self.contour_start = Some(point);
-    }
-
-    fn line_to(&mut self, x: f32, y: f32) {
-        let next = Self::point(x, y);
-        if let Some(current) = self.current {
-            self.segments.push(Segment::line(current, next));
-        }
-        self.current = Some(next);
-    }
-
-    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
-        let next = Self::point(x, y);
-        if let Some(current) = self.current {
-            self.segments
-                .push(Segment::quadratic(current, Self::point(x1, y1), next));
-        }
-        self.current = Some(next);
-    }
-
-    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
-        // CFF outlines are not part of the TrueType glyf format, but gracefully
-        // split them for font inspection. The comparison labels this limitation.
-        let Some(p0) = self.current else { return };
-        let p1 = Self::point(x1, y1);
-        let p2 = Self::point(x2, y2);
-        let p3 = Self::point(x, y);
-        let mut previous = p0;
-        for step in 1..=8 {
-            let t0 = (step - 1) as f32 / 8.0;
-            let t1 = step as f32 / 8.0;
-            let a = cubic_point(p0, p1, p2, p3, t0);
-            let b = cubic_point(p0, p1, p2, p3, (t0 + t1) * 0.5);
-            let c = cubic_point(p0, p1, p2, p3, t1);
-            let control = [
-                2.0 * b[0] - 0.5 * (a[0] + c[0]),
-                2.0 * b[1] - 0.5 * (a[1] + c[1]),
-            ];
-            self.segments.push(Segment::quadratic(previous, control, c));
-            previous = c;
-        }
-        self.cubic_segments += 1;
-        self.current = Some(p3);
-    }
-
-    fn close(&mut self) {
-        self.finish_contour();
-    }
-}
-
-fn cubic_point(p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], p3: [f32; 2], t: f32) -> [f32; 2] {
-    let u = 1.0 - t;
-    [
-        u * u * u * p0[0] + 3.0 * u * u * t * p1[0] + 3.0 * u * t * t * p2[0] + t * t * t * p3[0],
-        u * u * u * p0[1] + 3.0 * u * u * t * p1[1] + 3.0 * u * t * t * p2[1] + t * t * t * p3[1],
-    ]
-}
-
-struct OutlineStore {
-    segments: Vec<Segment>,
-    glyphs: HashMap<u16, GlyphOutline>,
-    cubic_segments: usize,
-}
-
-impl OutlineStore {
-    fn build(font: &FontData, glyph_ids: impl IntoIterator<Item = u16>) -> Self {
-        let face = font.face();
-        let mut unique: Vec<u16> = glyph_ids.into_iter().collect();
-        unique.sort_unstable();
-        unique.dedup();
-        let mut segments = Vec::new();
-        let mut glyphs = HashMap::with_capacity(unique.len());
-        let mut cubic_segments = 0;
-        for id in unique {
-            let start = segments.len();
-            let mut collector = OutlineCollector::default();
-            let bounds = face.outline_glyph(GlyphId(id), &mut collector);
-            collector.finish_contour();
-            cubic_segments += collector.cubic_segments;
-            segments.extend_from_slice(&collector.segments);
-            if let Some(bounds) = bounds {
-                glyphs.insert(
-                    id,
-                    GlyphOutline {
-                        segment_start: start,
-                        segment_count: collector.segments.len(),
-                        bounds: [
-                            f32::from(bounds.x_min),
-                            f32::from(bounds.y_min),
-                            f32::from(bounds.x_max - bounds.x_min),
-                            f32::from(bounds.y_max - bounds.y_min),
-                        ],
-                    },
-                );
-            }
-        }
-        Self {
-            segments,
-            glyphs,
-            cubic_segments,
-        }
-    }
-}
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -474,35 +310,3 @@ void main(){int winding=0;float distanceToEdge=1e30;
   else{float qa=p0.y-2.0*p1.y+p2.y;float qb=2.0*(p1.y-p0.y);float qc=p0.y-v_point.y;vec2 roots;int n=quadraticRoots(qa,qb,qc,roots);crossing(roots.x,p0,p1,p2,winding);if(n>1)crossing(roots.y,p0,p1,p2,winding);distanceToEdge=min(distanceToEdge,quadDistance(v_point,p0,p1,p2));}}
  float signedPixels=(winding!=0?1.0:-1.0)*distanceToEdge*v_scale;float coverage=clamp(signedPixels+0.5,0.0,1.0);color=vec4(vec3(0.92),coverage);}
 "#;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn collector_closes_contours_and_preserves_quadratics() {
-        let mut collector = OutlineCollector::default();
-        collector.move_to(0.0, 0.0);
-        collector.quad_to(5.0, 10.0, 10.0, 0.0);
-        collector.close();
-        assert_eq!(collector.segments.len(), 2);
-        assert_eq!(collector.segments[0].p2_kind[2], 1.0);
-        assert_eq!(collector.segments[1].p2_kind[2], 0.0);
-    }
-
-    #[test]
-    fn compound_glyph_produces_multiple_contours() {
-        let path = [
-            "/usr/share/fonts/TTF/DejaVuSans.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        ]
-        .into_iter()
-        .find(|path| std::path::Path::new(path).is_file());
-        let Some(path) = path else { return };
-        let font = FontData::load(path, 0).unwrap();
-        let face = font.face();
-        let id = face.glyph_index('Å').unwrap().0;
-        let store = OutlineStore::build(&font, [id]);
-        assert!(store.glyphs[&id].segment_count > 10);
-    }
-}

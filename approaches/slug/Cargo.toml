@@ -6,9 +6,8 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+analytic-outline = { path = "../../crates/analytic-outline" }
 anyhow.workspace = true
 bytemuck.workspace = true
 glow.workspace = true
 text-render-core = { path = "../../crates/text-render-core" }
-ttf-parser.workspace = true
-
