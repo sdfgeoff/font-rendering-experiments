@@ -365,7 +365,6 @@ impl SdfRenderer {
             triangles: self.instances.len() * 2,
             gpu_bytes: self.ledger.gpu_bytes(),
             gpu_elapsed: timer.latest(),
-            ..FrameMetrics::default()
         }
     }
 }
