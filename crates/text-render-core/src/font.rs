@@ -46,7 +46,7 @@ impl FontData {
                 .filter(|name| name.name_id == wanted_id)
                 .find_map(|name| name.to_string())
         })
-            .unwrap_or_else(|| "Unknown font".to_owned());
+        .unwrap_or_else(|| "Unknown font".to_owned());
         let summary = FontSummary {
             family,
             glyph_count: face.number_of_glyphs(),
