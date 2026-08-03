@@ -12,9 +12,11 @@ eframe = { version = "0.35", default-features = false, features = ["default_font
 egui_glow = "0.35"
 glow.workspace = true
 sdf-renderer = { path = "../approaches/sdf" }
+slug-renderer = { path = "../approaches/slug" }
 text-render-core = { path = "../crates/text-render-core" }
 
 [dev-dependencies]
 glutin = "0.32"
 glutin-winit = "0.5"
 winit = "0.30"
+ttf-parser.workspace = true

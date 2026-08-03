@@ -8,6 +8,7 @@ use anyhow::{Context as _, Result, bail};
 use bitmap_renderer::BitmapRenderer;
 use eframe::{egui, glow, glow::HasContext as _};
 use sdf_renderer::SdfRenderer;
+use slug_renderer::SlugRenderer;
 use text_render_core::{FontData, FrameMetrics, Layout, LayoutEngine, LayoutOptions, Workload};
 
 const DEFAULT_FONT_CANDIDATES: &[&str] = &[
@@ -74,6 +75,8 @@ struct LabApp {
     bitmap_metrics: Arc<Mutex<FrameMetrics>>,
     sdf: Arc<Mutex<SdfRenderer>>,
     sdf_metrics: Arc<Mutex<FrameMetrics>>,
+    slug: Arc<Mutex<SlugRenderer>>,
+    slug_metrics: Arc<Mutex<FrameMetrics>>,
 }
 
 impl LabApp {
@@ -98,6 +101,7 @@ impl LabApp {
         let (layout, layout_micros) = build_layout(&font, &workloads[0]);
         let bitmap = Arc::new(Mutex::new(BitmapRenderer::new(gl.clone(), &font, &layout)?));
         let sdf = Arc::new(Mutex::new(SdfRenderer::new(gl.clone(), &font, &layout)?));
+        let slug = Arc::new(Mutex::new(SlugRenderer::new(gl.clone(), &font, &layout)?));
         Ok(Self {
             _gl: gl,
             gl_summary,
@@ -111,6 +115,8 @@ impl LabApp {
             bitmap_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
             sdf,
             sdf_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
+            slug,
+            slug_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
         })
     }
 
@@ -127,6 +133,11 @@ impl LabApp {
             self.sdf
                 .lock()
                 .expect("SDF renderer lock poisoned")
+                .prepare(&self.font, &self.layout)
+                .expect("validated font should remain renderable");
+            self.slug
+                .lock()
+                .expect("direct-curve renderer lock poisoned")
                 .prepare(&self.font, &self.layout)
                 .expect("validated font should remain renderable");
         }
@@ -200,9 +211,26 @@ impl eframe::App for LabApp {
                     "{} glyph quads · {} draw",
                     metrics.glyphs, metrics.draw_calls
                 ));
+                ui.separator();
+                ui.heading(SlugRenderer::info().name);
+                ui.small(SlugRenderer::info().description);
+                let metrics = self
+                    .slug_metrics
+                    .lock()
+                    .expect("direct-curve metrics lock poisoned")
+                    .clone();
+                ui.label(format!(
+                    "{:.3} ms CPU submit",
+                    metrics.cpu_submit.as_secs_f64() * 1000.0
+                ));
+                ui.label(format!("{} KiB VRAM", metrics.gpu_bytes / 1024));
+                ui.label(format!(
+                    "{} glyph quads · {} draw",
+                    metrics.glyphs, metrics.draw_calls
+                ));
             });
             columns[1].vertical(|ui| {
-                ui.columns(2, |renderers| {
+                ui.columns(3, |renderers| {
                     renderer_panel(
                         &mut renderers[0],
                         "Bitmap atlas",
@@ -215,6 +243,13 @@ impl eframe::App for LabApp {
                         "SDF atlas",
                         self.sdf.clone(),
                         self.sdf_metrics.clone(),
+                        |renderer, viewport| renderer.render(viewport),
+                    );
+                    renderer_panel(
+                        &mut renderers[2],
+                        "Slug-style direct curves",
+                        self.slug.clone(),
+                        self.slug_metrics.clone(),
                         |renderer, viewport| renderer.render(viewport),
                     );
                 });

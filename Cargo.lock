@@ -2233,6 +2233,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "slug-renderer"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "glow",
+ "text-render-core",
+ "ttf-parser",
+]
+
+[[package]]
 name = "smallvec"
 version = "1.15.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2381,7 +2392,9 @@ dependencies = [
  "glutin",
  "glutin-winit",
  "sdf-renderer",
+ "slug-renderer",
  "text-render-core",
+ "ttf-parser",
  "winit",
 ]
 

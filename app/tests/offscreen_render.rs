@@ -10,7 +10,8 @@ use glutin::{
 };
 use glutin_winit::DisplayBuilder;
 use sdf_renderer::SdfRenderer;
-use text_render_core::{FontData, LayoutEngine, LayoutOptions, Workload};
+use slug_renderer::SlugRenderer;
+use text_render_core::{FontData, GlyphInstance, Layout, LayoutEngine, LayoutOptions, Workload};
 use winit::event_loop::EventLoop;
 #[cfg(target_os = "linux")]
 use winit::platform::x11::EventLoopBuilderExtX11 as _;
@@ -19,7 +20,7 @@ const WIDTH: usize = 512;
 const HEIGHT: usize = 512;
 
 #[test]
-fn bitmap_and_sdf_render_visible_pixels_offscreen() {
+fn all_renderers_produce_valid_pixels_offscreen() {
     let Some(font_path) = find_test_font() else {
         eprintln!("skipping off-screen render: no system test font found");
         return;
@@ -79,12 +80,53 @@ fn bitmap_and_sdf_render_visible_pixels_offscreen() {
     });
     assert_visible_output("SDF", &sdf_pixels);
 
+    let slug = SlugRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let slug_pixels = render_and_read(&gl, || {
+        slug.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("direct curves", &slug_pixels);
+
     // A missing or partial texture upload produces a dramatically sparse frame.
     let bitmap_covered = covered_pixel_count(&bitmap_pixels);
     let sdf_covered = covered_pixel_count(&sdf_pixels);
+    let slug_covered = covered_pixel_count(&slug_pixels);
     assert!(
         sdf_covered > bitmap_covered / 3 && sdf_covered < bitmap_covered * 3,
         "SDF coverage {sdf_covered} is implausible versus bitmap coverage {bitmap_covered}"
+    );
+    assert!(
+        slug_covered > bitmap_covered / 3 && slug_covered < bitmap_covered * 3,
+        "direct-curve coverage {slug_covered} is implausible versus bitmap coverage {bitmap_covered}"
+    );
+
+    let face = font.face();
+    let glyph_id = face.glyph_index('O').unwrap().0;
+    let bounds = face
+        .glyph_bounding_box(ttf_parser::GlyphId(glyph_id))
+        .unwrap();
+    let glyph_px = 300.0;
+    let glyph_x = 70.0;
+    let baseline_y = 400.0;
+    let hole_layout = Layout {
+        glyphs: vec![GlyphInstance {
+            glyph_id,
+            x: glyph_x,
+            baseline_y,
+            px: glyph_px,
+        }],
+        ..Layout::default()
+    };
+    let hole_renderer = SlugRenderer::new(gl.clone(), &font, &hole_layout).unwrap();
+    let hole_pixels = render_and_read(&gl, || {
+        hole_renderer.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    let scale = glyph_px / f32::from(font.summary().units_per_em);
+    let center_x = glyph_x + f32::from(bounds.x_min + bounds.x_max) * 0.5 * scale;
+    let center_y = baseline_y - f32::from(bounds.y_min + bounds.y_max) * 0.5 * scale;
+    assert_eq!(
+        alpha_at_screen_point(&hole_pixels, center_x, center_y),
+        0,
+        "direct-curve non-zero winding must preserve the counter of O"
     );
 }
 
@@ -126,6 +168,12 @@ fn assert_visible_output(name: &str, pixels: &[u8]) {
 
 fn covered_pixel_count(pixels: &[u8]) -> usize {
     pixels.chunks_exact(4).filter(|pixel| pixel[3] > 8).count()
+}
+
+fn alpha_at_screen_point(pixels: &[u8], x: f32, y: f32) -> u8 {
+    let x = (x.round() as usize).min(WIDTH - 1);
+    let y = (y.round() as usize).min(HEIGHT - 1);
+    pixels[((HEIGHT - 1 - y) * WIDTH + x) * 4 + 3]
 }
 
 fn find_test_font() -> Option<&'static Path> {
