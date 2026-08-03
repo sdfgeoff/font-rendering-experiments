@@ -154,7 +154,7 @@ impl LabApp {
             .expect("validated font should remain renderable");
         self.slug
             .lock()
-            .expect("direct-curve renderer lock poisoned")
+            .expect("Slug renderer lock poisoned")
             .prepare(&self.font, &self.layout)
             .expect("validated font should remain renderable");
         self.hybrid
@@ -248,7 +248,7 @@ impl eframe::App for LabApp {
                 ui.heading("Visible renderers");
                 ui.checkbox(&mut self.visible_renderers[0], "Bitmap");
                 ui.checkbox(&mut self.visible_renderers[1], "SDF");
-                ui.checkbox(&mut self.visible_renderers[2], "Slug-style");
+                ui.checkbox(&mut self.visible_renderers[2], "Slug bands");
                 ui.checkbox(&mut self.visible_renderers[3], "Cell-seeded");
                 ui.separator();
                 ui.heading("Current input");
@@ -297,7 +297,7 @@ impl eframe::App for LabApp {
                 let metrics = self
                     .slug_metrics
                     .lock()
-                    .expect("direct-curve metrics lock poisoned")
+                    .expect("Slug metrics lock poisoned")
                     .clone();
                 ui.label(format!(
                     "{:.3} ms CPU submit",
@@ -371,7 +371,7 @@ impl eframe::App for LabApp {
                         if self.visible_renderers[2] {
                             renderer_panel(
                                 &mut renderers[column],
-                                "Slug-style direct curves",
+                                "Slug bands",
                                 self.slug.clone(),
                                 self.slug_metrics.clone(),
                                 |renderer, viewport| renderer.render(viewport),

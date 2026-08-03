@@ -1,12 +1,14 @@
 # GPU Text Rendering Lab
 
-An experimental Rust/`glow` laboratory for comparing GPU text rendering methods from a common TTF input and identical workloads. The project will compare a bitmap baseline, SDF, a Slug-inspired direct-curve method, and a new hybrid analytic method.
+An experimental Rust/`glow` laboratory for comparing GPU text rendering methods from a common TTF input and identical workloads. The project compares a bitmap baseline, SDF, a Slug band implementation, and a new hybrid analytic method.
+
+See [RESULTS.md](RESULTS.md) for the algorithm, reproducible benchmark, quality evidence, and current trade-offs.
 
 ## Implemented approaches
 
 1. `approaches/bitmap`: a conventional 48 px grayscale alpha atlas. It uses one `R8` texture, a compact 32-byte instance per visible glyph, and one instanced draw. It is intentionally resolution-dependent and exposes blur at large scales as a baseline.
 2. `approaches/sdf`: a 64 px single-channel signed-distance atlas built with an exact Euclidean distance transform and shaded with `fwidth`-based screen-space antialiasing. Its padded fields cost more atlas memory but preserve edges over a wider scale range.
-3. `approaches/slug`: a clean-room Slug-inspired direct-curve baseline. It stores each unique TTF line/quadratic once in an `RGBA32F` texture, evaluates exact non-zero winding and analytic closest-point roots in the fragment shader, and submits one tight instanced quad per visible glyph. It is resolution-independent; OpenType CFF cubics currently use documented quadratic subdivision.
+3. `approaches/slug`: a paper/reference-guided implementation of Eric Lengyel's Slug algorithm. It selects sorted curves from 16 horizontal and vertical bands, analytically integrates coverage along both pixel axes, and submits one tight instanced quad per visible glyph. The implementation credits and links the public reference shaders in its source. It is resolution-independent for TrueType quadratics; OpenType CFF cubics currently use documented quadratic subdivision.
 4. `approaches/hybrid`: the new cell-seeded analytic coverage method. It adds a compact 4×4 winding/edge grid per unique glyph so interior fragments avoid curve work and boundary fragments inspect only nearby edges while retaining analytic, resolution-independent coverage.
 
 The comparison shell loads a TTF, builds deterministic size-ladder and large Lorem Ipsum workloads, initializes a `glow` OpenGL context, and reports the GL implementation plus common input metrics.
@@ -16,6 +18,7 @@ The comparison shell loads a TTF, builds deterministic size-ladder and large Lor
 ```sh
 cargo run --release -p text-render-lab
 cargo run --release -p text-render-lab -- --font /path/to/font.ttf
+cargo run --release -p text-render-lab --bin benchmark
 ```
 
 The default font search covers common Linux, macOS, and Windows locations.

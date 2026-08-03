@@ -1,6 +1,6 @@
 # Cell-seeded analytic coverage
 
-This is the new experimental method in the comparison. It retains the exact TTF quadratic outline used by the Slug-style renderer while reducing fragment work with a small object-space acceleration structure.
+This is the new experimental method in the comparison. It retains the exact TTF quadratic outline used by the Slug renderer while using a different object-space acceleration structure.
 
 ## Encoding
 
@@ -19,7 +19,7 @@ All data is resolution-independent. Text scaling never rebuilds an atlas or outl
 4. Solve the quadratic closest-point cubic and evaluate edge distance only for the same local list.
 5. Convert signed distance to one-pixel coverage.
 
-An interior or exterior cell with no nearby boundary does no curve solving. Boundary fragments usually inspect substantially fewer curves than the full-outline Slug-style baseline.
+An interior or exterior cell with no nearby boundary does no curve solving. Boundary fragments inspect only the candidates assigned to their 4×4 cell; the Slug baseline instead integrates crossings from horizontal and vertical bands.
 
 ## Trade-offs
 

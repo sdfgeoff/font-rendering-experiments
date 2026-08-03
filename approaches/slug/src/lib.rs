@@ -1,16 +1,20 @@
-//! Clean-room Slug-inspired direct quadratic renderer.
+//! Slug band renderer, adapted from Eric Lengyel's public reference shaders.
 //!
-//! This is not the proprietary Slug algorithm. It provides the comparison's
-//! direct-curve reference: a tight quad per glyph, shared TTF outline segments
-//! in a floating-point texture, exact non-zero winding, and analytic quadratic
-//! closest-point antialiasing in the fragment shader.
+//! Each glyph uses one tight quad. Horizontal and vertical object-space bands
+//! select sorted lists of original quadratic outline curves. The fragment
+//! shader analytically integrates coverage along both pixel axes and combines
+//! the two estimates using the reference Slug weighting rule.
+//!
+//! Algorithm: <https://jcgt.org/published/0006/02/02/>
+//! Reference shaders: <https://github.com/EricLengyel/Slug>
 
 use std::{
+    collections::HashMap,
     sync::{Arc, Mutex},
     time::Instant,
 };
 
-use analytic_outline::OutlineStore;
+use analytic_outline::{GlyphOutline, OutlineStore, Segment};
 use anyhow::{Result, bail};
 use bytemuck::{Pod, Zeroable};
 use gl_timer::GpuTimer;
@@ -19,15 +23,165 @@ use text_render_core::{
     FontData, FrameMetrics, Layout, RendererInfo, ResourceKind, ResourceLedger,
 };
 
-const SEGMENT_TEXTURE_WIDTH: usize = 1024;
+const TEXTURE_WIDTH: usize = 1024;
+const BAND_COUNT: usize = 16;
 const AA_PAD_PX: f32 = 2.0;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct BandMeta {
+    index_start: f32,
+    index_count: f32,
+}
+
+#[derive(Clone, Copy)]
+struct BandedGlyph {
+    outline: GlyphOutline,
+    horizontal_start: usize,
+    vertical_start: usize,
+}
+
+struct BandStore {
+    outline: OutlineStore,
+    glyphs: HashMap<u16, BandedGlyph>,
+    bands: Vec<BandMeta>,
+    indices: Vec<f32>,
+}
+
+impl BandStore {
+    fn build(font: &FontData, glyph_ids: impl IntoIterator<Item = u16>) -> Self {
+        let mut ids: Vec<u16> = glyph_ids.into_iter().collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let outline = OutlineStore::build(font, ids.iter().copied());
+        let epsilon = f32::from(font.summary().units_per_em) / 1024.0;
+        let mut glyphs = HashMap::with_capacity(ids.len());
+        let mut bands = Vec::new();
+        let mut indices = Vec::new();
+
+        for id in ids {
+            let Some(glyph) = outline.glyphs.get(&id).copied() else {
+                continue;
+            };
+            if glyph.segment_count == 0 {
+                continue;
+            }
+            let horizontal_start = bands.len();
+            build_axis_bands(
+                &outline,
+                glyph,
+                Axis::Horizontal,
+                epsilon,
+                &mut bands,
+                &mut indices,
+            );
+            let vertical_start = bands.len();
+            build_axis_bands(
+                &outline,
+                glyph,
+                Axis::Vertical,
+                epsilon,
+                &mut bands,
+                &mut indices,
+            );
+            glyphs.insert(
+                id,
+                BandedGlyph {
+                    outline: glyph,
+                    horizontal_start,
+                    vertical_start,
+                },
+            );
+        }
+        Self {
+            outline,
+            glyphs,
+            bands,
+            indices,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Axis {
+    Horizontal,
+    Vertical,
+}
+
+fn build_axis_bands(
+    store: &OutlineStore,
+    glyph: GlyphOutline,
+    axis: Axis,
+    epsilon: f32,
+    bands: &mut Vec<BandMeta>,
+    indices: &mut Vec<f32>,
+) {
+    let dimension = match axis {
+        Axis::Horizontal => glyph.bounds[3],
+        Axis::Vertical => glyph.bounds[2],
+    }
+    .max(1.0);
+    let origin = match axis {
+        Axis::Horizontal => glyph.bounds[1],
+        Axis::Vertical => glyph.bounds[0],
+    };
+    let segments = &store.segments[glyph.segment_start..glyph.segment_start + glyph.segment_count];
+
+    for band in 0..BAND_COUNT {
+        let band_min = origin + dimension * band as f32 / BAND_COUNT as f32;
+        let band_max = origin + dimension * (band + 1) as f32 / BAND_COUNT as f32;
+        let mut selected: Vec<(usize, f32)> = segments
+            .iter()
+            .enumerate()
+            .filter_map(|(local_index, segment)| {
+                let bounds = segment.control_bounds();
+                let (segment_min, segment_max, sort_key, parallel) = match axis {
+                    Axis::Horizontal => (
+                        bounds[1],
+                        bounds[3],
+                        bounds[2],
+                        is_axis_parallel(*segment, Axis::Horizontal),
+                    ),
+                    Axis::Vertical => (
+                        bounds[0],
+                        bounds[2],
+                        bounds[3],
+                        is_axis_parallel(*segment, Axis::Vertical),
+                    ),
+                };
+                (!parallel
+                    && segment_max >= band_min - epsilon
+                    && segment_min <= band_max + epsilon)
+                    .then_some((glyph.segment_start + local_index, sort_key))
+            })
+            .collect();
+        selected.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let index_start = indices.len();
+        indices.extend(selected.into_iter().map(|(index, _)| index as f32));
+        bands.push(BandMeta {
+            index_start: index_start as f32,
+            index_count: (indices.len() - index_start) as f32,
+        });
+    }
+}
+
+fn is_axis_parallel(segment: Segment, axis: Axis) -> bool {
+    let p0 = segment.p0();
+    let p1 = segment.control();
+    let p2 = segment.p2();
+    match axis {
+        Axis::Horizontal => p0[1] == p1[1] && p1[1] == p2[1],
+        Axis::Vertical => p0[0] == p1[0] && p1[0] == p2[0],
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Instance {
     screen_rect: [f32; 4],
     local_rect: [f32; 4],
-    segment_info: [f32; 4],
+    band_info: [f32; 4],
+    glyph_bounds: [f32; 4],
 }
 
 pub struct SlugRenderer {
@@ -35,49 +189,54 @@ pub struct SlugRenderer {
     program: glow::Program,
     vao: glow::VertexArray,
     buffer: glow::Buffer,
-    texture: glow::Texture,
-    store: OutlineStore,
+    textures: [glow::Texture; 3],
+    store: BandStore,
     instances: Vec<Instance>,
     ledger: ResourceLedger,
-    texture_height: usize,
     prepare_micros: u128,
     timer: Mutex<GpuTimer>,
 }
 
 impl SlugRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
-        let store = OutlineStore::build(font, layout.glyphs.iter().map(|glyph| glyph.glyph_id));
-        let (program, vao, buffer, texture) = unsafe {
+        let store = BandStore::build(font, layout.glyphs.iter().map(|glyph| glyph.glyph_id));
+        let (program, vao, buffer, textures) = unsafe {
             let program = create_program(&gl)?;
             let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
             let buffer = gl.create_buffer().map_err(anyhow::Error::msg)?;
-            let texture = gl.create_texture().map_err(anyhow::Error::msg)?;
+            let textures = [
+                gl.create_texture().map_err(anyhow::Error::msg)?,
+                gl.create_texture().map_err(anyhow::Error::msg)?,
+                gl.create_texture().map_err(anyhow::Error::msg)?,
+            ];
             gl.bind_vertex_array(Some(vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-            for location in 0..3 {
+            for location in 0..4 {
                 gl.enable_vertex_attrib_array(location);
                 gl.vertex_attrib_pointer_f32(
                     location,
                     4,
                     glow::FLOAT,
                     false,
-                    48,
+                    size_of::<Instance>() as i32,
                     location as i32 * 16,
                 );
                 gl.vertex_attrib_divisor(location, 1);
             }
-            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-            gl.tex_parameter_i32(
-                glow::TEXTURE_2D,
-                glow::TEXTURE_MIN_FILTER,
-                glow::NEAREST as i32,
-            );
-            gl.tex_parameter_i32(
-                glow::TEXTURE_2D,
-                glow::TEXTURE_MAG_FILTER,
-                glow::NEAREST as i32,
-            );
-            (program, vao, buffer, texture)
+            for texture in textures {
+                gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D,
+                    glow::TEXTURE_MIN_FILTER,
+                    glow::NEAREST as i32,
+                );
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D,
+                    glow::TEXTURE_MAG_FILTER,
+                    glow::NEAREST as i32,
+                );
+            }
+            (program, vao, buffer, textures)
         };
         let timer = Mutex::new(GpuTimer::new(gl.clone()));
         let mut renderer = Self {
@@ -85,53 +244,53 @@ impl SlugRenderer {
             program,
             vao,
             buffer,
-            texture,
+            textures,
             store,
             instances: Vec::new(),
             ledger: ResourceLedger::default(),
-            texture_height: 0,
             prepare_micros: 0,
             timer,
         };
-        renderer.upload_segments();
+        renderer.upload_store();
         renderer.prepare(font, layout)?;
         Ok(renderer)
     }
 
     pub fn info() -> RendererInfo {
         RendererInfo {
-            name: "Slug-style direct curves",
-            description: "Slug-inspired per-fragment analytic TTF quadratics",
+            name: "Slug bands",
+            description: "Paper/reference-guided two-axis analytic curve bands",
             resolution_independent: true,
         }
     }
 
-    fn upload_segments(&mut self) {
-        let texel_count = (self.store.segments.len() * 2).max(1);
-        let width = texel_count.next_power_of_two().min(SEGMENT_TEXTURE_WIDTH);
-        self.texture_height = texel_count.div_ceil(width);
-        let mut texels = vec![0.0f32; width * self.texture_height * 4];
-        let source: &[f32] = bytemuck::cast_slice(&self.store.segments);
-        texels[..source.len()].copy_from_slice(source);
-        unsafe {
-            self.gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
-            self.gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
-            self.gl.tex_image_2d(
-                glow::TEXTURE_2D,
-                0,
-                glow::RGBA32F as i32,
-                width as i32,
-                self.texture_height as i32,
-                0,
-                glow::RGBA,
-                glow::FLOAT,
-                PixelUnpackData::Slice(Some(bytemuck::cast_slice(&texels))),
-            );
-        }
-        self.ledger.set(
-            ResourceKind::Texture,
-            "direct-curve segments",
-            texels.len() * size_of::<f32>(),
+    fn upload_store(&mut self) {
+        upload_texture(
+            &self.gl,
+            self.textures[0],
+            glow::RGBA32F,
+            glow::RGBA,
+            bytemuck::cast_slice(&self.store.outline.segments),
+            &mut self.ledger,
+            "Slug curves",
+        );
+        upload_texture(
+            &self.gl,
+            self.textures[1],
+            glow::RG32F,
+            glow::RG,
+            bytemuck::cast_slice(&self.store.bands),
+            &mut self.ledger,
+            "Slug bands",
+        );
+        upload_texture(
+            &self.gl,
+            self.textures[2],
+            glow::R32F,
+            glow::RED,
+            bytemuck::cast_slice(&self.store.indices),
+            &mut self.ledger,
+            "Slug indices",
         );
     }
 
@@ -142,26 +301,23 @@ impl SlugRenderer {
             .iter()
             .any(|glyph| !self.store.glyphs.contains_key(&glyph.glyph_id))
         {
-            self.store =
-                OutlineStore::build(font, layout.glyphs.iter().map(|glyph| glyph.glyph_id));
-            self.upload_segments();
+            self.store = BandStore::build(font, layout.glyphs.iter().map(|glyph| glyph.glyph_id));
+            self.upload_store();
         }
         let units_per_em = f32::from(font.summary().units_per_em);
         self.instances.clear();
         for glyph in &layout.glyphs {
-            let Some(outline) = self.store.glyphs.get(&glyph.glyph_id) else {
+            let Some(banded) = self.store.glyphs.get(&glyph.glyph_id) else {
                 continue;
             };
-            if outline.segment_count == 0 {
-                continue;
-            }
             let scale = glyph.px / units_per_em;
             let local_pad = AA_PAD_PX / scale.max(1.0e-6);
+            let bounds = banded.outline.bounds;
             let local_rect = [
-                outline.bounds[0] - local_pad,
-                outline.bounds[1] - local_pad,
-                outline.bounds[2] + local_pad * 2.0,
-                outline.bounds[3] + local_pad * 2.0,
+                bounds[0] - local_pad,
+                bounds[1] - local_pad,
+                bounds[2] + local_pad * 2.0,
+                bounds[3] + local_pad * 2.0,
             ];
             self.instances.push(Instance {
                 screen_rect: [
@@ -171,12 +327,13 @@ impl SlugRenderer {
                     local_rect[3] * scale,
                 ],
                 local_rect,
-                segment_info: [
-                    outline.segment_start as f32,
-                    outline.segment_count as f32,
-                    scale,
+                band_info: [
+                    banded.horizontal_start as f32,
+                    banded.vertical_start as f32,
+                    BAND_COUNT as f32,
                     0.0,
                 ],
+                glyph_bounds: bounds,
             });
         }
         unsafe {
@@ -189,7 +346,7 @@ impl SlugRenderer {
         }
         self.ledger.set(
             ResourceKind::VertexBuffer,
-            "direct-curve instances",
+            "Slug instances",
             self.instances.len() * size_of::<Instance>(),
         );
         self.prepare_micros = started.elapsed().as_micros();
@@ -203,7 +360,15 @@ impl SlugRenderer {
         unsafe {
             self.gl.use_program(Some(self.program));
             self.gl.bind_vertex_array(Some(self.vao));
-            self.gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
+            for (unit, texture) in self.textures.iter().enumerate() {
+                self.gl.active_texture(glow::TEXTURE0 + unit as u32);
+                self.gl.bind_texture(glow::TEXTURE_2D, Some(*texture));
+            }
+            for (name, unit) in [("u_curves", 0), ("u_bands", 1), ("u_indices", 2)] {
+                if let Some(location) = self.gl.get_uniform_location(self.program, name) {
+                    self.gl.uniform_1_i32(Some(&location), unit);
+                }
+            }
             if let Some(location) = self.gl.get_uniform_location(self.program, "u_viewport") {
                 self.gl
                     .uniform_2_f32(Some(&location), viewport_points[0], viewport_points[1]);
@@ -227,8 +392,44 @@ impl SlugRenderer {
     }
 
     pub fn cubic_segment_count(&self) -> usize {
-        self.store.cubic_segments
+        self.store.outline.cubic_segments
     }
+}
+
+fn upload_texture(
+    gl: &glow::Context,
+    texture: glow::Texture,
+    internal_format: u32,
+    format: u32,
+    source: &[u8],
+    ledger: &mut ResourceLedger,
+    label: &'static str,
+) {
+    let components = match format {
+        glow::RGBA => 4,
+        glow::RG => 2,
+        _ => 1,
+    };
+    let texel_count = (source.len() / (components * size_of::<f32>())).max(1);
+    let width = texel_count.next_power_of_two().min(TEXTURE_WIDTH);
+    let height = texel_count.div_ceil(width);
+    let mut bytes = vec![0_u8; width * height * components * size_of::<f32>()];
+    bytes[..source.len()].copy_from_slice(source);
+    unsafe {
+        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+        gl.tex_image_2d(
+            glow::TEXTURE_2D,
+            0,
+            internal_format as i32,
+            width as i32,
+            height as i32,
+            0,
+            format,
+            glow::FLOAT,
+            PixelUnpackData::Slice(Some(&bytes)),
+        );
+    }
+    ledger.set(ResourceKind::Texture, label, bytes.len());
 }
 
 impl Drop for SlugRenderer {
@@ -237,7 +438,9 @@ impl Drop for SlugRenderer {
             self.gl.delete_program(self.program);
             self.gl.delete_vertex_array(self.vao);
             self.gl.delete_buffer(self.buffer);
-            self.gl.delete_texture(self.texture);
+            for texture in self.textures {
+                self.gl.delete_texture(texture);
+            }
         }
     }
 }
@@ -259,7 +462,7 @@ unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
                 gl.delete_shader(shader);
                 gl.delete_program(program);
             }
-            bail!("direct-curve shader compilation failed: {log}");
+            bail!("Slug shader compilation failed: {log}");
         }
         unsafe {
             gl.attach_shader(program, shader);
@@ -270,7 +473,7 @@ unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
     if !unsafe { gl.get_program_link_status(program) } {
         let log = unsafe { gl.get_program_info_log(program) };
         unsafe { gl.delete_program(program) };
-        bail!("direct-curve shader link failed: {log}");
+        bail!("Slug shader link failed: {log}");
     }
     Ok(program)
 }
@@ -278,46 +481,85 @@ unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
 const VERTEX: &str = r#"#version 330 core
 layout(location=0) in vec4 i_screen;
 layout(location=1) in vec4 i_local;
-layout(location=2) in vec4 i_segments;
+layout(location=2) in vec4 i_bands;
+layout(location=3) in vec4 i_bounds;
 uniform vec2 u_viewport;
-flat out int v_start; flat out int v_count; flat out float v_scale;
+flat out ivec2 v_band_start;
+flat out int v_band_count;
+flat out vec4 v_bounds;
 out vec2 v_point;
 const vec2 C[6]=vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
 void main(){vec2 c=C[gl_VertexID];vec2 p=i_screen.xy+c*i_screen.zw;
 gl_Position=vec4(p.x/u_viewport.x*2.0-1.0,1.0-p.y/u_viewport.y*2.0,0,1);
 v_point=vec2(i_local.x+c.x*i_local.z,i_local.y+(1.0-c.y)*i_local.w);
-v_start=int(i_segments.x+0.5);v_count=int(i_segments.y+0.5);v_scale=i_segments.z;}
+v_band_start=ivec2(i_bands.xy+0.5);v_band_count=int(i_bands.z+0.5);v_bounds=i_bounds;}
 "#;
 
 const FRAGMENT: &str = r#"#version 330 core
-uniform sampler2D u_segments;
-flat in int v_start; flat in int v_count; flat in float v_scale;
-in vec2 v_point; out vec4 color;
-const float PI=3.141592653589793;
-vec4 fetchTexel(int i){ivec2 s=textureSize(u_segments,0);return texelFetch(u_segments,ivec2(i%s.x,i/s.x),0);}
-float cbrtSigned(float x){return sign(x)*pow(abs(x),1.0/3.0);}
-int quadraticRoots(float a,float b,float c,out vec2 roots){
- if(abs(a)<1e-8){if(abs(b)<1e-8)return 0;roots=vec2(-c/b);return 1;}
- float d=b*b-4.0*a*c;if(d<0.0)return 0;float sd=sqrt(max(d,0.0));
- float q=-0.5*(b+sign(b==0.0?1.0:b)*sd);roots=vec2(q/a,c/q);return d<1e-8?1:2;}
-int cubicRoots(float a,float b,float c,float d,out vec3 roots){
- if(abs(a)<1e-8){vec2 qr;int n=quadraticRoots(b,c,d,qr);roots=vec3(qr,0);return n;}
- b/=a;c/=a;d/=a;float p=c-b*b/3.0;float q=2.0*b*b*b/27.0-b*c/3.0+d;
- float disc=q*q/4.0+p*p*p/27.0;
- if(disc>=0.0){float s=sqrt(disc);roots.x=cbrtSigned(-q/2.0+s)+cbrtSigned(-q/2.0-s)-b/3.0;return 1;}
- float radius=2.0*sqrt(-p/3.0);float angle=acos(clamp((3.0*q/(2.0*p))*sqrt(-3.0/p),-1.0,1.0))/3.0;
- roots=vec3(radius*cos(angle),radius*cos(angle-2.0*PI/3.0),radius*cos(angle-4.0*PI/3.0))-vec3(b/3.0);return 3;}
-float lineDistance(vec2 p,vec2 a,vec2 b){vec2 ab=b-a;float t=clamp(dot(p-a,ab)/max(dot(ab,ab),1e-12),0.0,1.0);return length(p-(a+t*ab));}
-float quadDistance(vec2 p,vec2 p0,vec2 p1,vec2 p2){
- vec2 a=p0-2.0*p1+p2;vec2 b=2.0*(p1-p0);vec2 c=p0-p;
- vec3 roots;int n=cubicRoots(2.0*dot(a,a),3.0*dot(a,b),dot(b,b)+2.0*dot(a,c),dot(b,c),roots);
- float best=min(length(p-p0),length(p-p2));for(int j=0;j<3;j++){if(j>=n)break;float t=roots[j];if(t>0.0&&t<1.0){vec2 q=(a*t+b)*t+p0;best=min(best,length(p-q));}}return best;}
-void crossing(float t,vec2 p0,vec2 p1,vec2 p2,inout int winding){
- if(t<0.0||t>=1.0)return;vec2 q=mix(mix(p0,p1,t),mix(p1,p2,t),t);float dy=2.0*((p0.y-2.0*p1.y+p2.y)*t+(p1.y-p0.y));
- if(q.x>v_point.x&&abs(dy)>1e-7)winding+=dy>0.0?1:-1;}
-void main(){int winding=0;float distanceToEdge=1e30;
- for(int i=0;i<v_count;i++){int index=(v_start+i)*2;vec4 a=fetchTexel(index);vec4 b=fetchTexel(index+1);vec2 p0=a.xy,p1=a.zw,p2=b.xy;
-  if(b.z<0.5){float dy=p2.y-p0.y;if(abs(dy)>1e-8){float t=(v_point.y-p0.y)/dy;if(t>=0.0&&t<1.0&&mix(p0.x,p2.x,t)>v_point.x)winding+=dy>0.0?1:-1;}distanceToEdge=min(distanceToEdge,lineDistance(v_point,p0,p2));}
-  else{float qa=p0.y-2.0*p1.y+p2.y;float qb=2.0*(p1.y-p0.y);float qc=p0.y-v_point.y;vec2 roots;int n=quadraticRoots(qa,qb,qc,roots);crossing(roots.x,p0,p1,p2,winding);if(n>1)crossing(roots.y,p0,p1,p2,winding);distanceToEdge=min(distanceToEdge,quadDistance(v_point,p0,p1,p2));}}
- float signedPixels=(winding!=0?1.0:-1.0)*distanceToEdge*v_scale;float coverage=clamp(signedPixels+0.5,0.0,1.0);color=vec4(vec3(0.92),coverage);}
+uniform sampler2D u_curves;
+uniform sampler2D u_bands;
+uniform sampler2D u_indices;
+flat in ivec2 v_band_start;
+flat in int v_band_count;
+flat in vec4 v_bounds;
+in vec2 v_point;
+out vec4 color;
+vec4 fetchCurve(int i){ivec2 s=textureSize(u_curves,0);return texelFetch(u_curves,ivec2(i%s.x,i/s.x),0);}
+vec2 fetchBand(int i){ivec2 s=textureSize(u_bands,0);return texelFetch(u_bands,ivec2(i%s.x,i/s.x),0).xy;}
+int fetchIndex(int i){ivec2 s=textureSize(u_indices,0);return int(texelFetch(u_indices,ivec2(i%s.x,i/s.x),0).x+0.5);}
+uint rootCode(float a,float b,float c){uint i1=floatBitsToUint(a)>>31u;uint i2=floatBitsToUint(b)>>30u;uint i3=floatBitsToUint(c)>>29u;
+ uint shift=(i2&2u)|(i1&~2u);shift=(i3&4u)|(shift&~4u);return (0x2E74u>>shift)&0x0101u;}
+vec2 solveHorizontal(vec4 p12,vec2 p3){vec2 a=p12.xy-p12.zw*2.0+p3;vec2 b=p12.xy-p12.zw;float t1,t2;
+ if(abs(a.y)<1.0/65536.0){t1=t2=abs(b.y)>1e-12?p12.y/(2.0*b.y):0.0;}else{float d=sqrt(max(b.y*b.y-a.y*p12.y,0.0));t1=(b.y-d)/a.y;t2=(b.y+d)/a.y;}
+ return vec2((a.x*t1-b.x*2.0)*t1+p12.x,(a.x*t2-b.x*2.0)*t2+p12.x);}
+vec2 solveVertical(vec4 p12,vec2 p3){vec2 a=p12.xy-p12.zw*2.0+p3;vec2 b=p12.xy-p12.zw;float t1,t2;
+ if(abs(a.x)<1.0/65536.0){t1=t2=abs(b.x)>1e-12?p12.x/(2.0*b.x):0.0;}else{float d=sqrt(max(b.x*b.x-a.x*p12.x,0.0));t1=(b.x-d)/a.x;t2=(b.x+d)/a.x;}
+ return vec2((a.y*t1-b.y*2.0)*t1+p12.y,(a.y*t2-b.y*2.0)*t2+p12.y);}
+void main(){vec2 pixelsPerUnit=1.0/max(fwidth(v_point),vec2(1e-9));vec2 relative=(v_point-v_bounds.xy)/max(v_bounds.zw,vec2(1.0));
+ ivec2 bandIndex=clamp(ivec2(floor(relative*float(v_band_count))),ivec2(0),ivec2(v_band_count-1));
+ vec2 h=fetchBand(v_band_start.x+bandIndex.y);int hstart=int(h.x+0.5),hcount=int(h.y+0.5);float xcov=0.0,xwgt=0.0;
+ for(int i=0;i<hcount;i++){int index=fetchIndex(hstart+i)*2;vec4 p12=fetchCurve(index)-v_point.xyxy;vec2 p3=fetchCurve(index+1).xy-v_point;
+  if(max(max(p12.x,p12.z),p3.x)*pixelsPerUnit.x < -0.5)break;uint code=rootCode(p12.y,p12.w,p3.y);if(code!=0u){vec2 r=solveHorizontal(p12,p3)*pixelsPerUnit.x;
+   if((code&1u)!=0u){xcov+=clamp(r.x+0.5,0.0,1.0);xwgt=max(xwgt,clamp(1.0-abs(r.x)*2.0,0.0,1.0));}
+   if(code>1u){xcov-=clamp(r.y+0.5,0.0,1.0);xwgt=max(xwgt,clamp(1.0-abs(r.y)*2.0,0.0,1.0));}}}
+ vec2 v=fetchBand(v_band_start.y+bandIndex.x);int vstart=int(v.x+0.5),vcount=int(v.y+0.5);float ycov=0.0,ywgt=0.0;
+ for(int i=0;i<vcount;i++){int index=fetchIndex(vstart+i)*2;vec4 p12=fetchCurve(index)-v_point.xyxy;vec2 p3=fetchCurve(index+1).xy-v_point;
+  if(max(max(p12.y,p12.w),p3.y)*pixelsPerUnit.y < -0.5)break;uint code=rootCode(p12.x,p12.z,p3.x);if(code!=0u){vec2 r=solveVertical(p12,p3)*pixelsPerUnit.y;
+   if((code&1u)!=0u){ycov-=clamp(r.x+0.5,0.0,1.0);ywgt=max(ywgt,clamp(1.0-abs(r.x)*2.0,0.0,1.0));}
+   if(code>1u){ycov+=clamp(r.y+0.5,0.0,1.0);ywgt=max(ywgt,clamp(1.0-abs(r.y)*2.0,0.0,1.0));}}}
+ float coverage=max(abs(xcov*xwgt+ycov*ywgt)/max(xwgt+ywgt,1.0/65536.0),min(abs(xcov),abs(ycov)));
+ color=vec4(vec3(0.92),clamp(coverage,0.0,1.0));}
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bands_partition_outline_work() {
+        let path = [
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ]
+        .into_iter()
+        .find(|path| std::path::Path::new(path).is_file());
+        let Some(path) = path else { return };
+        let font = FontData::load(path, 0).unwrap();
+        let glyph_id = font.face().glyph_index('O').unwrap().0;
+        let store = BandStore::build(&font, [glyph_id]);
+        let glyph = store.glyphs[&glyph_id];
+        assert_eq!(store.bands.len(), BAND_COUNT * 2);
+        assert!(store.bands.iter().all(|band| {
+            band.index_start >= 0.0
+                && band.index_count >= 0.0
+                && band.index_start as usize + band.index_count as usize <= store.indices.len()
+        }));
+        assert!(
+            store
+                .bands
+                .iter()
+                .any(|band| (band.index_count as usize) < glyph.outline.segment_count),
+            "at least one band should reject unrelated curves"
+        );
+    }
+}

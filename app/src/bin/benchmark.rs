@@ -66,7 +66,7 @@ fn main() -> Result<()> {
         benchmark(&gl, "SDF atlas", || {
             sdf.render([WIDTH as f32, HEIGHT as f32])
         }),
-        benchmark(&gl, "Slug-style direct", || {
+        benchmark(&gl, "Slug bands", || {
             slug.render([WIDTH as f32, HEIGHT as f32])
         }),
         benchmark(&gl, "Cell-seeded analytic", || {

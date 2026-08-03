@@ -87,7 +87,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     let slug_pixels = render_and_read(&gl, || {
         slug.render([WIDTH as f32, HEIGHT as f32]);
     });
-    assert_visible_output("direct curves", &slug_pixels);
+    assert_visible_output("Slug bands", &slug_pixels);
     assert_gpu_timer(&gl, || slug.render([WIDTH as f32, HEIGHT as f32]));
 
     let hybrid = HybridRenderer::new(gl.clone(), &font, &layout).unwrap();
@@ -108,7 +108,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     );
     assert!(
         slug_covered > bitmap_covered / 3 && slug_covered < bitmap_covered * 3,
-        "direct-curve coverage {slug_covered} is implausible versus bitmap coverage {bitmap_covered}"
+        "Slug coverage {slug_covered} is implausible versus bitmap coverage {bitmap_covered}"
     );
     assert!(
         hybrid_covered > bitmap_covered / 3 && hybrid_covered < bitmap_covered * 3,
@@ -147,7 +147,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert_eq!(
         alpha_at_screen_point(&hole_pixels, center_x, center_y),
         0,
-        "direct-curve non-zero winding must preserve the counter of O"
+        "Slug non-zero winding must preserve the counter of O"
     );
     let hybrid_hole_renderer = HybridRenderer::new(gl.clone(), &font, &hole_layout).unwrap();
     let hybrid_hole_pixels = render_and_read(&gl, || {
@@ -196,7 +196,7 @@ fn validate_complex_cjk_ttf(gl: &Arc<glow::Context>) {
     let slug_pixels = render_and_read(gl, || {
         slug.render([WIDTH as f32, HEIGHT as f32]);
     });
-    assert_visible_output("complex CJK direct curves", &slug_pixels);
+    assert_visible_output("complex CJK Slug bands", &slug_pixels);
     let hybrid = HybridRenderer::new(gl.clone(), &font, &layout).unwrap();
     let hybrid_pixels = render_and_read(gl, || {
         hybrid.render([WIDTH as f32, HEIGHT as f32]);
