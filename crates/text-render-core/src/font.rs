@@ -34,16 +34,18 @@ impl FontData {
         if !face.is_variable() && face.number_of_glyphs() == 0 {
             bail!("font has no glyphs");
         }
-        let family = face
-            .names()
-            .into_iter()
-            .find(|name| name.name_id == ttf_parser::name_id::TYPOGRAPHIC_FAMILY)
-            .or_else(|| {
-                face.names()
-                    .into_iter()
-                    .find(|name| name.name_id == ttf_parser::name_id::FAMILY)
-            })
-            .and_then(|name| name.to_string())
+        let family = [
+            ttf_parser::name_id::TYPOGRAPHIC_FAMILY,
+            ttf_parser::name_id::FAMILY,
+            ttf_parser::name_id::FULL_NAME,
+        ]
+        .into_iter()
+        .find_map(|wanted_id| {
+            face.names()
+                .into_iter()
+                .filter(|name| name.name_id == wanted_id)
+                .find_map(|name| name.to_string())
+        })
             .unwrap_or_else(|| "Unknown font".to_owned());
         let summary = FontSummary {
             family,
@@ -69,5 +71,9 @@ impl FontData {
 
     pub fn source_bytes(&self) -> usize {
         self.bytes.len()
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
     }
 }

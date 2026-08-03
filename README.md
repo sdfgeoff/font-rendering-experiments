@@ -2,9 +2,11 @@
 
 An experimental Rust/`glow` laboratory for comparing GPU text rendering methods from a common TTF input and identical workloads. The project will compare a bitmap baseline, SDF, a Slug-inspired direct-curve method, and a new hybrid analytic method.
 
-## Current state
+## Implemented approaches
 
-The comparison shell loads a TTF, builds deterministic size-ladder and large Lorem Ipsum workloads, initializes a `glow` OpenGL context, and reports the GL implementation plus common input metrics. Renderer implementations are added incrementally in separate approach folders.
+1. `approaches/bitmap`: a conventional 48 px grayscale alpha atlas. It uses one `R8` texture, a compact 32-byte instance per visible glyph, and one instanced draw. It is intentionally resolution-dependent and exposes blur at large scales as a baseline.
+
+The comparison shell loads a TTF, builds deterministic size-ladder and large Lorem Ipsum workloads, initializes a `glow` OpenGL context, and reports the GL implementation plus common input metrics.
 
 ## Run
 
@@ -18,4 +20,3 @@ The default font search covers common Linux, macOS, and Windows locations.
 ## Measurement contract
 
 Every approach receives the same positioned glyph stream. It must explicitly account for allocated GPU buffers and textures and report CPU prepare/submit time, asynchronous GPU timer-query duration, glyph count, draw calls, and triangles. Source TTF bytes are tracked separately from VRAM.
-

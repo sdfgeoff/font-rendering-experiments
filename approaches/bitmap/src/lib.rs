@@ -1,0 +1,352 @@
+//! Fixed-resolution alpha-atlas baseline.
+//!
+//! Glyphs are rasterized once at 48 px and scaled as quads. This is deliberately
+//! fast and compact, but loses detail far away from its design resolution.
+
+use std::{collections::HashMap, sync::Arc, time::Instant};
+
+use anyhow::{Result, bail};
+use bytemuck::{Pod, Zeroable};
+use fontdue::{Font, FontSettings, Metrics};
+use glow::{HasContext, PixelUnpackData};
+use text_render_core::{
+    FontData, FrameMetrics, Layout, RendererInfo, ResourceKind, ResourceLedger,
+};
+
+const DESIGN_PX: f32 = 48.0;
+const ATLAS_WIDTH: usize = 1024;
+
+#[derive(Clone, Copy, Debug)]
+struct AtlasGlyph {
+    metrics: Metrics,
+    uv: [f32; 4],
+}
+
+struct Atlas {
+    pixels: Vec<u8>,
+    width: usize,
+    height: usize,
+    glyphs: HashMap<u16, AtlasGlyph>,
+}
+
+impl Atlas {
+    fn build(font_data: &FontData, glyph_ids: impl IntoIterator<Item = u16>) -> Result<Self> {
+        let font = Font::from_bytes(font_data.bytes(), FontSettings::default())
+            .map_err(|error| anyhow::anyhow!(error))?;
+        let mut unique: Vec<u16> = glyph_ids.into_iter().collect();
+        unique.sort_unstable();
+        unique.dedup();
+        let mut rasterized = Vec::with_capacity(unique.len());
+        let mut x = 1usize;
+        let mut y = 1usize;
+        let mut row_height = 0usize;
+
+        for id in unique {
+            let (metrics, bitmap) = font.rasterize_indexed(id, DESIGN_PX);
+            if metrics.width + 2 > ATLAS_WIDTH {
+                bail!("glyph {id} is wider than the bitmap atlas");
+            }
+            if x + metrics.width + 1 > ATLAS_WIDTH {
+                x = 1;
+                y += row_height + 2;
+                row_height = 0;
+            }
+            rasterized.push((id, metrics, bitmap, x, y));
+            x += metrics.width + 2;
+            row_height = row_height.max(metrics.height);
+        }
+        let height = (y + row_height + 1).max(2).next_power_of_two();
+        let mut pixels = vec![0; ATLAS_WIDTH * height];
+        let mut glyphs = HashMap::with_capacity(rasterized.len());
+        for (id, metrics, bitmap, glyph_x, glyph_y) in rasterized {
+            for row in 0..metrics.height {
+                let source = row * metrics.width;
+                let destination = (glyph_y + row) * ATLAS_WIDTH + glyph_x;
+                pixels[destination..destination + metrics.width]
+                    .copy_from_slice(&bitmap[source..source + metrics.width]);
+            }
+            glyphs.insert(
+                id,
+                AtlasGlyph {
+                    metrics,
+                    uv: [
+                        glyph_x as f32 / ATLAS_WIDTH as f32,
+                        glyph_y as f32 / height as f32,
+                        (glyph_x + metrics.width) as f32 / ATLAS_WIDTH as f32,
+                        (glyph_y + metrics.height) as f32 / height as f32,
+                    ],
+                },
+            );
+        }
+        Ok(Self {
+            pixels,
+            width: ATLAS_WIDTH,
+            height,
+            glyphs,
+        })
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Instance {
+    rect: [f32; 4],
+    uv: [f32; 4],
+}
+
+pub struct BitmapRenderer {
+    gl: Arc<glow::Context>,
+    program: glow::Program,
+    vao: glow::VertexArray,
+    instance_buffer: glow::Buffer,
+    texture: glow::Texture,
+    atlas: Atlas,
+    instances: Vec<Instance>,
+    ledger: ResourceLedger,
+    prepare_micros: u128,
+}
+
+impl BitmapRenderer {
+    pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        let atlas = Atlas::build(font, layout.glyphs.iter().map(|glyph| glyph.glyph_id))?;
+        let (program, vao, instance_buffer, texture) = unsafe {
+            let program = create_program(&gl)?;
+            let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
+            let instance_buffer = gl.create_buffer().map_err(anyhow::Error::msg)?;
+            let texture = gl.create_texture().map_err(anyhow::Error::msg)?;
+            gl.bind_vertex_array(Some(vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(instance_buffer));
+            for location in 0..2 {
+                gl.enable_vertex_attrib_array(location);
+                gl.vertex_attrib_pointer_f32(
+                    location,
+                    4,
+                    glow::FLOAT,
+                    false,
+                    32,
+                    location as i32 * 16,
+                );
+                gl.vertex_attrib_divisor(location, 1);
+            }
+            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+            gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_MIN_FILTER,
+                glow::LINEAR as i32,
+            );
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_MAG_FILTER,
+                glow::LINEAR as i32,
+            );
+            upload_atlas(&gl, &atlas);
+            (program, vao, instance_buffer, texture)
+        };
+        let mut renderer = Self {
+            gl,
+            program,
+            vao,
+            instance_buffer,
+            texture,
+            atlas,
+            instances: Vec::new(),
+            ledger: ResourceLedger::default(),
+            prepare_micros: 0,
+        };
+        renderer.prepare(font, layout)?;
+        Ok(renderer)
+    }
+
+    pub fn info() -> RendererInfo {
+        RendererInfo {
+            name: "Bitmap atlas",
+            description: "48 px grayscale atlas; fastest baseline, resolution-dependent",
+            resolution_independent: false,
+        }
+    }
+
+    pub fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        let started = Instant::now();
+        if layout
+            .glyphs
+            .iter()
+            .any(|glyph| !self.atlas.glyphs.contains_key(&glyph.glyph_id))
+        {
+            self.atlas = Atlas::build(font, layout.glyphs.iter().map(|glyph| glyph.glyph_id))?;
+            unsafe {
+                self.gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
+                upload_atlas(&self.gl, &self.atlas);
+            }
+        }
+        self.instances.clear();
+        self.instances.reserve(layout.glyphs.len());
+        for glyph in &layout.glyphs {
+            let Some(atlas_glyph) = self.atlas.glyphs.get(&glyph.glyph_id) else {
+                continue;
+            };
+            if atlas_glyph.metrics.width == 0 || atlas_glyph.metrics.height == 0 {
+                continue;
+            }
+            let scale = glyph.px / DESIGN_PX;
+            let width = atlas_glyph.metrics.width as f32 * scale;
+            let height = atlas_glyph.metrics.height as f32 * scale;
+            let x = glyph.x + atlas_glyph.metrics.xmin as f32 * scale;
+            let y = glyph.baseline_y
+                - (atlas_glyph.metrics.ymin + atlas_glyph.metrics.height as i32) as f32 * scale;
+            self.instances.push(Instance {
+                rect: [x, y, width, height],
+                uv: atlas_glyph.uv,
+            });
+        }
+        unsafe {
+            self.gl
+                .bind_buffer(glow::ARRAY_BUFFER, Some(self.instance_buffer));
+            self.gl.buffer_data_u8_slice(
+                glow::ARRAY_BUFFER,
+                bytemuck::cast_slice(&self.instances),
+                glow::DYNAMIC_DRAW,
+            );
+        }
+        self.ledger.set(
+            ResourceKind::Texture,
+            "bitmap alpha atlas",
+            self.atlas.pixels.len(),
+        );
+        self.ledger.set(
+            ResourceKind::VertexBuffer,
+            "bitmap instances",
+            self.instances.len() * size_of::<Instance>(),
+        );
+        self.prepare_micros = started.elapsed().as_micros();
+        Ok(())
+    }
+
+    pub fn render(&self, viewport_points: [f32; 2]) -> FrameMetrics {
+        let started = Instant::now();
+        unsafe {
+            self.gl.use_program(Some(self.program));
+            self.gl.bind_vertex_array(Some(self.vao));
+            self.gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
+            if let Some(location) = self.gl.get_uniform_location(self.program, "u_viewport") {
+                self.gl
+                    .uniform_2_f32(Some(&location), viewport_points[0], viewport_points[1]);
+            }
+            self.gl.enable(glow::BLEND);
+            self.gl
+                .blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+            self.gl
+                .draw_arrays_instanced(glow::TRIANGLES, 0, 6, self.instances.len() as i32);
+        }
+        FrameMetrics {
+            cpu_prepare: std::time::Duration::from_micros(self.prepare_micros as u64),
+            cpu_submit: started.elapsed(),
+            glyphs: self.instances.len(),
+            draw_calls: 1,
+            triangles: self.instances.len() * 2,
+            gpu_bytes: self.ledger.gpu_bytes(),
+            ..FrameMetrics::default()
+        }
+    }
+
+    pub fn gpu_bytes(&self) -> usize {
+        self.ledger.gpu_bytes()
+    }
+}
+
+impl Drop for BitmapRenderer {
+    fn drop(&mut self) {
+        unsafe {
+            self.gl.delete_program(self.program);
+            self.gl.delete_vertex_array(self.vao);
+            self.gl.delete_buffer(self.instance_buffer);
+            self.gl.delete_texture(self.texture);
+        }
+    }
+}
+
+unsafe fn upload_atlas(gl: &glow::Context, atlas: &Atlas) {
+    unsafe {
+        gl.tex_image_2d(
+            glow::TEXTURE_2D,
+            0,
+            glow::R8 as i32,
+            atlas.width as i32,
+            atlas.height as i32,
+            0,
+            glow::RED,
+            glow::UNSIGNED_BYTE,
+            PixelUnpackData::Slice(Some(&atlas.pixels)),
+        );
+    }
+}
+
+unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
+    const VERTEX: &str = r#"#version 330 core
+layout(location=0) in vec4 i_rect;
+layout(location=1) in vec4 i_uv;
+uniform vec2 u_viewport;
+out vec2 v_uv;
+const vec2 CORNERS[6] = vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
+void main() {
+    vec2 corner = CORNERS[gl_VertexID];
+    vec2 p = i_rect.xy + corner * i_rect.zw;
+    gl_Position = vec4(p.x / u_viewport.x * 2.0 - 1.0, 1.0 - p.y / u_viewport.y * 2.0, 0.0, 1.0);
+    v_uv = mix(i_uv.xy, i_uv.zw, corner);
+}"#;
+    const FRAGMENT: &str = r#"#version 330 core
+in vec2 v_uv;
+out vec4 color;
+uniform sampler2D u_atlas;
+void main() {
+    float coverage = texture(u_atlas, v_uv).r;
+    color = vec4(vec3(0.92), coverage);
+}"#;
+    unsafe {
+        let program = gl.create_program().map_err(anyhow::Error::msg)?;
+        for (kind, source) in [
+            (glow::VERTEX_SHADER, VERTEX),
+            (glow::FRAGMENT_SHADER, FRAGMENT),
+        ] {
+            let shader = gl.create_shader(kind).map_err(anyhow::Error::msg)?;
+            gl.shader_source(shader, source);
+            gl.compile_shader(shader);
+            if !gl.get_shader_compile_status(shader) {
+                let log = gl.get_shader_info_log(shader);
+                gl.delete_shader(shader);
+                gl.delete_program(program);
+                bail!("bitmap shader compilation failed: {log}");
+            }
+            gl.attach_shader(program, shader);
+            gl.delete_shader(shader);
+        }
+        gl.link_program(program);
+        if !gl.get_program_link_status(program) {
+            let log = gl.get_program_info_log(program);
+            gl.delete_program(program);
+            bail!("bitmap shader link failed: {log}");
+        }
+        Ok(program)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atlas_is_power_of_two_and_deduplicates() {
+        let path = [
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ]
+        .into_iter()
+        .find(|path| std::path::Path::new(path).is_file());
+        let Some(path) = path else { return };
+        let font = FontData::load(path, 0).unwrap();
+        let atlas = Atlas::build(&font, [36, 36, 37]).unwrap();
+        assert_eq!(atlas.glyphs.len(), 2);
+        assert!(atlas.height.is_power_of_two());
+        assert_eq!(atlas.pixels.len(), atlas.width * atlas.height);
+    }
+}

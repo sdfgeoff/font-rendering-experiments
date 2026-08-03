@@ -1,8 +1,13 @@
-use std::{path::PathBuf, sync::Arc, time::Instant};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Instant,
+};
 
 use anyhow::{Context as _, Result, bail};
+use bitmap_renderer::BitmapRenderer;
 use eframe::{egui, glow, glow::HasContext as _};
-use text_render_core::{FontData, Layout, LayoutEngine, LayoutOptions, Workload};
+use text_render_core::{FontData, FrameMetrics, Layout, LayoutEngine, LayoutOptions, Workload};
 
 const DEFAULT_FONT_CANDIDATES: &[&str] = &[
     "/usr/share/fonts/TTF/DejaVuSans.ttf",
@@ -25,7 +30,7 @@ fn main() -> Result<()> {
     eframe::run_native(
         "GPU Text Rendering Lab",
         options,
-        Box::new(move |creation| Ok(Box::new(LabApp::new(creation, font_path, font)))),
+        Box::new(move |creation| Ok(Box::new(LabApp::new(creation, font_path, font)?))),
     )
     .map_err(|error| anyhow::anyhow!(error.to_string()))
 }
@@ -64,10 +69,16 @@ struct LabApp {
     workloads: [Workload; 2],
     layout: Layout,
     layout_micros: u128,
+    bitmap: Arc<Mutex<BitmapRenderer>>,
+    bitmap_metrics: Arc<Mutex<FrameMetrics>>,
 }
 
 impl LabApp {
-    fn new(creation: &eframe::CreationContext<'_>, font_path: PathBuf, font: FontData) -> Self {
+    fn new(
+        creation: &eframe::CreationContext<'_>,
+        font_path: PathBuf,
+        font: FontData,
+    ) -> Result<Self> {
         let gl = creation
             .gl
             .clone()
@@ -82,7 +93,8 @@ impl LabApp {
         };
         let workloads = [Workload::size_ladder(), Workload::lorem(40, 16.0)];
         let (layout, layout_micros) = build_layout(&font, &workloads[0]);
-        Self {
+        let bitmap = Arc::new(Mutex::new(BitmapRenderer::new(gl.clone(), &font, &layout)?));
+        Ok(Self {
             _gl: gl,
             gl_summary,
             font_path,
@@ -91,7 +103,9 @@ impl LabApp {
             workloads,
             layout,
             layout_micros,
-        }
+            bitmap,
+            bitmap_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
+        })
     }
 
     fn select_workload(&mut self, index: usize) {
@@ -99,6 +113,11 @@ impl LabApp {
             self.workload_index = index;
             (self.layout, self.layout_micros) =
                 build_layout(&self.font, &self.workloads[self.workload_index]);
+            self.bitmap
+                .lock()
+                .expect("bitmap renderer lock poisoned")
+                .prepare(&self.font, &self.layout)
+                .expect("validated font should remain renderable");
         }
     }
 }
@@ -136,17 +155,42 @@ impl eframe::App for LabApp {
                 ui.label(format!("{} glyph instances", self.layout.glyphs.len()));
                 ui.label(format!("{} missing mappings", self.layout.missing_glyphs));
                 ui.label(format!("{} µs CPU layout", self.layout_micros));
+                ui.separator();
+                ui.heading(BitmapRenderer::info().name);
+                ui.small(BitmapRenderer::info().description);
+                let metrics = self
+                    .bitmap_metrics
+                    .lock()
+                    .expect("bitmap metrics lock poisoned")
+                    .clone();
+                ui.label(format!(
+                    "{:.3} ms CPU submit",
+                    metrics.cpu_submit.as_secs_f64() * 1000.0
+                ));
+                ui.label(format!("{} KiB VRAM", metrics.gpu_bytes / 1024));
+                ui.label(format!(
+                    "{} glyph quads · {} draw",
+                    metrics.glyphs, metrics.draw_calls
+                ));
             });
             columns[1].vertical(|ui| {
-                ui.heading("Renderer comparison");
+                ui.heading("Bitmap atlas baseline");
                 ui.add_space(12.0);
-                ui.group(|ui| {
-                ui.heading("Shared workload ready");
-                ui.label("Each renderer will consume this exact glyph stream and report GPU time, CPU submission time, draw count, triangle count, and allocated VRAM.");
-                ui.monospace(format!(
-                    "layout bounds: {:.0} × {:.0} px",
-                    self.layout.width, self.layout.height
-                ));
+                let size = ui.available_size().max(egui::vec2(1.0, 1.0));
+                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                ui.painter()
+                    .rect_filled(rect, 2.0, egui::Color32::from_gray(24));
+                let renderer = self.bitmap.clone();
+                let metrics = self.bitmap_metrics.clone();
+                ui.painter().add(egui::PaintCallback {
+                    rect,
+                    callback: Arc::new(egui_glow::CallbackFn::new(move |info, _painter| {
+                        let measured = renderer
+                            .lock()
+                            .expect("bitmap renderer lock poisoned")
+                            .render([info.viewport.width(), info.viewport.height()]);
+                        *metrics.lock().expect("bitmap metrics lock poisoned") = measured;
+                    })),
                 });
             });
         });

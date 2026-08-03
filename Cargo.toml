@@ -1,5 +1,5 @@
 [workspace]
-members = ["app", "crates/text-render-core"]
+members = ["app", "approaches/bitmap", "crates/text-render-core"]
 resolver = "2"
 
 [workspace.package]
@@ -12,6 +12,7 @@ anyhow = "1.0"
 bytemuck = { version = "1.24", features = ["derive"] }
 glow = "0.17"
 ttf-parser = "0.25"
+fontdue = "0.9"
 
 [profile.release]
 lto = "thin"
