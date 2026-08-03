@@ -158,6 +158,97 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         0,
         "cell-seeded winding must preserve the counter of O"
     );
+
+    for glyph_px in [4.0, 4096.0] {
+        assert_extreme_scale_agreement(&gl, &font, glyph_id, bounds, glyph_px);
+    }
+    validate_complex_cjk_ttf(&gl);
+}
+
+fn validate_complex_cjk_ttf(gl: &Arc<glow::Context>) {
+    let path = Path::new("/usr/share/fonts/OTF/ipag.ttf");
+    if !path.is_file() {
+        eprintln!("skipping complex CJK TTF validation: {path:?} not installed");
+        return;
+    }
+    let font = FontData::load(path, 0).unwrap();
+    let glyph_id = font.face().glyph_index('語').unwrap().0;
+    let layout = Layout {
+        glyphs: vec![GlyphInstance {
+            glyph_id,
+            x: 80.0,
+            baseline_y: 300.0,
+            px: 256.0,
+        }],
+        ..Layout::default()
+    };
+    let bitmap = BitmapRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let bitmap_pixels = render_and_read(gl, || {
+        bitmap.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("complex CJK bitmap", &bitmap_pixels);
+    let sdf = SdfRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let sdf_pixels = render_and_read(gl, || {
+        sdf.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("complex CJK SDF", &sdf_pixels);
+    let slug = SlugRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let slug_pixels = render_and_read(gl, || {
+        slug.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("complex CJK direct curves", &slug_pixels);
+    let hybrid = HybridRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let hybrid_pixels = render_and_read(gl, || {
+        hybrid.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("complex CJK cell-seeded", &hybrid_pixels);
+    let difference = alpha_mean_absolute_difference(&slug_pixels, &hybrid_pixels);
+    assert!(
+        difference < 3.0,
+        "complex CJK analytic coverage differs by {difference:.2} alpha levels"
+    );
+}
+
+fn assert_extreme_scale_agreement(
+    gl: &Arc<glow::Context>,
+    font: &FontData,
+    glyph_id: u16,
+    bounds: ttf_parser::Rect,
+    glyph_px: f32,
+) {
+    let scale = glyph_px / f32::from(font.summary().units_per_em);
+    let boundary_x = WIDTH as f32 * 0.5;
+    let boundary_y = HEIGHT as f32 * 0.5;
+    let glyph_x = boundary_x - f32::from(bounds.x_max) * scale;
+    let baseline_y = boundary_y + f32::from(bounds.y_min + bounds.y_max) * 0.5 * scale;
+    let layout = Layout {
+        glyphs: vec![GlyphInstance {
+            glyph_id,
+            x: glyph_x,
+            baseline_y,
+            px: glyph_px,
+        }],
+        ..Layout::default()
+    };
+    let slug = SlugRenderer::new(gl.clone(), font, &layout).unwrap();
+    let slug_pixels = render_and_read(gl, || {
+        slug.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    let hybrid = HybridRenderer::new(gl.clone(), font, &layout).unwrap();
+    let hybrid_pixels = render_and_read(gl, || {
+        hybrid.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert!(
+        hybrid_pixels
+            .chunks_exact(4)
+            .any(|pixel| pixel[3] > 8 && pixel[3] < 247),
+        "{glyph_px}px analytic glyph has no antialiased boundary"
+    );
+    let difference = alpha_mean_absolute_difference(&slug_pixels, &hybrid_pixels);
+    assert!(
+        difference < 1.0,
+        "{glyph_px}px cell acceleration differs by {difference:.2} mean alpha levels"
+    );
 }
 
 fn render_and_read(gl: &glow::Context, render: impl FnOnce()) -> Vec<u8> {
