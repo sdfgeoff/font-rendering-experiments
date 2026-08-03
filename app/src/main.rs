@@ -1,0 +1,154 @@
+use std::{path::PathBuf, sync::Arc, time::Instant};
+
+use anyhow::{Context as _, Result, bail};
+use eframe::{egui, glow, glow::HasContext as _};
+use text_render_core::{FontData, Layout, LayoutEngine, LayoutOptions, Workload};
+
+const DEFAULT_FONT_CANDIDATES: &[&str] = &[
+    "/usr/share/fonts/TTF/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+    "/System/Library/Fonts/Supplemental/Arial.ttf",
+    "C:\\Windows\\Fonts\\arial.ttf",
+];
+
+fn main() -> Result<()> {
+    let font_path = font_path_from_args()?;
+    let font = FontData::load(&font_path, 0)?;
+    let options = eframe::NativeOptions {
+        renderer: eframe::Renderer::Glow,
+        viewport: egui::ViewportBuilder::default()
+            .with_title("GPU Text Rendering Lab")
+            .with_inner_size([1440.0, 900.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "GPU Text Rendering Lab",
+        options,
+        Box::new(move |creation| Ok(Box::new(LabApp::new(creation, font_path, font)))),
+    )
+    .map_err(|error| anyhow::anyhow!(error.to_string()))
+}
+
+fn font_path_from_args() -> Result<PathBuf> {
+    let mut args = std::env::args_os().skip(1);
+    if let Some(arg) = args.next() {
+        if arg == "--font" {
+            let path = args
+                .next()
+                .map(PathBuf::from)
+                .context("--font requires a path")?;
+            if let Some(extra) = args.next() {
+                bail!("unexpected argument {:?}", extra);
+            }
+            return Ok(path);
+        }
+        bail!(
+            "unknown argument {:?}; usage: text-render-lab [--font PATH]",
+            arg
+        );
+    }
+    DEFAULT_FONT_CANDIDATES
+        .iter()
+        .map(PathBuf::from)
+        .find(|path| path.is_file())
+        .context("no default TTF found; pass --font PATH")
+}
+
+struct LabApp {
+    _gl: Arc<glow::Context>,
+    gl_summary: String,
+    font_path: PathBuf,
+    font: FontData,
+    workload_index: usize,
+    workloads: [Workload; 2],
+    layout: Layout,
+    layout_micros: u128,
+}
+
+impl LabApp {
+    fn new(creation: &eframe::CreationContext<'_>, font_path: PathBuf, font: FontData) -> Self {
+        let gl = creation
+            .gl
+            .clone()
+            .expect("eframe was explicitly configured for glow");
+        let gl_summary = unsafe {
+            format!(
+                "{} · {} · GLSL {}",
+                gl.get_parameter_string(glow::RENDERER),
+                gl.get_parameter_string(glow::VERSION),
+                gl.get_parameter_string(glow::SHADING_LANGUAGE_VERSION)
+            )
+        };
+        let workloads = [Workload::size_ladder(), Workload::lorem(40, 16.0)];
+        let (layout, layout_micros) = build_layout(&font, &workloads[0]);
+        Self {
+            _gl: gl,
+            gl_summary,
+            font_path,
+            font,
+            workload_index: 0,
+            workloads,
+            layout,
+            layout_micros,
+        }
+    }
+
+    fn select_workload(&mut self, index: usize) {
+        if self.workload_index != index {
+            self.workload_index = index;
+            (self.layout, self.layout_micros) =
+                build_layout(&self.font, &self.workloads[self.workload_index]);
+        }
+    }
+}
+
+fn build_layout(font: &FontData, workload: &Workload) -> (Layout, u128) {
+    let started = Instant::now();
+    let layout = LayoutEngine.layout(font, workload, LayoutOptions::default());
+    (layout, started.elapsed().as_micros())
+}
+
+impl eframe::App for LabApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        ui.heading("GPU Text Rendering Lab");
+        ui.label(&self.gl_summary);
+        ui.separator();
+        ui.columns(2, |columns| {
+            columns[0].set_max_width(300.0);
+            columns[0].vertical(|ui| {
+                ui.heading("Workload");
+                for index in 0..self.workloads.len() {
+                    let selected = self.workload_index == index;
+                    let name = self.workloads[index].name;
+                    if ui.selectable_label(selected, name).clicked() {
+                        self.select_workload(index);
+                    }
+                }
+                ui.separator();
+                ui.heading("Font");
+                ui.label(&self.font.summary().family);
+                ui.small(self.font_path.display().to_string());
+                ui.label(format!("{} glyphs", self.font.summary().glyph_count));
+                ui.label(format!("{} KiB source", self.font.source_bytes() / 1024));
+                ui.separator();
+                ui.heading("Current input");
+                ui.label(format!("{} glyph instances", self.layout.glyphs.len()));
+                ui.label(format!("{} missing mappings", self.layout.missing_glyphs));
+                ui.label(format!("{} µs CPU layout", self.layout_micros));
+            });
+            columns[1].vertical(|ui| {
+                ui.heading("Renderer comparison");
+                ui.add_space(12.0);
+                ui.group(|ui| {
+                ui.heading("Shared workload ready");
+                ui.label("Each renderer will consume this exact glyph stream and report GPU time, CPU submission time, draw count, triangle count, and allocated VRAM.");
+                ui.monospace(format!(
+                    "layout bounds: {:.0} × {:.0} px",
+                    self.layout.width, self.layout.height
+                ));
+                });
+            });
+        });
+    }
+}
