@@ -20,9 +20,11 @@ cargo run --release -p text-render-lab -- --font /path/to/font.ttf
 
 The default font search covers common Linux, macOS, and Windows locations.
 
+The application shows every enabled approach side-by-side. Controls select the size-ladder or large Lorem workload, scale the complete workload from 0.25× through 4×, and hide individual renderers for closer inspection. Drop a `.ttf` file onto the window to rebuild every renderer from that font.
+
 ## Measurement contract
 
-Every approach receives the same positioned glyph stream. It must explicitly account for allocated GPU buffers and textures and report CPU prepare/submit time, asynchronous GPU timer-query duration, glyph count, draw calls, and triangles. Source TTF bytes are tracked separately from VRAM.
+Every approach receives the same positioned glyph stream. It explicitly accounts for allocated GPU buffers and textures and reports CPU submission time, non-blocking asynchronous GPU timer-query duration, glyph count, draw calls, and triangles. Source TTF bytes are tracked separately from VRAM.
 
 ## Automated rendering validation
 

@@ -54,3 +54,17 @@ impl Workload {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scaling_preserves_source_workload() {
+        let source = Workload::size_ladder();
+        let scaled = source.scaled(2.0);
+        assert_eq!(scaled.runs[0].px, source.runs[0].px * 2.0);
+        assert_eq!(source.runs[0].px, 6.0);
+        assert_eq!(scaled.runs[0].text, source.runs[0].text);
+    }
+}

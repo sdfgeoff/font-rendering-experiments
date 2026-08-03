@@ -270,8 +270,8 @@ impl eframe::App for LabApp {
                 ui.label(gpu_time_label(&metrics));
                 ui.label(format!("{} KiB VRAM", metrics.gpu_bytes / 1024));
                 ui.label(format!(
-                    "{} glyph quads · {} draw",
-                    metrics.glyphs, metrics.draw_calls
+                    "{} quads · {} draw · {} triangles",
+                    metrics.glyphs, metrics.draw_calls, metrics.triangles
                 ));
                 ui.separator();
                 ui.heading(SdfRenderer::info().name);
@@ -288,8 +288,8 @@ impl eframe::App for LabApp {
                 ui.label(gpu_time_label(&metrics));
                 ui.label(format!("{} KiB VRAM", metrics.gpu_bytes / 1024));
                 ui.label(format!(
-                    "{} glyph quads · {} draw",
-                    metrics.glyphs, metrics.draw_calls
+                    "{} quads · {} draw · {} triangles",
+                    metrics.glyphs, metrics.draw_calls, metrics.triangles
                 ));
                 ui.separator();
                 ui.heading(SlugRenderer::info().name);
@@ -306,8 +306,8 @@ impl eframe::App for LabApp {
                 ui.label(gpu_time_label(&metrics));
                 ui.label(format!("{} KiB VRAM", metrics.gpu_bytes / 1024));
                 ui.label(format!(
-                    "{} glyph quads · {} draw",
-                    metrics.glyphs, metrics.draw_calls
+                    "{} quads · {} draw · {} triangles",
+                    metrics.glyphs, metrics.draw_calls, metrics.triangles
                 ));
                 ui.separator();
                 ui.heading(HybridRenderer::info().name);
@@ -328,6 +328,10 @@ impl eframe::App for LabApp {
                     metrics.gpu_bytes / 1024
                 ));
                 ui.label(gpu_time_label(&metrics));
+                ui.label(format!(
+                    "{} quads · {} draw · {} triangles",
+                    metrics.glyphs, metrics.draw_calls, metrics.triangles
+                ));
                 ui.label(format!(
                     "{:.1} avg / {} max local curves",
                     stats.average_candidates, stats.max_candidates
