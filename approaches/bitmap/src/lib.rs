@@ -3,11 +3,16 @@
 //! Glyphs are rasterized once at 48 px and scaled as quads. This is deliberately
 //! fast and compact, but loses detail far away from its design resolution.
 
-use std::{collections::HashMap, sync::Arc, time::Instant};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Instant,
+};
 
 use anyhow::{Result, bail};
 use bytemuck::{Pod, Zeroable};
 use fontdue::{Font, FontSettings, Metrics};
+use gl_timer::GpuTimer;
 use glow::{HasContext, PixelUnpackData};
 use text_render_core::{
     FontData, FrameMetrics, Layout, RendererInfo, ResourceKind, ResourceLedger,
@@ -104,6 +109,7 @@ pub struct BitmapRenderer {
     instances: Vec<Instance>,
     ledger: ResourceLedger,
     prepare_micros: u128,
+    timer: Mutex<GpuTimer>,
 }
 
 impl BitmapRenderer {
@@ -143,6 +149,7 @@ impl BitmapRenderer {
             upload_atlas(&gl, &atlas);
             (program, vao, instance_buffer, texture)
         };
+        let timer = Mutex::new(GpuTimer::new(gl.clone()));
         let mut renderer = Self {
             gl,
             program,
@@ -153,6 +160,7 @@ impl BitmapRenderer {
             instances: Vec::new(),
             ledger: ResourceLedger::default(),
             prepare_micros: 0,
+            timer,
         };
         renderer.prepare(font, layout)?;
         Ok(renderer)
@@ -224,6 +232,8 @@ impl BitmapRenderer {
 
     pub fn render(&self, viewport_points: [f32; 2]) -> FrameMetrics {
         let started = Instant::now();
+        let mut timer = self.timer.lock().expect("GPU timer lock poisoned");
+        timer.begin();
         unsafe {
             self.gl.use_program(Some(self.program));
             self.gl.bind_vertex_array(Some(self.vao));
@@ -238,6 +248,7 @@ impl BitmapRenderer {
             self.gl
                 .draw_arrays_instanced(glow::TRIANGLES, 0, 6, self.instances.len() as i32);
         }
+        timer.end();
         FrameMetrics {
             cpu_prepare: std::time::Duration::from_micros(self.prepare_micros as u64),
             cpu_submit: started.elapsed(),
@@ -245,6 +256,7 @@ impl BitmapRenderer {
             draw_calls: 1,
             triangles: self.instances.len() * 2,
             gpu_bytes: self.ledger.gpu_bytes(),
+            gpu_elapsed: timer.latest(),
             ..FrameMetrics::default()
         }
     }

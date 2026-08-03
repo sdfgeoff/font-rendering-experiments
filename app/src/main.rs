@@ -200,6 +200,7 @@ impl eframe::App for LabApp {
                     "{:.3} ms CPU submit",
                     metrics.cpu_submit.as_secs_f64() * 1000.0
                 ));
+                ui.label(gpu_time_label(&metrics));
                 ui.label(format!("{} KiB VRAM", metrics.gpu_bytes / 1024));
                 ui.label(format!(
                     "{} glyph quads · {} draw",
@@ -217,6 +218,7 @@ impl eframe::App for LabApp {
                     "{:.3} ms CPU submit",
                     metrics.cpu_submit.as_secs_f64() * 1000.0
                 ));
+                ui.label(gpu_time_label(&metrics));
                 ui.label(format!("{} KiB VRAM", metrics.gpu_bytes / 1024));
                 ui.label(format!(
                     "{} glyph quads · {} draw",
@@ -234,6 +236,7 @@ impl eframe::App for LabApp {
                     "{:.3} ms CPU submit",
                     metrics.cpu_submit.as_secs_f64() * 1000.0
                 ));
+                ui.label(gpu_time_label(&metrics));
                 ui.label(format!("{} KiB VRAM", metrics.gpu_bytes / 1024));
                 ui.label(format!(
                     "{} glyph quads · {} draw",
@@ -257,6 +260,7 @@ impl eframe::App for LabApp {
                     metrics.cpu_submit.as_secs_f64() * 1000.0,
                     metrics.gpu_bytes / 1024
                 ));
+                ui.label(gpu_time_label(&metrics));
                 ui.label(format!(
                     "{:.1} avg / {} max local curves",
                     stats.average_candidates, stats.max_candidates
@@ -296,6 +300,13 @@ impl eframe::App for LabApp {
             });
         });
     }
+}
+
+fn gpu_time_label(metrics: &FrameMetrics) -> String {
+    metrics.gpu_elapsed.map_or_else(
+        || "GPU timing: warming up".to_owned(),
+        |elapsed| format!("{:.3} ms GPU", elapsed.as_secs_f64() * 1000.0),
+    )
 }
 
 fn renderer_panel<R, F>(

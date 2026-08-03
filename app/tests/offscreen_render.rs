@@ -74,24 +74,28 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         bitmap.render([WIDTH as f32, HEIGHT as f32]);
     });
     assert_visible_output("bitmap", &bitmap_pixels);
+    assert_gpu_timer(&gl, || bitmap.render([WIDTH as f32, HEIGHT as f32]));
 
     let sdf = SdfRenderer::new(gl.clone(), &font, &layout).unwrap();
     let sdf_pixels = render_and_read(&gl, || {
         sdf.render([WIDTH as f32, HEIGHT as f32]);
     });
     assert_visible_output("SDF", &sdf_pixels);
+    assert_gpu_timer(&gl, || sdf.render([WIDTH as f32, HEIGHT as f32]));
 
     let slug = SlugRenderer::new(gl.clone(), &font, &layout).unwrap();
     let slug_pixels = render_and_read(&gl, || {
         slug.render([WIDTH as f32, HEIGHT as f32]);
     });
     assert_visible_output("direct curves", &slug_pixels);
+    assert_gpu_timer(&gl, || slug.render([WIDTH as f32, HEIGHT as f32]));
 
     let hybrid = HybridRenderer::new(gl.clone(), &font, &layout).unwrap();
     let hybrid_pixels = render_and_read(&gl, || {
         hybrid.render([WIDTH as f32, HEIGHT as f32]);
     });
     assert_visible_output("cell-seeded analytic", &hybrid_pixels);
+    assert_gpu_timer(&gl, || hybrid.render([WIDTH as f32, HEIGHT as f32]));
 
     // A missing or partial texture upload produces a dramatically sparse frame.
     let bitmap_covered = covered_pixel_count(&bitmap_pixels);
@@ -194,6 +198,17 @@ fn assert_visible_output(name: &str, pixels: &[u8]) {
 
 fn covered_pixel_count(pixels: &[u8]) -> usize {
     pixels.chunks_exact(4).filter(|pixel| pixel[3] > 8).count()
+}
+
+fn assert_gpu_timer(gl: &glow::Context, render: impl Fn() -> text_render_core::FrameMetrics) {
+    for _ in 0..8 {
+        unsafe { gl.finish() };
+        if let Some(elapsed) = render().gpu_elapsed {
+            assert!(!elapsed.is_zero(), "GPU timer returned zero elapsed time");
+            return;
+        }
+    }
+    panic!("GPU timer query did not become available");
 }
 
 fn alpha_at_screen_point(pixels: &[u8], x: f32, y: f32) -> u8 {

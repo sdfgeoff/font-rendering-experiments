@@ -5,11 +5,15 @@
 //! in a floating-point texture, exact non-zero winding, and analytic quadratic
 //! closest-point antialiasing in the fragment shader.
 
-use std::{sync::Arc, time::Instant};
+use std::{
+    sync::{Arc, Mutex},
+    time::Instant,
+};
 
 use analytic_outline::OutlineStore;
 use anyhow::{Result, bail};
 use bytemuck::{Pod, Zeroable};
+use gl_timer::GpuTimer;
 use glow::{HasContext as _, PixelUnpackData};
 use text_render_core::{
     FontData, FrameMetrics, Layout, RendererInfo, ResourceKind, ResourceLedger,
@@ -37,6 +41,7 @@ pub struct SlugRenderer {
     ledger: ResourceLedger,
     texture_height: usize,
     prepare_micros: u128,
+    timer: Mutex<GpuTimer>,
 }
 
 impl SlugRenderer {
@@ -74,6 +79,7 @@ impl SlugRenderer {
             );
             (program, vao, buffer, texture)
         };
+        let timer = Mutex::new(GpuTimer::new(gl.clone()));
         let mut renderer = Self {
             gl,
             program,
@@ -85,6 +91,7 @@ impl SlugRenderer {
             ledger: ResourceLedger::default(),
             texture_height: 0,
             prepare_micros: 0,
+            timer,
         };
         renderer.upload_segments();
         renderer.prepare(font, layout)?;
@@ -191,6 +198,8 @@ impl SlugRenderer {
 
     pub fn render(&self, viewport_points: [f32; 2]) -> FrameMetrics {
         let started = Instant::now();
+        let mut timer = self.timer.lock().expect("GPU timer lock poisoned");
+        timer.begin();
         unsafe {
             self.gl.use_program(Some(self.program));
             self.gl.bind_vertex_array(Some(self.vao));
@@ -205,6 +214,7 @@ impl SlugRenderer {
             self.gl
                 .draw_arrays_instanced(glow::TRIANGLES, 0, 6, self.instances.len() as i32);
         }
+        timer.end();
         FrameMetrics {
             cpu_prepare: std::time::Duration::from_micros(self.prepare_micros as u64),
             cpu_submit: started.elapsed(),
@@ -212,6 +222,7 @@ impl SlugRenderer {
             draw_calls: 1,
             triangles: self.instances.len() * 2,
             gpu_bytes: self.ledger.gpu_bytes(),
+            gpu_elapsed: timer.latest(),
             ..FrameMetrics::default()
         }
     }

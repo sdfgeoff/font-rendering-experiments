@@ -10,5 +10,5 @@ anyhow.workspace = true
 bytemuck.workspace = true
 fontdue.workspace = true
 glow.workspace = true
+gl-timer = { path = "../../crates/gl-timer" }
 text-render-core = { path = "../../crates/text-render-core" }
-
