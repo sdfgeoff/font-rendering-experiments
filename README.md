@@ -5,6 +5,7 @@ An experimental Rust/`glow` laboratory for comparing GPU text rendering methods 
 ## Implemented approaches
 
 1. `approaches/bitmap`: a conventional 48 px grayscale alpha atlas. It uses one `R8` texture, a compact 32-byte instance per visible glyph, and one instanced draw. It is intentionally resolution-dependent and exposes blur at large scales as a baseline.
+2. `approaches/sdf`: a 64 px single-channel signed-distance atlas built with an exact Euclidean distance transform and shaded with `fwidth`-based screen-space antialiasing. Its padded fields cost more atlas memory but preserve edges over a wider scale range.
 
 The comparison shell loads a TTF, builds deterministic size-ladder and large Lorem Ipsum workloads, initializes a `glow` OpenGL context, and reports the GL implementation plus common input metrics.
 

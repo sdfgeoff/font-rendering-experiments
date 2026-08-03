@@ -7,6 +7,7 @@ use std::{
 use anyhow::{Context as _, Result, bail};
 use bitmap_renderer::BitmapRenderer;
 use eframe::{egui, glow, glow::HasContext as _};
+use sdf_renderer::SdfRenderer;
 use text_render_core::{FontData, FrameMetrics, Layout, LayoutEngine, LayoutOptions, Workload};
 
 const DEFAULT_FONT_CANDIDATES: &[&str] = &[
@@ -71,6 +72,8 @@ struct LabApp {
     layout_micros: u128,
     bitmap: Arc<Mutex<BitmapRenderer>>,
     bitmap_metrics: Arc<Mutex<FrameMetrics>>,
+    sdf: Arc<Mutex<SdfRenderer>>,
+    sdf_metrics: Arc<Mutex<FrameMetrics>>,
 }
 
 impl LabApp {
@@ -94,6 +97,7 @@ impl LabApp {
         let workloads = [Workload::size_ladder(), Workload::lorem(40, 16.0)];
         let (layout, layout_micros) = build_layout(&font, &workloads[0]);
         let bitmap = Arc::new(Mutex::new(BitmapRenderer::new(gl.clone(), &font, &layout)?));
+        let sdf = Arc::new(Mutex::new(SdfRenderer::new(gl.clone(), &font, &layout)?));
         Ok(Self {
             _gl: gl,
             gl_summary,
@@ -105,6 +109,8 @@ impl LabApp {
             layout_micros,
             bitmap,
             bitmap_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
+            sdf,
+            sdf_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
         })
     }
 
@@ -116,6 +122,11 @@ impl LabApp {
             self.bitmap
                 .lock()
                 .expect("bitmap renderer lock poisoned")
+                .prepare(&self.font, &self.layout)
+                .expect("validated font should remain renderable");
+            self.sdf
+                .lock()
+                .expect("SDF renderer lock poisoned")
                 .prepare(&self.font, &self.layout)
                 .expect("validated font should remain renderable");
         }
@@ -172,27 +183,70 @@ impl eframe::App for LabApp {
                     "{} glyph quads · {} draw",
                     metrics.glyphs, metrics.draw_calls
                 ));
+                ui.separator();
+                ui.heading(SdfRenderer::info().name);
+                ui.small(SdfRenderer::info().description);
+                let metrics = self
+                    .sdf_metrics
+                    .lock()
+                    .expect("SDF metrics lock poisoned")
+                    .clone();
+                ui.label(format!(
+                    "{:.3} ms CPU submit",
+                    metrics.cpu_submit.as_secs_f64() * 1000.0
+                ));
+                ui.label(format!("{} KiB VRAM", metrics.gpu_bytes / 1024));
+                ui.label(format!(
+                    "{} glyph quads · {} draw",
+                    metrics.glyphs, metrics.draw_calls
+                ));
             });
             columns[1].vertical(|ui| {
-                ui.heading("Bitmap atlas baseline");
-                ui.add_space(12.0);
-                let size = ui.available_size().max(egui::vec2(1.0, 1.0));
-                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                ui.painter()
-                    .rect_filled(rect, 2.0, egui::Color32::from_gray(24));
-                let renderer = self.bitmap.clone();
-                let metrics = self.bitmap_metrics.clone();
-                ui.painter().add(egui::PaintCallback {
-                    rect,
-                    callback: Arc::new(egui_glow::CallbackFn::new(move |info, _painter| {
-                        let measured = renderer
-                            .lock()
-                            .expect("bitmap renderer lock poisoned")
-                            .render([info.viewport.width(), info.viewport.height()]);
-                        *metrics.lock().expect("bitmap metrics lock poisoned") = measured;
-                    })),
+                ui.columns(2, |renderers| {
+                    renderer_panel(
+                        &mut renderers[0],
+                        "Bitmap atlas",
+                        self.bitmap.clone(),
+                        self.bitmap_metrics.clone(),
+                        |renderer, viewport| renderer.render(viewport),
+                    );
+                    renderer_panel(
+                        &mut renderers[1],
+                        "SDF atlas",
+                        self.sdf.clone(),
+                        self.sdf_metrics.clone(),
+                        |renderer, viewport| renderer.render(viewport),
+                    );
                 });
             });
         });
     }
+}
+
+fn renderer_panel<R, F>(
+    ui: &mut egui::Ui,
+    title: &str,
+    renderer: Arc<Mutex<R>>,
+    metrics: Arc<Mutex<FrameMetrics>>,
+    render: F,
+) where
+    R: Send + 'static,
+    F: Fn(&R, [f32; 2]) -> FrameMetrics + Send + Sync + 'static,
+{
+    ui.heading(title);
+    ui.add_space(8.0);
+    let size = ui.available_size().max(egui::vec2(1.0, 1.0));
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    ui.painter()
+        .rect_filled(rect, 2.0, egui::Color32::from_gray(24));
+    ui.painter().add(egui::PaintCallback {
+        rect,
+        callback: Arc::new(egui_glow::CallbackFn::new(move |info, _painter| {
+            let measured = render(
+                &renderer.lock().expect("renderer lock poisoned"),
+                [info.viewport.width(), info.viewport.height()],
+            );
+            *metrics.lock().expect("renderer metrics lock poisoned") = measured;
+        })),
+    });
 }

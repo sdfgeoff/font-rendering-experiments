@@ -1,5 +1,5 @@
 [workspace]
-members = ["app", "approaches/bitmap", "crates/text-render-core"]
+members = ["app", "approaches/bitmap", "approaches/sdf", "crates/text-render-core"]
 resolver = "2"
 
 [workspace.package]
