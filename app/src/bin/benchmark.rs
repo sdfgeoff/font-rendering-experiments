@@ -1,0 +1,211 @@
+use std::{
+    ffi::CString,
+    num::NonZeroU32,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use anyhow::{Context as _, Result};
+use bitmap_renderer::BitmapRenderer;
+use glow::HasContext as _;
+use glutin::{
+    config::{ConfigTemplateBuilder, GlConfig as _},
+    context::{ContextApi, ContextAttributesBuilder, NotCurrentGlContext as _, Version},
+    display::{GetGlDisplay as _, GlDisplay as _},
+    surface::{PbufferSurface, SurfaceAttributesBuilder},
+};
+use glutin_winit::DisplayBuilder;
+use hybrid_renderer::HybridRenderer;
+use sdf_renderer::SdfRenderer;
+use slug_renderer::SlugRenderer;
+use text_render_core::{FontData, FrameMetrics, LayoutEngine, LayoutOptions, Workload};
+use winit::event_loop::EventLoop;
+#[cfg(target_os = "linux")]
+use winit::platform::x11::EventLoopBuilderExtX11 as _;
+
+const WIDTH: usize = 1440;
+const HEIGHT: usize = 900;
+const WARMUP_FRAMES: usize = 8;
+const SAMPLES: usize = 40;
+
+fn main() -> Result<()> {
+    let font_path = font_path()?;
+    let font = FontData::load(&font_path, 0)?;
+    let workload = Workload::lorem(40, 16.0);
+    let layout = LayoutEngine.layout(
+        &font,
+        &workload,
+        LayoutOptions {
+            max_width: 1200.0,
+            ..LayoutOptions::default()
+        },
+    );
+    let (gl, _context, _surface) = create_context()?;
+    unsafe {
+        gl.viewport(0, 0, WIDTH as i32, HEIGHT as i32);
+        gl.clear_color(0.0, 0.0, 0.0, 0.0);
+    }
+    let gl_description = unsafe {
+        format!(
+            "{} · {}",
+            gl.get_parameter_string(glow::RENDERER),
+            gl.get_parameter_string(glow::VERSION)
+        )
+    };
+
+    let bitmap = BitmapRenderer::new(gl.clone(), &font, &layout)?;
+    let sdf = SdfRenderer::new(gl.clone(), &font, &layout)?;
+    let slug = SlugRenderer::new(gl.clone(), &font, &layout)?;
+    let hybrid = HybridRenderer::new(gl.clone(), &font, &layout)?;
+
+    let results = [
+        benchmark(&gl, "Bitmap atlas", || {
+            bitmap.render([WIDTH as f32, HEIGHT as f32])
+        }),
+        benchmark(&gl, "SDF atlas", || {
+            sdf.render([WIDTH as f32, HEIGHT as f32])
+        }),
+        benchmark(&gl, "Slug-style direct", || {
+            slug.render([WIDTH as f32, HEIGHT as f32])
+        }),
+        benchmark(&gl, "Cell-seeded analytic", || {
+            hybrid.render([WIDTH as f32, HEIGHT as f32])
+        }),
+    ];
+
+    println!("Font: {} ({})", font.summary().family, font_path.display());
+    println!("GPU: {gl_description}");
+    println!(
+        "Workload: {} glyph instances, {}×{} pbuffer, {SAMPLES} samples",
+        layout.glyphs.len(),
+        WIDTH,
+        HEIGHT
+    );
+    println!();
+    println!("| Renderer | GPU p50 | GPU p95 | CPU submit p50 | VRAM | Draws | Triangles |");
+    println!("|---|---:|---:|---:|---:|---:|---:|");
+    for result in results {
+        println!(
+            "| {} | {:.3} ms | {:.3} ms | {:.3} ms | {:.1} KiB | {} | {} |",
+            result.name,
+            millis(result.gpu_p50),
+            millis(result.gpu_p95),
+            millis(result.cpu_p50),
+            result.metrics.gpu_bytes as f64 / 1024.0,
+            result.metrics.draw_calls,
+            result.metrics.triangles,
+        );
+    }
+    let stats = hybrid.acceleration_stats();
+    println!();
+    println!(
+        "Cell acceleration: {} segments, {} cells, {} local indices, {:.1} average / {} max candidates",
+        stats.segments, stats.cells, stats.indices, stats.average_candidates, stats.max_candidates
+    );
+    Ok(())
+}
+
+struct BenchmarkResult {
+    name: &'static str,
+    gpu_p50: Duration,
+    gpu_p95: Duration,
+    cpu_p50: Duration,
+    metrics: FrameMetrics,
+}
+
+fn benchmark(
+    gl: &glow::Context,
+    name: &'static str,
+    mut render: impl FnMut() -> FrameMetrics,
+) -> BenchmarkResult {
+    for _ in 0..WARMUP_FRAMES {
+        unsafe { gl.clear(glow::COLOR_BUFFER_BIT) };
+        render();
+        unsafe { gl.finish() };
+    }
+    let mut gpu = Vec::with_capacity(SAMPLES);
+    let mut cpu = Vec::with_capacity(SAMPLES);
+    let mut latest = FrameMetrics::default();
+    while gpu.len() < SAMPLES {
+        unsafe { gl.clear(glow::COLOR_BUFFER_BIT) };
+        latest = render();
+        unsafe { gl.finish() };
+        if let Some(elapsed) = latest.gpu_elapsed {
+            gpu.push(elapsed);
+            cpu.push(latest.cpu_submit);
+        }
+    }
+    gpu.sort_unstable();
+    cpu.sort_unstable();
+    BenchmarkResult {
+        name,
+        gpu_p50: percentile(&gpu, 0.50),
+        gpu_p95: percentile(&gpu, 0.95),
+        cpu_p50: percentile(&cpu, 0.50),
+        metrics: latest,
+    }
+}
+
+fn percentile(samples: &[Duration], percentile: f32) -> Duration {
+    let index = ((samples.len() - 1) as f32 * percentile).round() as usize;
+    samples[index]
+}
+
+fn millis(duration: Duration) -> f64 {
+    duration.as_secs_f64() * 1000.0
+}
+
+fn create_context() -> Result<(
+    Arc<glow::Context>,
+    glutin::context::PossiblyCurrentContext,
+    glutin::surface::Surface<PbufferSurface>,
+)> {
+    let mut event_loop_builder = EventLoop::builder();
+    #[cfg(target_os = "linux")]
+    event_loop_builder.with_any_thread(true);
+    let event_loop = event_loop_builder.build()?;
+    let template = ConfigTemplateBuilder::new().with_alpha_size(8);
+    let (_window, config) = DisplayBuilder::new()
+        .build(&event_loop, template, |configs| {
+            configs
+                .max_by_key(|config| config.num_samples())
+                .expect("at least one GL configuration")
+        })
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    let display = config.display();
+    let attributes = ContextAttributesBuilder::new()
+        .with_context_api(ContextApi::OpenGl(Some(Version::new(3, 3))))
+        .build(None);
+    let context = unsafe { display.create_context(&config, &attributes) }?;
+    let surface_attributes = SurfaceAttributesBuilder::<PbufferSurface>::new().build(
+        NonZeroU32::new(WIDTH as u32).unwrap(),
+        NonZeroU32::new(HEIGHT as u32).unwrap(),
+    );
+    let surface = unsafe { display.create_pbuffer_surface(&config, &surface_attributes) }?;
+    let context = context.make_current(&surface)?;
+    let gl = Arc::new(unsafe {
+        glow::Context::from_loader_function(|name| {
+            display.get_proc_address(&CString::new(name).unwrap())
+        })
+    });
+    Ok((gl, context, surface))
+}
+
+fn font_path() -> Result<PathBuf> {
+    if let Some(path) = std::env::args_os().nth(1) {
+        return Ok(PathBuf::from(path));
+    }
+    [
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "C:\\Windows\\Fonts\\arial.ttf",
+    ]
+    .into_iter()
+    .map(Path::new)
+    .find(|path| path.is_file())
+    .map(Path::to_owned)
+    .context("no test TTF found; pass a font path as the first argument")
+}
