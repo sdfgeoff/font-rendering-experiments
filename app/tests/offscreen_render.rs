@@ -9,6 +9,7 @@ use glutin::{
     surface::{PbufferSurface, SurfaceAttributesBuilder},
 };
 use glutin_winit::DisplayBuilder;
+use hybrid_renderer::HybridRenderer;
 use sdf_renderer::SdfRenderer;
 use slug_renderer::SlugRenderer;
 use text_render_core::{FontData, GlyphInstance, Layout, LayoutEngine, LayoutOptions, Workload};
@@ -86,10 +87,17 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     });
     assert_visible_output("direct curves", &slug_pixels);
 
+    let hybrid = HybridRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let hybrid_pixels = render_and_read(&gl, || {
+        hybrid.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("cell-seeded analytic", &hybrid_pixels);
+
     // A missing or partial texture upload produces a dramatically sparse frame.
     let bitmap_covered = covered_pixel_count(&bitmap_pixels);
     let sdf_covered = covered_pixel_count(&sdf_pixels);
     let slug_covered = covered_pixel_count(&slug_pixels);
+    let hybrid_covered = covered_pixel_count(&hybrid_pixels);
     assert!(
         sdf_covered > bitmap_covered / 3 && sdf_covered < bitmap_covered * 3,
         "SDF coverage {sdf_covered} is implausible versus bitmap coverage {bitmap_covered}"
@@ -97,6 +105,15 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert!(
         slug_covered > bitmap_covered / 3 && slug_covered < bitmap_covered * 3,
         "direct-curve coverage {slug_covered} is implausible versus bitmap coverage {bitmap_covered}"
+    );
+    assert!(
+        hybrid_covered > bitmap_covered / 3 && hybrid_covered < bitmap_covered * 3,
+        "hybrid coverage {hybrid_covered} is implausible versus bitmap coverage {bitmap_covered}"
+    );
+    let analytic_difference = alpha_mean_absolute_difference(&slug_pixels, &hybrid_pixels);
+    assert!(
+        analytic_difference < 3.0,
+        "cell acceleration changed analytic coverage by {analytic_difference:.2} alpha levels on average"
     );
 
     let face = font.face();
@@ -127,6 +144,15 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         alpha_at_screen_point(&hole_pixels, center_x, center_y),
         0,
         "direct-curve non-zero winding must preserve the counter of O"
+    );
+    let hybrid_hole_renderer = HybridRenderer::new(gl.clone(), &font, &hole_layout).unwrap();
+    let hybrid_hole_pixels = render_and_read(&gl, || {
+        hybrid_hole_renderer.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_eq!(
+        alpha_at_screen_point(&hybrid_hole_pixels, center_x, center_y),
+        0,
+        "cell-seeded winding must preserve the counter of O"
     );
 }
 
@@ -174,6 +200,14 @@ fn alpha_at_screen_point(pixels: &[u8], x: f32, y: f32) -> u8 {
     let x = (x.round() as usize).min(WIDTH - 1);
     let y = (y.round() as usize).min(HEIGHT - 1);
     pixels[((HEIGHT - 1 - y) * WIDTH + x) * 4 + 3]
+}
+
+fn alpha_mean_absolute_difference(left: &[u8], right: &[u8]) -> f32 {
+    left.chunks_exact(4)
+        .zip(right.chunks_exact(4))
+        .map(|(left, right)| (f32::from(left[3]) - f32::from(right[3])).abs())
+        .sum::<f32>()
+        / (left.len() / 4) as f32
 }
 
 fn find_test_font() -> Option<&'static Path> {

@@ -7,6 +7,7 @@ An experimental Rust/`glow` laboratory for comparing GPU text rendering methods 
 1. `approaches/bitmap`: a conventional 48 px grayscale alpha atlas. It uses one `R8` texture, a compact 32-byte instance per visible glyph, and one instanced draw. It is intentionally resolution-dependent and exposes blur at large scales as a baseline.
 2. `approaches/sdf`: a 64 px single-channel signed-distance atlas built with an exact Euclidean distance transform and shaded with `fwidth`-based screen-space antialiasing. Its padded fields cost more atlas memory but preserve edges over a wider scale range.
 3. `approaches/slug`: a clean-room Slug-inspired direct-curve baseline. It stores each unique TTF line/quadratic once in an `RGBA32F` texture, evaluates exact non-zero winding and analytic closest-point roots in the fragment shader, and submits one tight instanced quad per visible glyph. It is resolution-independent; OpenType CFF cubics currently use documented quadratic subdivision.
+4. `approaches/hybrid`: the new cell-seeded analytic coverage method. It adds a compact 4×4 winding/edge grid per unique glyph so interior fragments avoid curve work and boundary fragments inspect only nearby edges while retaining analytic, resolution-independent coverage.
 
 The comparison shell loads a TTF, builds deterministic size-ladder and large Lorem Ipsum workloads, initializes a `glow` OpenGL context, and reports the GL implementation plus common input metrics.
 

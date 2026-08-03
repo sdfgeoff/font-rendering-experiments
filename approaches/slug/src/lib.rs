@@ -101,8 +101,9 @@ impl SlugRenderer {
 
     fn upload_segments(&mut self) {
         let texel_count = (self.store.segments.len() * 2).max(1);
-        self.texture_height = texel_count.div_ceil(SEGMENT_TEXTURE_WIDTH);
-        let mut texels = vec![0.0f32; SEGMENT_TEXTURE_WIDTH * self.texture_height * 4];
+        let width = texel_count.next_power_of_two().min(SEGMENT_TEXTURE_WIDTH);
+        self.texture_height = texel_count.div_ceil(width);
+        let mut texels = vec![0.0f32; width * self.texture_height * 4];
         let source: &[f32] = bytemuck::cast_slice(&self.store.segments);
         texels[..source.len()].copy_from_slice(source);
         unsafe {
@@ -112,7 +113,7 @@ impl SlugRenderer {
                 glow::TEXTURE_2D,
                 0,
                 glow::RGBA32F as i32,
-                SEGMENT_TEXTURE_WIDTH as i32,
+                width as i32,
                 self.texture_height as i32,
                 0,
                 glow::RGBA,

@@ -7,6 +7,7 @@ use std::{
 use anyhow::{Context as _, Result, bail};
 use bitmap_renderer::BitmapRenderer;
 use eframe::{egui, glow, glow::HasContext as _};
+use hybrid_renderer::HybridRenderer;
 use sdf_renderer::SdfRenderer;
 use slug_renderer::SlugRenderer;
 use text_render_core::{FontData, FrameMetrics, Layout, LayoutEngine, LayoutOptions, Workload};
@@ -77,6 +78,8 @@ struct LabApp {
     sdf_metrics: Arc<Mutex<FrameMetrics>>,
     slug: Arc<Mutex<SlugRenderer>>,
     slug_metrics: Arc<Mutex<FrameMetrics>>,
+    hybrid: Arc<Mutex<HybridRenderer>>,
+    hybrid_metrics: Arc<Mutex<FrameMetrics>>,
 }
 
 impl LabApp {
@@ -102,6 +105,7 @@ impl LabApp {
         let bitmap = Arc::new(Mutex::new(BitmapRenderer::new(gl.clone(), &font, &layout)?));
         let sdf = Arc::new(Mutex::new(SdfRenderer::new(gl.clone(), &font, &layout)?));
         let slug = Arc::new(Mutex::new(SlugRenderer::new(gl.clone(), &font, &layout)?));
+        let hybrid = Arc::new(Mutex::new(HybridRenderer::new(gl.clone(), &font, &layout)?));
         Ok(Self {
             _gl: gl,
             gl_summary,
@@ -117,6 +121,8 @@ impl LabApp {
             sdf_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
             slug,
             slug_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
+            hybrid,
+            hybrid_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
         })
     }
 
@@ -138,6 +144,11 @@ impl LabApp {
             self.slug
                 .lock()
                 .expect("direct-curve renderer lock poisoned")
+                .prepare(&self.font, &self.layout)
+                .expect("validated font should remain renderable");
+            self.hybrid
+                .lock()
+                .expect("hybrid renderer lock poisoned")
                 .prepare(&self.font, &self.layout)
                 .expect("validated font should remain renderable");
         }
@@ -228,9 +239,31 @@ impl eframe::App for LabApp {
                     "{} glyph quads · {} draw",
                     metrics.glyphs, metrics.draw_calls
                 ));
+                ui.separator();
+                ui.heading(HybridRenderer::info().name);
+                ui.small(HybridRenderer::info().description);
+                let stats = self
+                    .hybrid
+                    .lock()
+                    .expect("hybrid renderer lock poisoned")
+                    .acceleration_stats();
+                let metrics = self
+                    .hybrid_metrics
+                    .lock()
+                    .expect("hybrid metrics lock poisoned")
+                    .clone();
+                ui.label(format!(
+                    "{:.3} ms CPU submit · {} KiB VRAM",
+                    metrics.cpu_submit.as_secs_f64() * 1000.0,
+                    metrics.gpu_bytes / 1024
+                ));
+                ui.label(format!(
+                    "{:.1} avg / {} max local curves",
+                    stats.average_candidates, stats.max_candidates
+                ));
             });
             columns[1].vertical(|ui| {
-                ui.columns(3, |renderers| {
+                ui.columns(4, |renderers| {
                     renderer_panel(
                         &mut renderers[0],
                         "Bitmap atlas",
@@ -250,6 +283,13 @@ impl eframe::App for LabApp {
                         "Slug-style direct curves",
                         self.slug.clone(),
                         self.slug_metrics.clone(),
+                        |renderer, viewport| renderer.render(viewport),
+                    );
+                    renderer_panel(
+                        &mut renderers[3],
+                        "Cell-seeded analytic",
+                        self.hybrid.clone(),
+                        self.hybrid_metrics.clone(),
                         |renderer, viewport| renderer.render(viewport),
                     );
                 });
