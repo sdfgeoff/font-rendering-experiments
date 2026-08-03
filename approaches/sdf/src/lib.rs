@@ -444,4 +444,17 @@ mod tests {
         let distances = distance_transform(&mask, 5, 1, true);
         assert_eq!(distances, [4.0, 1.0, 0.0, 1.0, 4.0]);
     }
+
+    #[test]
+    fn field_populates_the_complete_padded_extent() {
+        let coverage = vec![255; 4 * 4];
+        let sdf = make_sdf(&coverage, 4, 4, 3);
+        assert_eq!(sdf.len(), 10 * 10);
+        assert!(sdf[0] < 128, "outer padding must remain outside");
+        assert!(sdf[5 * 10 + 5] > 128, "glyph interior must be inside");
+        assert!(
+            sdf.iter().any(|value| *value > 0 && *value < 255),
+            "the field must contain a distance gradient"
+        );
+    }
 }

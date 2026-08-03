@@ -1,0 +1,142 @@
+use std::{ffi::CString, num::NonZeroU32, path::Path, sync::Arc};
+
+use bitmap_renderer::BitmapRenderer;
+use glow::{HasContext as _, PixelPackData};
+use glutin::{
+    config::{ConfigTemplateBuilder, GlConfig as _},
+    context::{ContextApi, ContextAttributesBuilder, NotCurrentGlContext as _, Version},
+    display::{GetGlDisplay as _, GlDisplay as _},
+    surface::{PbufferSurface, SurfaceAttributesBuilder},
+};
+use glutin_winit::DisplayBuilder;
+use sdf_renderer::SdfRenderer;
+use text_render_core::{FontData, LayoutEngine, LayoutOptions, Workload};
+use winit::event_loop::EventLoop;
+#[cfg(target_os = "linux")]
+use winit::platform::x11::EventLoopBuilderExtX11 as _;
+
+const WIDTH: usize = 512;
+const HEIGHT: usize = 512;
+
+#[test]
+fn bitmap_and_sdf_render_visible_pixels_offscreen() {
+    let Some(font_path) = find_test_font() else {
+        eprintln!("skipping off-screen render: no system test font found");
+        return;
+    };
+    let font = FontData::load(font_path, 0).unwrap();
+    let workload = Workload::size_ladder();
+    let layout = LayoutEngine.layout(
+        &font,
+        &workload,
+        LayoutOptions {
+            max_width: WIDTH as f32,
+            ..LayoutOptions::default()
+        },
+    );
+    let mut event_loop_builder = EventLoop::builder();
+    #[cfg(target_os = "linux")]
+    event_loop_builder.with_any_thread(true);
+    let event_loop = event_loop_builder.build().unwrap();
+    let template = ConfigTemplateBuilder::new().with_alpha_size(8);
+    let (_window, config) = DisplayBuilder::new()
+        .build(&event_loop, template, |configs| {
+            configs
+                .max_by_key(|config| config.num_samples())
+                .expect("at least one GL configuration")
+        })
+        .unwrap();
+    let display = config.display();
+    let context_attributes = ContextAttributesBuilder::new()
+        .with_context_api(ContextApi::OpenGl(Some(Version::new(3, 3))))
+        .build(None);
+    let context = unsafe { display.create_context(&config, &context_attributes) }.unwrap();
+    let surface_attributes = SurfaceAttributesBuilder::<PbufferSurface>::new().build(
+        NonZeroU32::new(WIDTH as u32).unwrap(),
+        NonZeroU32::new(HEIGHT as u32).unwrap(),
+    );
+    let surface = unsafe { display.create_pbuffer_surface(&config, &surface_attributes) }.unwrap();
+    let _current_context = context.make_current(&surface).unwrap();
+    let gl = Arc::new(unsafe {
+        glow::Context::from_loader_function(|name| {
+            display.get_proc_address(&CString::new(name).unwrap())
+        })
+    });
+
+    unsafe {
+        gl.viewport(0, 0, WIDTH as i32, HEIGHT as i32);
+        gl.clear_color(0.0, 0.0, 0.0, 0.0);
+    }
+    let bitmap = BitmapRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let bitmap_pixels = render_and_read(&gl, || {
+        bitmap.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("bitmap", &bitmap_pixels);
+
+    let sdf = SdfRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let sdf_pixels = render_and_read(&gl, || {
+        sdf.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("SDF", &sdf_pixels);
+
+    // A missing or partial texture upload produces a dramatically sparse frame.
+    let bitmap_covered = covered_pixel_count(&bitmap_pixels);
+    let sdf_covered = covered_pixel_count(&sdf_pixels);
+    assert!(
+        sdf_covered > bitmap_covered / 3 && sdf_covered < bitmap_covered * 3,
+        "SDF coverage {sdf_covered} is implausible versus bitmap coverage {bitmap_covered}"
+    );
+}
+
+fn render_and_read(gl: &glow::Context, render: impl FnOnce()) -> Vec<u8> {
+    unsafe {
+        gl.clear(glow::COLOR_BUFFER_BIT);
+    }
+    render();
+    let mut pixels = vec![0; WIDTH * HEIGHT * 4];
+    unsafe {
+        gl.finish();
+        gl.read_pixels(
+            0,
+            0,
+            WIDTH as i32,
+            HEIGHT as i32,
+            glow::RGBA,
+            glow::UNSIGNED_BYTE,
+            PixelPackData::Slice(Some(&mut pixels)),
+        );
+    }
+    pixels
+}
+
+fn assert_visible_output(name: &str, pixels: &[u8]) {
+    let covered = covered_pixel_count(pixels);
+    assert!(covered > 1_000, "{name} output is empty or badly truncated");
+    assert!(
+        pixels.chunks_exact(4).any(|pixel| pixel[3] > 240),
+        "{name} output has no opaque interiors"
+    );
+    assert!(
+        pixels
+            .chunks_exact(4)
+            .any(|pixel| pixel[3] > 8 && pixel[3] < 247),
+        "{name} output has no antialiased edge pixels"
+    );
+}
+
+fn covered_pixel_count(pixels: &[u8]) -> usize {
+    pixels.chunks_exact(4).filter(|pixel| pixel[3] > 8).count()
+}
+
+fn find_test_font() -> Option<&'static Path> {
+    [
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "C:\\Windows\\Fonts\\arial.ttf",
+    ]
+    .into_iter()
+    .map(Path::new)
+    .find(|path| path.is_file())
+}

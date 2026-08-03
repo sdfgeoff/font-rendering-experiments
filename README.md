@@ -21,3 +21,7 @@ The default font search covers common Linux, macOS, and Windows locations.
 ## Measurement contract
 
 Every approach receives the same positioned glyph stream. It must explicitly account for allocated GPU buffers and textures and report CPU prepare/submit time, asynchronous GPU timer-query duration, glyph count, draw calls, and triangles. Source TTF bytes are tracked separately from VRAM.
+
+## Automated rendering validation
+
+`cargo test --workspace` creates a windowless OpenGL pbuffer, renders bitmap and SDF output off-screen, reads the framebuffer back, and checks visible coverage, opaque interiors, antialiased edges, and plausible cross-renderer coverage. It does not open or move desktop windows.
