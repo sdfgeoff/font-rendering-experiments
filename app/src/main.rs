@@ -64,7 +64,7 @@ fn font_path_from_args() -> Result<PathBuf> {
 }
 
 struct LabApp {
-    _gl: Arc<glow::Context>,
+    gl: Arc<glow::Context>,
     gl_summary: String,
     font_path: PathBuf,
     font: FontData,
@@ -72,6 +72,9 @@ struct LabApp {
     workloads: [Workload; 2],
     layout: Layout,
     layout_micros: u128,
+    scale: f32,
+    visible_renderers: [bool; 4],
+    font_status: Option<String>,
     bitmap: Arc<Mutex<BitmapRenderer>>,
     bitmap_metrics: Arc<Mutex<FrameMetrics>>,
     sdf: Arc<Mutex<SdfRenderer>>,
@@ -107,7 +110,7 @@ impl LabApp {
         let slug = Arc::new(Mutex::new(SlugRenderer::new(gl.clone(), &font, &layout)?));
         let hybrid = Arc::new(Mutex::new(HybridRenderer::new(gl.clone(), &font, &layout)?));
         Ok(Self {
-            _gl: gl,
+            gl,
             gl_summary,
             font_path,
             font,
@@ -115,6 +118,9 @@ impl LabApp {
             workloads,
             layout,
             layout_micros,
+            scale: 1.0,
+            visible_renderers: [true; 4],
+            font_status: None,
             bitmap,
             bitmap_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
             sdf,
@@ -129,29 +135,56 @@ impl LabApp {
     fn select_workload(&mut self, index: usize) {
         if self.workload_index != index {
             self.workload_index = index;
-            (self.layout, self.layout_micros) =
-                build_layout(&self.font, &self.workloads[self.workload_index]);
-            self.bitmap
-                .lock()
-                .expect("bitmap renderer lock poisoned")
-                .prepare(&self.font, &self.layout)
-                .expect("validated font should remain renderable");
-            self.sdf
-                .lock()
-                .expect("SDF renderer lock poisoned")
-                .prepare(&self.font, &self.layout)
-                .expect("validated font should remain renderable");
-            self.slug
-                .lock()
-                .expect("direct-curve renderer lock poisoned")
-                .prepare(&self.font, &self.layout)
-                .expect("validated font should remain renderable");
-            self.hybrid
-                .lock()
-                .expect("hybrid renderer lock poisoned")
-                .prepare(&self.font, &self.layout)
-                .expect("validated font should remain renderable");
+            self.rebuild_layout();
         }
+    }
+
+    fn rebuild_layout(&mut self) {
+        let workload = self.workloads[self.workload_index].scaled(self.scale);
+        (self.layout, self.layout_micros) = build_layout(&self.font, &workload);
+        self.bitmap
+            .lock()
+            .expect("bitmap renderer lock poisoned")
+            .prepare(&self.font, &self.layout)
+            .expect("validated font should remain renderable");
+        self.sdf
+            .lock()
+            .expect("SDF renderer lock poisoned")
+            .prepare(&self.font, &self.layout)
+            .expect("validated font should remain renderable");
+        self.slug
+            .lock()
+            .expect("direct-curve renderer lock poisoned")
+            .prepare(&self.font, &self.layout)
+            .expect("validated font should remain renderable");
+        self.hybrid
+            .lock()
+            .expect("hybrid renderer lock poisoned")
+            .prepare(&self.font, &self.layout)
+            .expect("validated font should remain renderable");
+    }
+
+    fn load_font(&mut self, path: PathBuf) -> Result<()> {
+        let font = FontData::load(&path, 0)?;
+        let workload = self.workloads[self.workload_index].scaled(self.scale);
+        let (layout, layout_micros) = build_layout(&font, &workload);
+        let bitmap = BitmapRenderer::new(self.gl.clone(), &font, &layout)?;
+        let sdf = SdfRenderer::new(self.gl.clone(), &font, &layout)?;
+        let slug = SlugRenderer::new(self.gl.clone(), &font, &layout)?;
+        let hybrid = HybridRenderer::new(self.gl.clone(), &font, &layout)?;
+        self.font_path = path;
+        self.font = font;
+        self.layout = layout;
+        self.layout_micros = layout_micros;
+        self.bitmap = Arc::new(Mutex::new(bitmap));
+        self.sdf = Arc::new(Mutex::new(sdf));
+        self.slug = Arc::new(Mutex::new(slug));
+        self.hybrid = Arc::new(Mutex::new(hybrid));
+        self.bitmap_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
+        self.sdf_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
+        self.slug_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
+        self.hybrid_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
+        Ok(())
     }
 }
 
@@ -163,6 +196,20 @@ fn build_layout(font: &FontData, workload: &Workload) -> (Layout, u128) {
 
 impl eframe::App for LabApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let dropped_paths: Vec<PathBuf> = ui.ctx().input(|input| {
+            input
+                .raw
+                .dropped_files
+                .iter()
+                .filter_map(|file| file.path.clone())
+                .collect()
+        });
+        for path in dropped_paths {
+            self.font_status = Some(match self.load_font(path.clone()) {
+                Ok(()) => format!("Loaded {}", path.display()),
+                Err(error) => format!("Could not load {}: {error:#}", path.display()),
+            });
+        }
         ui.heading("GPU Text Rendering Lab");
         ui.label(&self.gl_summary);
         ui.separator();
@@ -177,12 +224,32 @@ impl eframe::App for LabApp {
                         self.select_workload(index);
                     }
                 }
+                let previous_scale = self.scale;
+                ui.add(
+                    egui::Slider::new(&mut self.scale, 0.25..=4.0)
+                        .logarithmic(true)
+                        .text("scale"),
+                );
+                if self.scale != previous_scale {
+                    self.rebuild_layout();
+                }
+                ui.label(format!("Size range × {:.2}", self.scale));
                 ui.separator();
                 ui.heading("Font");
                 ui.label(&self.font.summary().family);
                 ui.small(self.font_path.display().to_string());
                 ui.label(format!("{} glyphs", self.font.summary().glyph_count));
                 ui.label(format!("{} KiB source", self.font.source_bytes() / 1024));
+                ui.small("Drop a TTF file onto the window to replace it");
+                if let Some(status) = &self.font_status {
+                    ui.small(status);
+                }
+                ui.separator();
+                ui.heading("Visible renderers");
+                ui.checkbox(&mut self.visible_renderers[0], "Bitmap");
+                ui.checkbox(&mut self.visible_renderers[1], "SDF");
+                ui.checkbox(&mut self.visible_renderers[2], "Slug-style");
+                ui.checkbox(&mut self.visible_renderers[3], "Cell-seeded");
                 ui.separator();
                 ui.heading("Current input");
                 ui.label(format!("{} glyph instances", self.layout.glyphs.len()));
@@ -267,36 +334,57 @@ impl eframe::App for LabApp {
                 ));
             });
             columns[1].vertical(|ui| {
-                ui.columns(4, |renderers| {
-                    renderer_panel(
-                        &mut renderers[0],
-                        "Bitmap atlas",
-                        self.bitmap.clone(),
-                        self.bitmap_metrics.clone(),
-                        |renderer, viewport| renderer.render(viewport),
-                    );
-                    renderer_panel(
-                        &mut renderers[1],
-                        "SDF atlas",
-                        self.sdf.clone(),
-                        self.sdf_metrics.clone(),
-                        |renderer, viewport| renderer.render(viewport),
-                    );
-                    renderer_panel(
-                        &mut renderers[2],
-                        "Slug-style direct curves",
-                        self.slug.clone(),
-                        self.slug_metrics.clone(),
-                        |renderer, viewport| renderer.render(viewport),
-                    );
-                    renderer_panel(
-                        &mut renderers[3],
-                        "Cell-seeded analytic",
-                        self.hybrid.clone(),
-                        self.hybrid_metrics.clone(),
-                        |renderer, viewport| renderer.render(viewport),
-                    );
-                });
+                let visible_count = self
+                    .visible_renderers
+                    .iter()
+                    .filter(|visible| **visible)
+                    .count();
+                if visible_count == 0 {
+                    ui.centered_and_justified(|ui| ui.label("Select a renderer to compare"));
+                } else {
+                    ui.columns(visible_count, |renderers| {
+                        let mut column = 0;
+                        if self.visible_renderers[0] {
+                            renderer_panel(
+                                &mut renderers[column],
+                                "Bitmap atlas",
+                                self.bitmap.clone(),
+                                self.bitmap_metrics.clone(),
+                                |renderer, viewport| renderer.render(viewport),
+                            );
+                            column += 1;
+                        }
+                        if self.visible_renderers[1] {
+                            renderer_panel(
+                                &mut renderers[column],
+                                "SDF atlas",
+                                self.sdf.clone(),
+                                self.sdf_metrics.clone(),
+                                |renderer, viewport| renderer.render(viewport),
+                            );
+                            column += 1;
+                        }
+                        if self.visible_renderers[2] {
+                            renderer_panel(
+                                &mut renderers[column],
+                                "Slug-style direct curves",
+                                self.slug.clone(),
+                                self.slug_metrics.clone(),
+                                |renderer, viewport| renderer.render(viewport),
+                            );
+                            column += 1;
+                        }
+                        if self.visible_renderers[3] {
+                            renderer_panel(
+                                &mut renderers[column],
+                                "Cell-seeded analytic",
+                                self.hybrid.clone(),
+                                self.hybrid_metrics.clone(),
+                                |renderer, viewport| renderer.render(viewport),
+                            );
+                        }
+                    });
+                }
             });
         });
     }

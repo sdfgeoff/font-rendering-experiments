@@ -18,6 +18,14 @@ pub struct TextRun {
 }
 
 impl Workload {
+    pub fn scaled(&self, factor: f32) -> Self {
+        let mut scaled = self.clone();
+        for run in &mut scaled.runs {
+            run.px *= factor;
+        }
+        scaled
+    }
+
     pub fn size_ladder() -> Self {
         let sample = "Hamburgefontsiv 0123456789 — Åßﬁ العربية 日本語";
         let sizes = [6.0, 8.0, 10.0, 12.0, 16.0, 24.0, 48.0, 96.0, 256.0, 1024.0];
