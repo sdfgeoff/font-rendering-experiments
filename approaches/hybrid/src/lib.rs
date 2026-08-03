@@ -23,7 +23,6 @@ use text_render_core::{
 
 const GRID: usize = 4;
 const TEXTURE_WIDTH: usize = 1024;
-const AA_PAD_PX: f32 = 2.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -37,7 +36,14 @@ struct Cell {
 #[derive(Clone, Copy)]
 struct AcceleratedGlyph {
     outline: GlyphOutline,
-    cell_start: usize,
+    metadata_index: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GpuGlyph {
+    bounds: [f32; 4],
+    acceleration: [f32; 4],
 }
 
 struct AccelerationStore {
@@ -45,6 +51,7 @@ struct AccelerationStore {
     glyphs: HashMap<u16, AcceleratedGlyph>,
     cells: Vec<Cell>,
     indices: Vec<f32>,
+    gpu_glyphs: Vec<GpuGlyph>,
     average_candidates: f32,
     max_candidates: usize,
 }
@@ -56,6 +63,7 @@ impl AccelerationStore {
         let mut glyphs = HashMap::new();
         let mut cells = Vec::new();
         let mut indices = Vec::new();
+        let mut gpu_glyphs = Vec::new();
         let mut total_candidates = 0usize;
         let mut max_candidates = 0usize;
 
@@ -110,9 +118,13 @@ impl AccelerationStore {
                 id,
                 AcceleratedGlyph {
                     outline: glyph,
-                    cell_start,
+                    metadata_index: gpu_glyphs.len(),
                 },
             );
+            gpu_glyphs.push(GpuGlyph {
+                bounds: glyph.bounds,
+                acceleration: [cell_start as f32, 0.0, 0.0, 0.0],
+            });
         }
         let average_candidates = if cells.is_empty() {
             0.0
@@ -124,6 +136,7 @@ impl AccelerationStore {
             glyphs,
             cells,
             indices,
+            gpu_glyphs,
             average_candidates,
             max_candidates,
         }
@@ -194,10 +207,7 @@ pub struct AccelerationStats {
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Instance {
-    screen_rect: [f32; 4],
-    local_rect: [f32; 4],
-    acceleration: [f32; 4],
-    bounds_size: [f32; 4],
+    origin_scale_metadata: [f32; 4],
 }
 
 pub struct HybridRenderer {
@@ -205,7 +215,7 @@ pub struct HybridRenderer {
     program: glow::Program,
     vao: glow::VertexArray,
     buffer: glow::Buffer,
-    textures: [glow::Texture; 3],
+    textures: [glow::Texture; 4],
     store: AccelerationStore,
     instances: Vec<Instance>,
     ledger: ResourceLedger,
@@ -225,21 +235,13 @@ impl HybridRenderer {
                 gl.create_texture().map_err(anyhow::Error::msg)?,
                 gl.create_texture().map_err(anyhow::Error::msg)?,
                 gl.create_texture().map_err(anyhow::Error::msg)?,
+                gl.create_texture().map_err(anyhow::Error::msg)?,
             ];
             gl.bind_vertex_array(Some(vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-            for location in 0..4 {
-                gl.enable_vertex_attrib_array(location);
-                gl.vertex_attrib_pointer_f32(
-                    location,
-                    4,
-                    glow::FLOAT,
-                    false,
-                    64,
-                    location as i32 * 16,
-                );
-                gl.vertex_attrib_divisor(location, 1);
-            }
+            gl.enable_vertex_attrib_array(0);
+            gl.vertex_attrib_pointer_f32(0, 4, glow::FLOAT, false, 16, 0);
+            gl.vertex_attrib_divisor(0, 1);
             (program, vao, buffer, textures)
         };
         let timer = Mutex::new(GpuTimer::new(gl.clone()));
@@ -284,12 +286,16 @@ impl HybridRenderer {
         let segment_bytes = self.upload_float_texture(0, segment_floats);
         let cell_bytes = self.upload_float_texture(1, cell_floats);
         let index_bytes = self.upload_float_texture(2, &self.store.indices);
+        let glyph_floats: &[f32] = bytemuck::cast_slice(&self.store.gpu_glyphs);
+        let glyph_bytes = self.upload_float_texture(3, glyph_floats);
         self.ledger
             .set(ResourceKind::Texture, "CSAC segments", segment_bytes);
         self.ledger
             .set(ResourceKind::Texture, "CSAC cell seeds", cell_bytes);
         self.ledger
             .set(ResourceKind::Texture, "CSAC local indices", index_bytes);
+        self.ledger
+            .set(ResourceKind::Texture, "CSAC glyph metadata", glyph_bytes);
     }
 
     fn upload_float_texture(&self, texture_index: usize, source: &[f32]) -> usize {
@@ -347,24 +353,13 @@ impl HybridRenderer {
                 continue;
             }
             let scale = glyph.px / units_per_em;
-            let local_pad = AA_PAD_PX / scale.max(1.0e-6);
-            let bounds = accelerated.outline.bounds;
-            let local_rect = [
-                bounds[0] - local_pad,
-                bounds[1] - local_pad,
-                bounds[2] + local_pad * 2.0,
-                bounds[3] + local_pad * 2.0,
-            ];
             self.instances.push(Instance {
-                screen_rect: [
-                    glyph.x + local_rect[0] * scale,
-                    glyph.baseline_y - (local_rect[1] + local_rect[3]) * scale,
-                    local_rect[2] * scale,
-                    local_rect[3] * scale,
+                origin_scale_metadata: [
+                    glyph.x,
+                    glyph.baseline_y,
+                    scale,
+                    accelerated.metadata_index as f32,
                 ],
-                local_rect,
-                acceleration: [accelerated.cell_start as f32, scale, bounds[0], bounds[1]],
-                bounds_size: [bounds[2], bounds[3], 0.0, 0.0],
             });
         }
         unsafe {
@@ -395,7 +390,12 @@ impl HybridRenderer {
                 self.gl.active_texture(glow::TEXTURE0 + unit as u32);
                 self.gl.bind_texture(glow::TEXTURE_2D, Some(*texture));
             }
-            for (name, unit) in [("u_segments", 0), ("u_cells", 1), ("u_indices", 2)] {
+            for (name, unit) in [
+                ("u_segments", 0),
+                ("u_cells", 1),
+                ("u_indices", 2),
+                ("u_glyphs", 3),
+            ] {
                 if let Some(location) = self.gl.get_uniform_location(self.program, name) {
                     self.gl.uniform_1_i32(Some(&location), unit);
                 }
@@ -471,15 +471,17 @@ unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
 }
 
 const VERTEX: &str = r#"#version 330 core
-layout(location=0) in vec4 i_screen;layout(location=1) in vec4 i_local;
-layout(location=2) in vec4 i_accel;layout(location=3) in vec4 i_bounds;
+layout(location=0) in vec4 i_instance;uniform sampler2D u_glyphs;
 uniform vec2 u_viewport;flat out int v_cellStart;flat out float v_scale;
 flat out vec2 v_boundsMin;flat out vec2 v_boundsSize;out vec2 v_point;
 const vec2 C[6]=vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
-void main(){vec2 c=C[gl_VertexID];vec2 p=i_screen.xy+c*i_screen.zw;
+vec4 fetchAt(int i){ivec2 s=textureSize(u_glyphs,0);return texelFetch(u_glyphs,ivec2(i%s.x,i/s.x),0);}
+void main(){vec2 c=C[gl_VertexID];int metadata=int(i_instance.w+0.5);vec4 bounds=fetchAt(metadata*2);vec4 acceleration=fetchAt(metadata*2+1);
+v_scale=i_instance.z;float pad=2.0/max(v_scale,1e-6);v_boundsMin=bounds.xy;v_boundsSize=bounds.zw;v_cellStart=int(acceleration.x+0.5);
+vec2 localMin=bounds.xy-vec2(pad);vec2 localSize=bounds.zw+vec2(2.0*pad);vec2 local=vec2(localMin.x+c.x*localSize.x,localMin.y+(1.0-c.y)*localSize.y);
+vec2 p=vec2(i_instance.x+local.x*v_scale,i_instance.y-local.y*v_scale);
 gl_Position=vec4(p.x/u_viewport.x*2.0-1.0,1.0-p.y/u_viewport.y*2.0,0,1);
-v_point=vec2(i_local.x+c.x*i_local.z,i_local.y+(1.0-c.y)*i_local.w);
-v_cellStart=int(i_accel.x+0.5);v_scale=i_accel.y;v_boundsMin=i_accel.zw;v_boundsSize=i_bounds.xy;}
+v_point=local;}
 "#;
 
 const FRAGMENT: &str = r#"#version 330 core
