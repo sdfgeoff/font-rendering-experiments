@@ -9,7 +9,7 @@ Results captured on 2026-08-04. They are a point-in-time comparison on one GPU, 
 3. **Slug bands:** a paper/reference-guided implementation of Eric Lengyel's Slug coverage algorithm. Sixteen horizontal and vertical bands select sorted quadratic curves for early exit; the shader analytically integrates two axial coverage estimates. Unique-glyph metadata keeps repeated instances at 16 bytes. See the [JCGT paper](https://jcgt.org/published/0006/02/02/) and [public reference shaders](https://github.com/EricLengyel/Slug).
 4. **Cell-seeded analytic coverage (CSAC):** the new method. A 4×4 object-space grid stores a winding seed and nearby edge list. The vertex shader fetches unique-glyph metadata, so repeated instances are 16 bytes. Boundary fragments solve only local curves; interior/exterior winding starts from the cell seed.
 5. **Adaptive bands:** Slug-style analytic coverage with independently selected 16–64 band counts per glyph axis and local `u16` indices. It targets at most 32 curves per band until reaching the cap.
-6. **Scale-aware LOD:** routes glyph instances at or below 192 px through the continuous SDF and larger instances through adaptive analytic bands. Empty paths are skipped, so ordinary text remains one draw.
+6. **Scale-aware LOD:** uses adaptive analytic coverage at or below 10 px, continuous SDF above 10 px through 192 px, and analytic coverage again above 192 px. Tiny and extreme instances share one analytic store/draw; empty paths are skipped.
 
 ## Large-text benchmark
 
@@ -64,22 +64,41 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 3. CSAC did not beat Slug: it is 53% slower at p50 and uses 2.5% more VRAM. Reducing the candidate list is not enough to offset exact closest-point cubic solving and cell-seed transport.
 4. This negative result is useful: for original-curve rendering, Slug's axial coverage integral is a better primitive than exact signed distance on this GPU and workload. CSAC remains included so the failed trade-off can be inspected and reproduced.
 5. Repeated instances are 16 bytes in all three analytic renderers. Their acceleration data is stored once per unique glyph, so the analytic VRAM advantage grows with repeated text.
-6. Scale-aware LOD is the best balanced runtime result: it matches SDF speed for ordinary text, then gives up atlas-only simplicity and low VRAM only for glyphs large enough to expose finite sampling.
+6. Scale-aware LOD is the best balanced visual/runtime result: it matches SDF speed for ordinary text, accepts analytic cost where tiny SDF artifacts are most visible, and returns to original curves when extreme scaling exposes finite sampling.
+
+## Tiny-text benchmark
+
+`cargo run --release -p text-render-lab --bin benchmark -- --tiny` uses the
+same 9,280-instance workload at 8 px. LOD routes every instance to adaptive
+analytic coverage.
+
+| Renderer | GPU p50 | GPU p95 | VRAM | Draws |
+|---|---:|---:|---:|---:|
+| Bitmap atlas | 0.095 ms | 0.106 ms | 309.0 KiB | 1 |
+| SDF atlas | 0.121 ms | 0.148 ms | 757.0 KiB | 1 |
+| Adaptive bands | 2.808 ms | 2.872 ms | 154.5 KiB | 1 |
+| **Scale-aware LOD** | **2.796 ms** | **2.830 ms** | **158.5 KiB** | **1** |
+
+The small tier deliberately spends about 2.7 ms more than SDF on this dense
+stress case. This reflects visual inspection: local stroke and edge errors are
+noticeable even when a whole-frame mean-alpha score is small. The headless
+regression therefore checks cropped glyph pixels and maximum local error,
+rather than allowing the empty framebuffer to dilute the result.
 
 ## Mixed-scale benchmark
 
 `cargo run --release -p text-render-lab --bin benchmark -- --size-ladder`
-uses 440 instances from 6 px through 1,024 px. LOD routes 352 instances to SDF
-and 88 to analytic bands.
+uses 440 instances from 6 px through 1,024 px. LOD routes 132 instances to the
+tiny analytic tier, 220 to SDF, and 88 to the large analytic tier.
 
 | Renderer | GPU p50 | GPU p95 | VRAM | Draws |
 |---|---:|---:|---:|---:|
-| SDF atlas | 0.065 ms | 0.074 ms | 1,036.2 KiB | 1 |
-| Adaptive bands | 0.786 ms | 0.799 ms | 66.1 KiB | 1 |
-| **Scale-aware LOD** | **0.273 ms** | **0.283 ms** | **1,095.0 KiB** | **2** |
+| SDF atlas | 0.064 ms | 0.077 ms | 1,036.2 KiB | 1 |
+| Adaptive bands | 0.785 ms | 0.799 ms | 66.1 KiB | 1 |
+| **Scale-aware LOD** | **0.316 ms** | **0.330 ms** | **1,093.1 KiB** | **2** |
 
 The SDF-only row is fastest but remains finite-resolution at 256 px and 1,024
-px. LOD is 2.9× faster than analytic-only rendering for this mixed workload,
+px. LOD is 2.5× faster than analytic-only rendering for this mixed workload,
 while its >192 px instances are evaluated from original curves.
 
 ## Quality and scalability evidence
@@ -94,8 +113,9 @@ The suite verifies:
 4. CSAC alpha coverage stays within three mean 8-bit alpha levels of Slug; adaptive bands stay within one level.
 5. Targeted 4 px and 4,096 px curve boundaries retain antialiasing; both newer analytic methods stay within one mean alpha level of Slug.
 6. All six renderers handle a complex Japanese `語` glyph from IPA Gothic TTF. The analytic output comparisons remain within three mean alpha levels.
-7. LOD pixel output matches SDF at 4 px and 192 px, and adaptive analytic output at 256 px and 4,096 px. The same routing checks cover Rubik Dirt and IPA Gothic.
-7. Compound TrueType outlines are exercised with `Å`, and exact line/quadratic contour closure is unit-tested.
+7. LOD pixels exactly match adaptive analytic output in cropped glyph regions at 4, 6, 8, and 10 px, including partially covered AA pixels. It matches SDF at 192 px and adaptive output again at 256 px and 4,096 px.
+8. The same routing checks cover Rubik Dirt, IPA Gothic, serif italic, script, and blackletter fonts.
+9. Compound TrueType outlines are exercised with `Å`, and exact line/quadratic contour closure is unit-tested.
 
 At 192 px, the continuous-outline SDF differs from Slug by 0.964 mean 8-bit alpha levels within the tested glyph region. At extreme magnification, any finite single-channel SDF eventually exposes its bilinear sampling grid; Slug and CSAC instead continue evaluating the original font-unit curves without rebuilding scale-dependent resources.
 

@@ -393,8 +393,10 @@ impl eframe::App for LabApp {
                             self.lod.clone(),
                             self.lod_metrics.clone(),
                             Some(format!(
-                                "{} SDF · {} analytic instances",
-                                stats.sdf_instances, stats.analytic_instances
+                                "{} tiny analytic · {} SDF · {} large analytic",
+                                stats.small_analytic_instances,
+                                stats.sdf_instances,
+                                stats.large_analytic_instances
                             )),
                             |renderer, viewport| renderer.render(viewport),
                         );

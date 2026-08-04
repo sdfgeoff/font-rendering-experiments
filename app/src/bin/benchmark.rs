@@ -32,12 +32,16 @@ const WARMUP_FRAMES: usize = 8;
 const SAMPLES: usize = 40;
 
 fn main() -> Result<()> {
-    let (font_path, size_ladder) = benchmark_args()?;
+    let (font_path, workload_kind) = benchmark_args()?;
     let font = FontData::load(&font_path, 0)?;
-    let workload = if size_ladder {
-        Workload::size_ladder()
-    } else {
-        Workload::lorem(40, 16.0)
+    let workload = match workload_kind {
+        BenchmarkWorkload::Normal => Workload::lorem(40, 16.0),
+        BenchmarkWorkload::SizeLadder => Workload::size_ladder(),
+        BenchmarkWorkload::Tiny => {
+            let mut workload = Workload::lorem(40, 8.0);
+            workload.name = "Tiny 8 px Lorem ipsum";
+            workload
+        }
     };
     let layout = LayoutEngine.layout(
         &font,
@@ -143,8 +147,8 @@ fn main() -> Result<()> {
     );
     let stats = lod.stats();
     println!(
-        "Scale-aware LOD: {} SDF / {} analytic instances",
-        stats.sdf_instances, stats.analytic_instances
+        "Scale-aware LOD: {} tiny analytic / {} SDF / {} large analytic instances",
+        stats.small_analytic_instances, stats.sdf_instances, stats.large_analytic_instances
     );
     println!();
     println!("| Renderer | One-time build |");
@@ -248,16 +252,31 @@ fn create_context() -> Result<(
     Ok((gl, context, surface))
 }
 
-fn benchmark_args() -> Result<(PathBuf, bool)> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BenchmarkWorkload {
+    Normal,
+    SizeLadder,
+    Tiny,
+}
+
+fn benchmark_args() -> Result<(PathBuf, BenchmarkWorkload)> {
     let mut font_path = None;
-    let mut size_ladder = false;
+    let mut workload = BenchmarkWorkload::Normal;
     for argument in std::env::args_os().skip(1) {
         if argument == "--size-ladder" {
-            size_ladder = true;
+            if workload != BenchmarkWorkload::Normal {
+                bail!("choose only one benchmark workload");
+            }
+            workload = BenchmarkWorkload::SizeLadder;
+        } else if argument == "--tiny" {
+            if workload != BenchmarkWorkload::Normal {
+                bail!("choose only one benchmark workload");
+            }
+            workload = BenchmarkWorkload::Tiny;
         } else if font_path.is_none() {
             font_path = Some(PathBuf::from(argument));
         } else {
-            bail!("usage: benchmark [FONT.ttf] [--size-ladder]");
+            bail!("usage: benchmark [FONT.ttf] [--size-ladder|--tiny]");
         }
     }
     let path = font_path.or_else(|| {
@@ -275,6 +294,6 @@ fn benchmark_args() -> Result<(PathBuf, bool)> {
     });
     Ok((
         path.context("no test TTF found; pass a font path as the first argument")?,
-        size_ladder,
+        workload,
     ))
 }

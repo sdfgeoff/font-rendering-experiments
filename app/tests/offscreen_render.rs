@@ -225,9 +225,68 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         assert_extreme_scale_agreement(&gl, &font, glyph_id, bounds, glyph_px);
     }
     validate_sdf_moderate_zoom(&gl, &font);
+    validate_tiny_lod(&gl, &font);
     validate_complex_cjk_ttf(&gl);
     validate_rough_decorative_ttf(&gl);
     validate_styled_font_lod(&gl);
+}
+
+fn validate_tiny_lod(gl: &Arc<glow::Context>, font: &FontData) {
+    let glyph_id = font.face().glyph_index('S').unwrap().0;
+    let bounds = font
+        .face()
+        .glyph_bounding_box(ttf_parser::GlyphId(glyph_id))
+        .unwrap();
+    for glyph_px in [4.0, 6.0, 8.0, 10.0] {
+        let glyph_x = 120.0;
+        let baseline_y = 180.0;
+        let layout = Layout {
+            glyphs: vec![GlyphInstance {
+                glyph_id,
+                x: glyph_x,
+                baseline_y,
+                px: glyph_px,
+            }],
+            ..Layout::default()
+        };
+        let analytic = AdaptiveRenderer::new(gl.clone(), font, &layout).unwrap();
+        let analytic_pixels = render_and_read(gl, || {
+            analytic.render([WIDTH as f32, HEIGHT as f32]);
+        });
+        let lod = LodRenderer::new(gl.clone(), font, &layout).unwrap();
+        let lod_pixels = render_and_read(gl, || {
+            lod.render([WIDTH as f32, HEIGHT as f32]);
+        });
+        assert_eq!(
+            (
+                lod.stats().small_analytic_instances,
+                lod.stats().sdf_instances,
+                lod.stats().large_analytic_instances,
+            ),
+            (1, 0, 0)
+        );
+        assert!(
+            alpha_mean_absolute_difference(&analytic_pixels, &lod_pixels) < 0.01,
+            "{glyph_px}px LOD must select analytic coverage"
+        );
+        assert!(
+            lod_pixels
+                .chunks_exact(4)
+                .any(|pixel| pixel[3] > 8 && pixel[3] < 247),
+            "{glyph_px}px analytic LOD glyph has no antialiased pixels"
+        );
+        let scale = glyph_px / f32::from(font.summary().units_per_em);
+        let rect = [
+            glyph_x + f32::from(bounds.x_min) * scale - 2.0,
+            baseline_y - f32::from(bounds.y_max) * scale - 2.0,
+            glyph_x + f32::from(bounds.x_max) * scale + 2.0,
+            baseline_y - f32::from(bounds.y_min) * scale + 2.0,
+        ];
+        assert!(
+            alpha_maximum_difference_in_rect(&lod_pixels, &analytic_pixels, rect) == 0,
+            "{glyph_px}px cropped LOD output must exactly match analytic coverage"
+        );
+    }
 }
 
 fn validate_styled_font_lod(gl: &Arc<glow::Context>) {
@@ -261,8 +320,12 @@ fn validate_styled_font_lod(gl: &Arc<glow::Context>) {
         };
         let lod = LodRenderer::new(gl.clone(), &font, &layout).unwrap();
         assert_eq!(
-            (lod.stats().sdf_instances, lod.stats().analytic_instances),
-            (1, 1)
+            (
+                lod.stats().small_analytic_instances,
+                lod.stats().sdf_instances,
+                lod.stats().large_analytic_instances,
+            ),
+            (0, 1, 1)
         );
         let pixels = render_and_read(gl, || {
             lod.render([WIDTH as f32, HEIGHT as f32]);
@@ -298,7 +361,7 @@ fn validate_rough_decorative_ttf(gl: &Arc<glow::Context>) {
         "rough adaptive coverage differs from fixed Slug by {difference:.2} alpha levels"
     );
     let lod = LodRenderer::new(gl.clone(), &font, &layout).unwrap();
-    assert_eq!(lod.stats().analytic_instances, 1);
+    assert_eq!(lod.stats().large_analytic_instances, 1);
     let lod_pixels = render_and_read(gl, || {
         lod.render([WIDTH as f32, HEIGHT as f32]);
     });
@@ -410,7 +473,7 @@ fn validate_complex_cjk_ttf(gl: &Arc<glow::Context>) {
         "complex CJK adaptive coverage differs by {difference:.2} alpha levels"
     );
     let lod = LodRenderer::new(gl.clone(), &font, &layout).unwrap();
-    assert_eq!(lod.stats().analytic_instances, 1);
+    assert_eq!(lod.stats().large_analytic_instances, 1);
     let lod_pixels = render_and_read(gl, || {
         lod.render([WIDTH as f32, HEIGHT as f32]);
     });
@@ -473,17 +536,23 @@ fn assert_extreme_scale_agreement(
     let lod_pixels = render_and_read(gl, || {
         lod.render([WIDTH as f32, HEIGHT as f32]);
     });
-    let (expected, stats) = if glyph_px <= lod_renderer::ANALYTIC_THRESHOLD_PX {
+    let (expected, stats) = if glyph_px <= lod_renderer::SDF_MIN_PX {
+        (adaptive_pixels, (1, 0, 0))
+    } else if glyph_px <= lod_renderer::ANALYTIC_THRESHOLD_PX {
         let sdf = SdfRenderer::new(gl.clone(), font, &layout).unwrap();
         let pixels = render_and_read(gl, || {
             sdf.render([WIDTH as f32, HEIGHT as f32]);
         });
-        (pixels, (1, 0))
+        (pixels, (0, 1, 0))
     } else {
-        (adaptive_pixels, (0, 1))
+        (adaptive_pixels, (0, 0, 1))
     };
     assert_eq!(
-        (lod.stats().sdf_instances, lod.stats().analytic_instances),
+        (
+            lod.stats().small_analytic_instances,
+            lod.stats().sdf_instances,
+            lod.stats().large_analytic_instances,
+        ),
         stats
     );
     assert!(
@@ -573,6 +642,23 @@ fn alpha_mean_absolute_difference_in_rect(left: &[u8], right: &[u8], rect: [f32;
         }
     }
     difference / count as f32
+}
+
+fn alpha_maximum_difference_in_rect(left: &[u8], right: &[u8], rect: [f32; 4]) -> u8 {
+    let min_x = rect[0].floor().max(0.0) as usize;
+    let min_y = rect[1].floor().max(0.0) as usize;
+    let max_x = rect[2].ceil().min(WIDTH as f32) as usize;
+    let max_y = rect[3].ceil().min(HEIGHT as f32) as usize;
+    let mut maximum = 0;
+    for y in min_y..max_y {
+        for x in min_x..max_x {
+            maximum = maximum.max(
+                alpha_at_screen_point(left, x as f32, y as f32)
+                    .abs_diff(alpha_at_screen_point(right, x as f32, y as f32)),
+            );
+        }
+    }
+    maximum
 }
 
 fn corpus_font(name: &str) -> PathBuf {
