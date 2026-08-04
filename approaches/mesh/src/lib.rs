@@ -238,7 +238,7 @@ impl MeshRenderer {
     pub fn info() -> RendererInfo {
         RendererInfo {
             name: "Tessellated mesh",
-            description: "Atlas-free cached outline tessellation; one indexed draw",
+            description: "Atlas-free cached outline meshes; instanced draw per unique glyph",
             resolution_independent: false,
         }
     }
