@@ -35,21 +35,23 @@ file and its Latin subset; the existing pixel test separately exercises `語`.
 
 | Font | Segments in workload | Average cell candidates | Maximum | CSAC GPU p50 |
 |---|---:|---:|---:|---:|
-| DejaVu Sans | 404 | 5.7 | 14 | 5.645 ms |
+| DejaVu Sans | 404 | 5.7 | 14 | 5.649 ms |
 | DejaVu Serif Italic | 501 | 6.8 | 18 | 7.220 ms |
-| Dancing Script | 1,021 | 13.2 | 39 | 15.451 ms |
+| Dancing Script | 1,021 | 13.2 | 39 | 15.484 ms |
 | UnifrakturCook | 525 | 8.0 | 19 | 8.954 ms |
 | IPA Gothic | 336 | 5.5 | 15 | 5.208 ms |
-| **Rubik Dirt** | **22,032** | **245.4** | **1,111** | **165.754 ms** |
+| **Rubik Dirt** | **22,032** | **245.4** | **1,111** | **162.055 ms** |
 
 This confirms the expected weakness: a fixed 4×4 grid does not bound work for
 high-frequency decorative outlines. Rubik Dirt makes candidate lists roughly
 43 times larger on average than DejaVu Sans. It is now the primary adversarial
 font for experimenting with adaptive grids or hierarchical acceleration.
 
-The corrected continuous-outline SDF remains a `0.230 ms` frame on this rough
-font. Its one-time atlas build is `210.220 ms` in release mode; it is cached and
+The corrected continuous-outline SDF remains a `0.249 ms` frame on this rough
+font. Its one-time atlas build is `243.131 ms` in release mode; it is cached and
 not repeated by rendering or by layout changes that reuse the same glyph set.
+The coverage pyramid measures `0.180 ms` and won the localized 8 px rough-font
+quality comparison, though its guarded mip atlas uses `2,975.7 KiB`.
 
 ## Sources and licenses
 
