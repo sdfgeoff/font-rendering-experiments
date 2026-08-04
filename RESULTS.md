@@ -86,6 +86,24 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 10. The tessellated mesh establishes an atlas-free, low-build-cost frontier. Unique geometry, fringe data, and 16-byte transforms need 388.0 KiB for the ordinary workload and build in 1.259 ms, but 2.90 million submitted triangles cost 1.716 ms. Eight-sample MSAA remains coarser than analytic coverage below 10 px; the fringe materially improves magnified edges.
 11. Integral coverage buys the best sampled result for some tiny glyphs without analytic curve evaluation. It remains fast in absolute terms, but four `R32F` fetches make it slower than SDF and its 4.25 MiB ordinary allocation is the largest atlas in the comparison. Across the diverse font corpus, the cheaper coverage pyramid is more robust overall.
 
+## Practical selection
+
+| Need | Best fit from this experiment | Main trade-off |
+|---|---|---|
+| Fast ordinary UI text | Bitmap or coverage pyramid | Bitmap has limited scaling; pyramid spends more VRAM |
+| Fast, robust text below 10 px | Coverage pyramid | Finite magnification resolution and 1.6 MiB ordinary allocation |
+| Maximum tiny/extreme accuracy | Scale-aware LOD | Analytic tiers are much slower on dense text |
+| One sampled representation with better zoom | Gradient SDF | 55% slower and 34% larger than scalar SDF in the ordinary run |
+| Best exact box-filtered sampled result on sans/CJK | Integral coverage | Four fetches and 4.25 MiB ordinary allocation |
+| Atlas-free, very fast construction | Tessellated mesh | Many triangles; tiny MSAA coverage remains coarse |
+| Highly detailed decorative outlines at ordinary size | Coverage pyramid or scale-aware LOD | Pyramid is memory-heavy; LOD's later analytic tier is expensive |
+
+The strongest new default candidate is the coverage pyramid for applications
+whose text stays below its 192 px source resolution. Scale-aware LOD remains
+the general answer when the same glyphs must span a few pixels through larger
+than the screen and exact curve fidelity matters more than worst-case frame
+time.
+
 ## Gradient reconstruction result
 
 The quality metric considers only pixels that differ or are partially covered,
