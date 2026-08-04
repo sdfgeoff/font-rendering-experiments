@@ -1,0 +1,501 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="An illustrated explanation of integral coverage filtering for GPU text rendering.">
+  <title>Integral Coverage — Four reads, any scale</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0c1215;
+      --panel: #121b1f;
+      --panel-2: #172227;
+      --ink: #f2f0e8;
+      --muted: #9ca9aa;
+      --line: #2b393e;
+      --mint: #76f3c6;
+      --amber: #ffc75c;
+      --blue: #70b9ff;
+      --rose: #ff7f8f;
+      --max: 1180px;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+
+    body {
+      margin: 0;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at 4% 4%, rgba(112,185,255,.10), transparent 31rem),
+        radial-gradient(circle at 94% 23%, rgba(118,243,198,.08), transparent 34rem),
+        var(--bg);
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      line-height: 1.6;
+    }
+
+    a { color: inherit; }
+    code, pre, .eyebrow, .label, .number, .readout, dt {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    .shell { width: min(calc(100% - 38px), var(--max)); margin: 0 auto; }
+    .eyebrow, .label, .number, dt {
+      font-size: .72rem;
+      font-weight: 750;
+      letter-spacing: .13em;
+      text-transform: uppercase;
+    }
+
+    header {
+      min-height: min(94vh, 920px);
+      display: grid;
+      place-items: center;
+      padding: 68px 0;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .hero { display: grid; grid-template-columns: 1.04fr .96fr; gap: clamp(38px, 8vw, 96px); align-items: center; }
+    .eyebrow { color: var(--mint); margin-bottom: 24px; }
+    h1, h2, h3, p { margin-top: 0; }
+    h1 {
+      max-width: 760px;
+      margin-bottom: 30px;
+      font-size: clamp(3.7rem, 8.6vw, 8.2rem);
+      line-height: .84;
+      letter-spacing: -.075em;
+    }
+    h1 span { display: block; color: var(--muted); font-size: .24em; line-height: 1.45; letter-spacing: .04em; }
+    .lede { max-width: 650px; color: #d3d9d6; font-size: clamp(1.05rem, 2vw, 1.34rem); }
+    .hero-rule { display: flex; align-items: center; gap: 14px; margin-top: 34px; color: var(--muted); font-size: .9rem; }
+    .hero-rule::before { content: ""; width: 34px; height: 2px; background: var(--mint); }
+
+    .hero-card {
+      position: relative;
+      aspect-ratio: 1;
+      padding: clamp(22px, 4vw, 42px);
+      border: 1px solid var(--line);
+      background: linear-gradient(145deg, #172328, #0d1417);
+      box-shadow: 20px 24px 0 rgba(0,0,0,.2);
+    }
+    .hero-card svg { display: block; width: 100%; height: 100%; }
+    .corner-label { fill: var(--amber); font: 700 17px ui-monospace, monospace; }
+    .hero-caption { position: absolute; right: 18px; bottom: 14px; color: var(--muted); font: 600 .68rem/1.4 ui-monospace, monospace; }
+
+    main section { padding: clamp(74px, 10vw, 128px) 0; border-bottom: 1px solid var(--line); }
+    .section-head { display: grid; grid-template-columns: 150px 1fr; gap: 36px; margin-bottom: 56px; }
+    .label { color: var(--blue); padding-top: 10px; }
+    h2 { max-width: 860px; font-size: clamp(2.3rem, 5.2vw, 4.7rem); line-height: 1.01; letter-spacing: -.052em; }
+    h3 { font-size: 1.25rem; line-height: 1.25; }
+    .muted { color: var(--muted); }
+
+    .thesis { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; border: 1px solid var(--line); background: var(--line); }
+    .thesis > div { padding: clamp(28px, 5vw, 56px); background: var(--panel); }
+    .thesis .big { font-size: clamp(1.55rem, 3vw, 2.55rem); line-height: 1.2; letter-spacing: -.035em; }
+    .thesis strong { color: var(--mint); }
+
+    .pipeline { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+    .step { min-height: 245px; position: relative; padding: 22px; border: 1px solid var(--line); background: rgba(18,27,31,.78); }
+    .step::after { content: "→"; position: absolute; z-index: 2; right: -15px; top: 43px; color: var(--mint); font-size: 1.2rem; }
+    .step:last-child::after { display: none; }
+    .number { display: block; margin-bottom: 48px; color: var(--mint); }
+    .step p { margin-bottom: 0; color: var(--muted); font-size: .92rem; }
+
+    .build { display: grid; grid-template-columns: .9fr 1.1fr; gap: clamp(34px, 7vw, 88px); align-items: center; }
+    .pixel-grid {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      overflow: hidden;
+      aspect-ratio: 1;
+      border: 1px solid var(--line);
+      background: var(--line);
+      gap: 1px;
+    }
+    .pixel-grid span { display: grid; place-items: center; background: #10181b; color: #788487; font: 600 .72rem ui-monospace, monospace; }
+    .pixel-grid .on { color: #10211c; background: var(--mint); }
+    .build-copy ol { list-style: none; padding: 0; margin: 0; counter-reset: build; }
+    .build-copy li { position: relative; counter-increment: build; padding: 0 0 30px 52px; border-left: 1px solid var(--line); }
+    .build-copy li:last-child { padding-bottom: 0; }
+    .build-copy li::before {
+      content: counter(build, decimal-leading-zero);
+      position: absolute; left: -17px; top: -3px;
+      display: grid; place-items: center; width: 34px; height: 34px;
+      border-radius: 50%; color: var(--bg); background: var(--blue);
+      font: 800 .72rem ui-monospace, monospace;
+    }
+    .build-copy p { margin-bottom: 0; color: var(--muted); }
+
+    .demo { display: grid; grid-template-columns: 1fr 1fr; gap: clamp(34px, 6vw, 74px); align-items: center; }
+    .demo-stage { padding: clamp(18px, 3vw, 28px); border: 1px solid var(--line); background: var(--panel); }
+    .demo-stage svg { display: block; width: 100%; height: auto; background: #0b1113; }
+    .controls { margin-top: 23px; }
+    .controls label { display: flex; justify-content: space-between; gap: 20px; margin-bottom: 10px; color: var(--muted); font-size: .88rem; }
+    .controls output { color: var(--mint); font-family: ui-monospace, monospace; }
+    input[type="range"] { width: 100%; accent-color: var(--mint); }
+    .readout { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 22px; font-size: .77rem; }
+    .readout span { padding: 11px 12px; border: 1px solid var(--line); color: var(--muted); background: #0d1518; }
+    .readout b { color: var(--amber); font-weight: 700; }
+
+    .equation { padding: clamp(24px, 4vw, 38px); border-left: 3px solid var(--amber); background: rgba(255,199,92,.06); }
+    .equation code { display: block; overflow-x: auto; color: #ffe0a0; font-size: clamp(.85rem, 1.5vw, 1.05rem); white-space: nowrap; }
+    .equation code + code { margin-top: 11px; }
+    .demo-copy > p { color: var(--muted); }
+
+    .shader-layout { display: grid; grid-template-columns: .92fr 1.08fr; gap: clamp(34px, 6vw, 72px); align-items: start; }
+    pre {
+      margin: 0; padding: clamp(22px, 4vw, 38px); overflow-x: auto;
+      border: 1px solid var(--line); color: #d6dcda; background: #080d0f;
+      font-size: .82rem; line-height: 1.8; tab-size: 2;
+    }
+    .c { color: #69777a; }
+    .k { color: #bca8ff; }
+    .v { color: var(--blue); }
+    .n { color: var(--mint); }
+    .callout { margin-top: 24px; padding: 24px; border: 1px solid var(--line); background: var(--panel-2); }
+    .callout strong { color: var(--mint); }
+
+    .compare { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+    .compare article { min-height: 310px; padding: clamp(25px, 3vw, 38px); border: 1px solid var(--line); background: var(--panel); }
+    .compare article:nth-child(2) { border-top: 3px solid var(--mint); }
+    .compare h3 { margin-bottom: 22px; }
+    .compare p { color: var(--muted); }
+    .tag { display: inline-block; margin-top: 16px; padding: 5px 9px; color: var(--bg); background: var(--blue); font: 800 .67rem ui-monospace, monospace; text-transform: uppercase; letter-spacing: .08em; }
+    .compare article:nth-child(2) .tag { background: var(--mint); }
+    .compare article:nth-child(3) .tag { background: var(--amber); }
+
+    .metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; border: 1px solid var(--line); background: var(--line); }
+    .metrics dl { margin: 0; padding: 24px; background: #10181b; }
+    .metrics dt { color: var(--muted); }
+    .metrics dd { margin: 7px 0 0; font-size: clamp(1.45rem, 3vw, 2.25rem); font-weight: 760; letter-spacing: -.04em; }
+    .fineprint { margin: 26px 0 0; color: var(--muted); font-size: .88rem; }
+
+    .limits { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .limits article { padding: 28px; border: 1px solid var(--line); background: rgba(18,27,31,.76); }
+    .limits .number { margin-bottom: 24px; color: var(--rose); }
+    .limits p { margin-bottom: 0; color: var(--muted); }
+
+    .verdict { display: grid; grid-template-columns: 1fr 1fr; gap: 42px; align-items: end; }
+    .verdict h2 { margin-bottom: 0; }
+    .verdict-copy { color: #d2d9d7; font-size: 1.08rem; }
+    .verdict-copy strong { color: var(--mint); }
+
+    footer { padding: 42px 0 64px; color: var(--muted); font-size: .82rem; }
+    footer .shell { display: flex; justify-content: space-between; gap: 28px; }
+
+    @media (max-width: 900px) {
+      header { min-height: auto; }
+      .hero, .build, .demo, .shader-layout, .verdict { grid-template-columns: 1fr; }
+      .hero-card { width: min(100%, 520px); margin-inline: auto; }
+      .pipeline { grid-template-columns: 1fr 1fr; }
+      .step::after { display: none; }
+      .section-head { grid-template-columns: 1fr; gap: 8px; }
+      .label { padding-top: 0; }
+      .compare { grid-template-columns: 1fr; }
+    }
+
+    @media (max-width: 620px) {
+      .shell { width: min(calc(100% - 24px), var(--max)); }
+      h1 { font-size: clamp(3.25rem, 19vw, 5.7rem); }
+      .thesis, .pipeline, .metrics, .limits { grid-template-columns: 1fr; }
+      .hero-rule { display: none; }
+      main section { padding: 64px 0; }
+      footer .shell { display: block; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="shell hero">
+      <div>
+        <div class="eyebrow">GPU text rendering / sampled coverage</div>
+        <h1>Integral<span>Coverage filtering</span></h1>
+        <p class="lede">Rasterize a glyph once at high resolution. Turn that coverage image into a 2D running total. Then recover the average coverage of any screen-pixel footprint with exactly four texture reads.</p>
+        <div class="hero-rule">A continuous box filter over a finite coverage atlas.</div>
+      </div>
+      <figure class="hero-card" aria-label="Four prefix-sum samples around a rectangular pixel footprint">
+        <svg viewBox="0 0 500 500" role="img" aria-labelledby="hero-title">
+          <title id="hero-title">A rectangular footprint queried using four corners of an integral image</title>
+          <defs>
+            <pattern id="grid" width="50" height="50" patternUnits="userSpaceOnUse">
+              <path d="M50 0H0V50" fill="none" stroke="#34444a" stroke-width="1"/>
+            </pattern>
+            <linearGradient id="wash" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="#70b9ff" stop-opacity=".04"/>
+              <stop offset="1" stop-color="#76f3c6" stop-opacity=".18"/>
+            </linearGradient>
+          </defs>
+          <rect x="25" y="25" width="450" height="450" fill="url(#wash)"/>
+          <rect x="25" y="25" width="450" height="450" fill="url(#grid)"/>
+          <path d="M102 410C159 351 141 111 244 74C326 45 390 127 368 199C344 277 232 255 214 349C205 397 239 428 264 445" fill="none" stroke="#70b9ff" stroke-width="43" opacity=".16"/>
+          <rect x="142" y="155" width="224" height="176" fill="#ffc75c" fill-opacity=".09" stroke="#ffc75c" stroke-width="3"/>
+          <g fill="#ffc75c">
+            <circle cx="142" cy="155" r="8"/><circle cx="366" cy="155" r="8"/>
+            <circle cx="142" cy="331" r="8"/><circle cx="366" cy="331" r="8"/>
+          </g>
+          <text x="111" y="140" class="corner-label">+ S(a)</text>
+          <text x="373" y="140" class="corner-label">−</text>
+          <text x="111" y="359" class="corner-label">−</text>
+          <text x="373" y="359" class="corner-label">+ S(b)</text>
+          <path d="M142 243H366M254 155V331" stroke="#ffc75c" stroke-width="1" stroke-dasharray="5 7" opacity=".7"/>
+        </svg>
+        <figcaption class="hero-caption">+ far corner − two cross corners + near corner</figcaption>
+      </figure>
+    </div>
+  </header>
+
+  <main>
+    <section>
+      <div class="shell">
+        <div class="section-head">
+          <div class="label">01 / The idea</div>
+          <h2>Ask for area, not a single sample.</h2>
+        </div>
+        <div class="thesis">
+          <div>
+            <p class="big">A screen pixel may cover <strong>many source texels</strong> when text is small. Sampling one texel cannot describe that area.</p>
+          </div>
+          <div>
+            <p class="big">An integral image answers: <strong>“How much ink lies inside this rectangle?”</strong> in constant time.</p>
+            <p class="muted">The rectangle grows automatically as the glyph shrinks on screen.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="shell">
+        <div class="section-head">
+          <div class="label">02 / Pipeline</div>
+          <h2>Expensive preparation. Fixed-cost sampling.</h2>
+        </div>
+        <div class="pipeline">
+          <article class="step"><span class="number">01 / Rasterize</span><h3>High-resolution coverage</h3><p>Render the font outline once at 192 px into a guarded grayscale atlas.</p></article>
+          <article class="step"><span class="number">02 / Accumulate</span><h3>2D prefix sums</h3><p>Each R32F texel stores all coverage above and to its left. Add a zero row and column.</p></article>
+          <article class="step"><span class="number">03 / Measure</span><h3>Pixel footprint</h3><p>Screen-space derivatives tell the fragment shader how much source area one output pixel spans.</p></article>
+          <article class="step"><span class="number">04 / Recover</span><h3>Four reads</h3><p>Inclusion–exclusion returns the rectangle’s coverage sum; divide by its area for the average.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="shell">
+        <div class="section-head">
+          <div class="label">03 / Build</div>
+          <h2>Replace every texel with everything before it.</h2>
+        </div>
+        <div class="build">
+          <div class="pixel-grid" aria-label="Six by six example coverage raster">
+            <span>0</span><span>0</span><span class="on">1</span><span class="on">1</span><span>0</span><span>0</span>
+            <span>0</span><span class="on">1</span><span class="on">1</span><span class="on">1</span><span>0</span><span>0</span>
+            <span>0</span><span class="on">1</span><span>0</span><span class="on">1</span><span>0</span><span>0</span>
+            <span>0</span><span class="on">1</span><span class="on">1</span><span class="on">1</span><span class="on">1</span><span>0</span>
+            <span>0</span><span>0</span><span>0</span><span class="on">1</span><span class="on">1</span><span>0</span>
+            <span>0</span><span>0</span><span>0</span><span>0</span><span class="on">1</span><span>0</span>
+          </div>
+          <div class="build-copy">
+            <ol>
+              <li><h3>Start with coverage</h3><p>Values are fractional in the real atlas: 0 is empty, 1 is fully inked, and antialiased edges lie between.</p></li>
+              <li><h3>Scan rows, then columns</h3><p>The prefix value at (x, y) is the sum of every source value in the rectangle from the origin to that boundary.</p></li>
+              <li><h3>Keep a zero border</h3><p>The extra top row and left column make queries touching an atlas edge use the same four-read equation.</p></li>
+              <li><h3>Store floating point</h3><p>Running totals grow far beyond 1, so this experiment uses an R32F texture instead of R8 coverage.</p></li>
+            </ol>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="shell">
+        <div class="section-head">
+          <div class="label">04 / Query</div>
+          <h2>Four corners isolate one rectangle.</h2>
+        </div>
+        <div class="demo">
+          <div class="demo-stage">
+            <svg id="query-grid" viewBox="0 0 360 360" role="img" aria-labelledby="query-title">
+              <title id="query-title">Interactive source coverage grid with a derivative-sized rectangular footprint</title>
+              <defs><pattern id="small-grid" width="60" height="60" patternUnits="userSpaceOnUse"><path d="M60 0H0V60" fill="none" stroke="#2b393e" stroke-width="2"/></pattern></defs>
+              <rect width="360" height="360" fill="#0b1113"/>
+              <g fill="#76f3c6" opacity=".72">
+                <rect x="120" y="0" width="120" height="60"/><rect x="60" y="60" width="180" height="60"/>
+                <rect x="60" y="120" width="60" height="60"/><rect x="180" y="120" width="60" height="60"/>
+                <rect x="60" y="180" width="240" height="60"/><rect x="180" y="240" width="120" height="60"/>
+                <rect x="240" y="300" width="60" height="60"/>
+              </g>
+              <rect width="360" height="360" fill="url(#small-grid)"/>
+              <rect id="footprint-box" x="75" y="96" width="210" height="168" fill="#ffc75c" fill-opacity=".12" stroke="#ffc75c" stroke-width="3"/>
+              <g id="corner-dots" fill="#ffc75c"><circle cx="75" cy="96" r="7"/><circle cx="285" cy="96" r="7"/><circle cx="75" cy="264" r="7"/><circle cx="285" cy="264" r="7"/></g>
+            </svg>
+            <div class="controls">
+              <label for="footprint"><span>Source footprint width</span><output id="footprint-value">3.50 texels</output></label>
+              <input id="footprint" data-testid="footprint-slider" type="range" min="1" max="5" step="0.25" value="3.5">
+            </div>
+            <div class="readout" aria-live="polite">
+              <span>S(bx, by) <b id="s-bb">—</b></span><span>S(ax, by) <b id="s-ab">—</b></span>
+              <span>S(bx, ay) <b id="s-ba">—</b></span><span>S(ax, ay) <b id="s-aa">—</b></span>
+              <span>area <b id="query-area">—</b></span><span>coverage <b id="query-coverage">—</b></span>
+            </div>
+          </div>
+          <div class="demo-copy">
+            <div class="equation">
+              <code>sum = S(bx,by) − S(ax,by) − S(bx,ay) + S(ax,ay)</code>
+              <code>coverage = sum ÷ ((bx−ax) × (by−ay))</code>
+            </div>
+            <div class="callout"><strong>Why subtraction works:</strong> the far prefix contains the target plus three unwanted regions. Subtract the two cross-prefixes, then add the near prefix once because it was subtracted twice.</div>
+            <p>Move the slider. The rectangle changes size, but the query still uses four values. Bilinear sampling between prefix texels supports fractional boundaries, so arbitrary scale ratios do not have to snap to a mip level.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="shell">
+        <div class="section-head">
+          <div class="label">05 / Shader</div>
+          <h2>The source footprint comes from derivatives.</h2>
+        </div>
+        <div class="shader-layout">
+          <div>
+            <p class="muted">Texture coordinates alone locate the fragment. Their screen-space change tells us the size of one output pixel in atlas texels.</p>
+            <div class="callout"><strong>Minimum size: one texel.</strong> Under magnification the experiment clamps the box to 1×1. Integral coverage improves minification; it cannot invent detail beyond the 192 px source raster.</div>
+          </div>
+          <pre aria-label="Integral coverage fragment shader pseudocode"><span class="v">vec2</span> p = uv * atlasSize;
+
+<span class="c">// Conservative axis-aligned source footprint.</span>
+<span class="v">vec2</span> footprint = <span class="k">max</span>(
+  <span class="k">abs</span>(dFdx(p)) + <span class="k">abs</span>(dFdy(p)),
+  <span class="v">vec2</span>(<span class="n">1.0</span>)
+);
+
+<span class="v">vec2</span> a = p - footprint * <span class="n">0.5</span>;
+<span class="v">vec2</span> b = p + footprint * <span class="n">0.5</span>;
+
+<span class="v">float</span> sum = S(b)
+  - S(<span class="v">vec2</span>(a.x, b.y))
+  - S(<span class="v">vec2</span>(b.x, a.y))
+  + S(a);
+
+<span class="v">float</span> alpha = <span class="k">clamp</span>(
+  sum / (footprint.x * footprint.y),
+  <span class="n">0.0</span>, <span class="n">1.0</span>
+);</pre>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="shell">
+        <div class="section-head">
+          <div class="label">06 / Context</div>
+          <h2>It sits between mipmaps and analytic curves.</h2>
+        </div>
+        <div class="compare">
+          <article><h3>Coverage pyramid</h3><p>Stores several prefiltered R8 resolutions. Hardware chooses and blends nearby levels with one cheap lookup.</p><p>Excellent speed and broad tiny-font robustness, but the available box sizes are discrete approximations.</p><span class="tag">1 filtered read</span></article>
+          <article><h3>Integral coverage</h3><p>Stores one R32F prefix surface. Any axis-aligned rectangle is averaged directly, including fractional and non-power-of-two footprints.</p><p>More exact box filtering, with four larger texture reads and the biggest atlas allocation in this experiment.</p><span class="tag">4 prefix reads</span></article>
+          <article><h3>Analytic coverage</h3><p>Evaluates the original font curves in the shader. It remains independent of any source raster at tiny and extreme scales.</p><p>Highest scale fidelity, but substantially more fragment arithmetic on dense text.</p><span class="tag">Original curves</span></article>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="shell">
+        <div class="section-head">
+          <div class="label">07 / Evidence</div>
+          <h2>Better filtering is visible. It is not free.</h2>
+        </div>
+        <div class="metrics">
+          <dl><dt>Ordinary GPU p50</dt><dd>0.322 ms</dd></dl>
+          <dl><dt>Tiny GPU p50</dt><dd>0.152 ms</dd></dl>
+          <dl><dt>Ordinary VRAM</dt><dd>4.25 MiB</dd></dl>
+          <dl><dt>One-time build</dt><dd>26.102 ms</dd></dl>
+        </div>
+        <p class="fineprint">Measured on the project’s 9,280-instance DejaVu Sans workloads. At 4–10 px, integral coverage’s summed local MAE was 12.726 versus 14.112 for the coverage pyramid and 16.938 for SDF. Across six varied fonts at 8 px, the pyramid was more robust overall: 28.697 summed MAE versus integral coverage’s 31.114.</p>
+      </div>
+    </section>
+
+    <section>
+      <div class="shell">
+        <div class="section-head">
+          <div class="label">08 / Limits</div>
+          <h2>Exact box filtering is not exact geometry.</h2>
+        </div>
+        <div class="limits">
+          <article><span class="number">A / Finite source</span><h3>Magnification exposes the raster</h3><p>The prefix surface integrates a 192 px coverage image. Above that scale, it has no original-curve detail to recover.</p></article>
+          <article><span class="number">B / Rectangular filter</span><h3>Rotation is conservative</h3><p>The derivative formula uses an axis-aligned box around the source footprint. Strong rotation or shear can blur more area than the true pixel parallelogram.</p></article>
+          <article><span class="number">C / Memory</span><h3>Totals need wide texels</h3><p>R32F uses four bytes per texel, plus the zero border. That is much larger than R8 coverage or an R8 mip chain.</p></article>
+          <article><span class="number">D / Bandwidth</span><h3>Four reads per fragment</h3><p>The query cost never grows with footprint size, but it still performs four bilinear fetches instead of one.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="shell verdict">
+        <h2>The useful lesson is broader than this renderer.</h2>
+        <div class="verdict-copy"><p><strong>Integral coverage turns scale selection into an area query.</strong> It avoids the discrete-resolution compromise of mipmaps and stays far cheaper than evaluating curves, but pays in bandwidth, memory, and finite source resolution.</p><p>In this experiment it is a specialist: compelling when exact arbitrary-ratio box filtering matters, while the coverage pyramid remains the stronger general tiny-text choice.</p></div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="shell"><span>GPU Text Rendering Lab</span><span>Integral coverage / R32F summed-area atlas / GLSL 330</span></div>
+  </footer>
+
+  <script>
+    const pixels = [
+      [0,0,1,1,0,0], [0,1,1,1,0,0], [0,1,0,1,0,0],
+      [0,1,1,1,1,0], [0,0,0,1,1,0], [0,0,0,0,1,0]
+    ];
+
+    function integralAt(x, y) {
+      let total = 0;
+      for (let row = 0; row < 6; row += 1) {
+        const overlapY = Math.max(0, Math.min(y, row + 1) - row);
+        for (let col = 0; col < 6; col += 1) {
+          const overlapX = Math.max(0, Math.min(x, col + 1) - col);
+          total += pixels[row][col] * overlapX * overlapY;
+        }
+      }
+      return total;
+    }
+
+    const slider = document.querySelector('#footprint');
+    const box = document.querySelector('#footprint-box');
+    const dots = document.querySelectorAll('#corner-dots circle');
+    const setText = (selector, value) => { document.querySelector(selector).textContent = value; };
+
+    function updateDemo() {
+      const width = Number(slider.value);
+      const height = Math.min(5, width * 0.8);
+      const ax = 3 - width / 2;
+      const bx = 3 + width / 2;
+      const ay = 3 - height / 2;
+      const by = 3 + height / 2;
+      const corners = [[ax, ay], [bx, ay], [ax, by], [bx, by]];
+      const values = [integralAt(bx, by), integralAt(ax, by), integralAt(bx, ay), integralAt(ax, ay)];
+      const sum = values[0] - values[1] - values[2] + values[3];
+      const area = width * height;
+
+      box.setAttribute('x', String(ax * 60));
+      box.setAttribute('y', String(ay * 60));
+      box.setAttribute('width', String(width * 60));
+      box.setAttribute('height', String(height * 60));
+      dots.forEach((dot, index) => {
+        dot.setAttribute('cx', String(corners[index][0] * 60));
+        dot.setAttribute('cy', String(corners[index][1] * 60));
+      });
+
+      setText('#footprint-value', `${width.toFixed(2)} texels`);
+      setText('#s-bb', values[0].toFixed(2));
+      setText('#s-ab', values[1].toFixed(2));
+      setText('#s-ba', values[2].toFixed(2));
+      setText('#s-aa', values[3].toFixed(2));
+      setText('#query-area', area.toFixed(2));
+      setText('#query-coverage', `${(sum / area * 100).toFixed(1)}%`);
+    }
+
+    slider.addEventListener('input', updateDemo);
+    updateDemo();
+  </script>
+</body>
+</html>

@@ -4,6 +4,8 @@ An experimental Rust/`glow` laboratory for comparing GPU text rendering methods 
 
 See [RESULTS.md](RESULTS.md) for the algorithm, reproducible benchmark, quality evidence, and current trade-offs.
 
+See [docs/integral-coverage.html](docs/integral-coverage.html) for an illustrated, interactive explanation of the summed-area filtering technique.
+
 See [test-fonts/](test-fonts/) for the redistributable font corpus, including rough decorative, blackletter, script, serif, baseline sans, and complex CJK cases.
 
 ## Implemented approaches
