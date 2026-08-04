@@ -43,3 +43,7 @@ Every approach receives the same positioned glyph stream. It explicitly accounts
 ## Automated rendering validation
 
 `cargo test --workspace` creates a windowless OpenGL pbuffer, renders every approach off-screen, reads the framebuffer back, and checks visible coverage, opaque interiors, antialiased edges, plausible cross-renderer coverage, and preservation of counters/holes. It does not open or move desktop windows.
+
+Tiny-text quality is measured in cropped glyph regions with both mean and
+maximum alpha error against adaptive analytic coverage. The regression corpus
+covers sans, serif italic, script, blackletter, rough decorative, and CJK TTFs.

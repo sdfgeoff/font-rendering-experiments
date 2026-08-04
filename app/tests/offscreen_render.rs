@@ -343,9 +343,146 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     validate_sdf_moderate_zoom(&gl, &font);
     validate_gradient_sdf_zoom(&gl, &font);
     validate_tiny_lod(&gl, &font);
+    validate_tiny_quality_corpus(&gl);
     validate_complex_cjk_ttf(&gl);
     validate_rough_decorative_ttf(&gl);
     validate_styled_font_lod(&gl);
+}
+
+fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
+    let mut mae_totals = [0.0_f32; 5];
+    let mut maximum_totals = [0_u16; 5];
+    for (name, sample) in [
+        ("DejaVuSans.ttf", 'S'),
+        ("DejaVuSerif-Italic.ttf", 'S'),
+        ("DancingScript[wght].ttf", 'g'),
+        ("UnifrakturCook-Bold.ttf", 'W'),
+        ("RubikDirt-Regular.ttf", 'R'),
+        ("ipag.ttf", '語'),
+    ] {
+        let font = FontData::load(corpus_font(name), 0).unwrap();
+        let glyph_id = font.face().glyph_index(sample).unwrap().0;
+        let bounds = font
+            .face()
+            .glyph_bounding_box(ttf_parser::GlyphId(glyph_id))
+            .unwrap();
+        let glyph_px = 8.0;
+        let glyph_x = 120.0;
+        let baseline_y = 180.0;
+        let layout = Layout {
+            glyphs: vec![GlyphInstance {
+                glyph_id,
+                x: glyph_x,
+                baseline_y,
+                px: glyph_px,
+            }],
+            ..Layout::default()
+        };
+        let analytic = AdaptiveRenderer::new(gl.clone(), &font, &layout).unwrap();
+        let analytic_pixels = render_and_read(gl, || {
+            analytic.render([WIDTH as f32, HEIGHT as f32]);
+        });
+        let bitmap = BitmapRenderer::new(gl.clone(), &font, &layout).unwrap();
+        let bitmap_pixels = render_and_read(gl, || {
+            bitmap.render([WIDTH as f32, HEIGHT as f32]);
+        });
+        let sdf = SdfRenderer::new(gl.clone(), &font, &layout).unwrap();
+        let sdf_pixels = render_and_read(gl, || {
+            sdf.render([WIDTH as f32, HEIGHT as f32]);
+        });
+        let pyramid = CoveragePyramidRenderer::new(gl.clone(), &font, &layout).unwrap();
+        let pyramid_pixels = render_and_read(gl, || {
+            pyramid.render([WIDTH as f32, HEIGHT as f32]);
+        });
+        let integral = IntegralCoverageRenderer::new(gl.clone(), &font, &layout).unwrap();
+        let integral_pixels = render_and_read(gl, || {
+            integral.render([WIDTH as f32, HEIGHT as f32]);
+        });
+        let mesh = MeshRenderer::new(gl.clone(), &font, &layout).unwrap();
+        let mesh_pixels = render_and_read(gl, || {
+            mesh.render([WIDTH as f32, HEIGHT as f32]);
+        });
+        let scale = glyph_px / f32::from(font.summary().units_per_em);
+        let rect = [
+            glyph_x + f32::from(bounds.x_min) * scale - 2.0,
+            baseline_y - f32::from(bounds.y_max) * scale - 2.0,
+            glyph_x + f32::from(bounds.x_max) * scale + 2.0,
+            baseline_y - f32::from(bounds.y_min) * scale + 2.0,
+        ];
+        let score = |pixels: &[u8]| {
+            (
+                alpha_mean_absolute_difference_in_rect(pixels, &analytic_pixels, rect),
+                alpha_maximum_difference_in_rect(pixels, &analytic_pixels, rect),
+            )
+        };
+        let bitmap_score = score(&bitmap_pixels);
+        let sdf_score = score(&sdf_pixels);
+        let pyramid_score = score(&pyramid_pixels);
+        let integral_score = score(&integral_pixels);
+        let mesh_score = score(&mesh_pixels);
+        for (index, score) in [
+            bitmap_score,
+            sdf_score,
+            pyramid_score,
+            integral_score,
+            mesh_score,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            mae_totals[index] += score.0;
+            maximum_totals[index] += u16::from(score.1);
+        }
+        eprintln!(
+            "8px {name} {sample} MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, integral {:.3}/{}, mesh {:.3}/{}",
+            bitmap_score.0,
+            bitmap_score.1,
+            sdf_score.0,
+            sdf_score.1,
+            pyramid_score.0,
+            pyramid_score.1,
+            integral_score.0,
+            integral_score.1,
+            mesh_score.0,
+            mesh_score.1,
+        );
+        assert!(
+            [
+                bitmap_score.0,
+                sdf_score.0,
+                pyramid_score.0,
+                integral_score.0,
+                mesh_score.0
+            ]
+            .iter()
+            .all(|value| value.is_finite()),
+            "{name} produced a non-finite quality score"
+        );
+    }
+    eprintln!(
+        "8px corpus totals MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, integral {:.3}/{}, mesh {:.3}/{}",
+        mae_totals[0],
+        maximum_totals[0],
+        mae_totals[1],
+        maximum_totals[1],
+        mae_totals[2],
+        maximum_totals[2],
+        mae_totals[3],
+        maximum_totals[3],
+        mae_totals[4],
+        maximum_totals[4],
+    );
+    assert!(
+        mae_totals[2] < mae_totals[0]
+            && mae_totals[2] < mae_totals[1]
+            && maximum_totals[2] < maximum_totals[0]
+            && maximum_totals[2] < maximum_totals[1],
+        "coverage pyramid must beat bitmap and SDF aggregate MAE/max across the tiny font corpus"
+    );
+    assert!(
+        mae_totals[3] < mae_totals[1] && maximum_totals[3] < maximum_totals[1],
+        "integral coverage must beat SDF aggregate MAE/max across the tiny font corpus"
+    );
 }
 
 fn validate_gradient_sdf_zoom(gl: &Arc<glow::Context>, font: &FontData) {

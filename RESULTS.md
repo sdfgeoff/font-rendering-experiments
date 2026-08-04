@@ -84,7 +84,7 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 8. Curvature reconstruction is not a useful extension: it is 29% slower than gradient SDF in the same run and increases edge error in all six magnification cases. A neighboring texel can refer to a different closest curve, so its direction difference is not a stable curvature estimate.
 9. The coverage pyramid establishes a different useful frontier for small text: its 0.105 ms tiny-workload p50 is close to bitmap and faster than SDF, while its aggregate localized error and worst-pixel error beat both. Its 1.6 MiB ordinary atlas is the trade-off, and it is not intended for extreme magnification.
 10. The tessellated mesh establishes an atlas-free, low-build-cost frontier. Unique geometry plus 16-byte transforms needs only 177.2 KiB for the ordinary workload and builds in 1.177 ms, but 958,240 submitted triangles cost 0.967 ms. Eight-sample MSAA quantizes edge alpha more coarsely than the analytic shaders, especially below 10 px.
-11. Integral coverage buys the best sampled tiny-text accuracy measured here without analytic curve evaluation. It remains fast in absolute terms, but four `R32F` fetches make it slower than SDF and its 4.25 MiB ordinary allocation is the largest atlas in the comparison.
+11. Integral coverage buys the best sampled result for some tiny glyphs without analytic curve evaluation. It remains fast in absolute terms, but four `R32F` fetches make it slower than SDF and its 4.25 MiB ordinary allocation is the largest atlas in the comparison. Across the diverse font corpus, the cheaper coverage pyramid is more robust overall.
 
 ## Gradient reconstruction result
 
@@ -156,6 +156,27 @@ to 233. It wins at 8 and 10 px, while the pyramid and SDF retain individual
 wins at 4 and 6 px respectively. This per-size disagreement is why the tests
 retain the full vector of local measurements as well as aggregate assertions.
 
+### Multi-font 8 px result
+
+The same cropped MAE/maximum metric now covers six structurally different
+fonts rather than allowing the DejaVu `S` result to stand in for all outlines.
+
+| Font / glyph | Bitmap | SDF | Coverage pyramid | Integral | Mesh |
+|---|---:|---:|---:|---:|---:|
+| DejaVu Sans `S` | 10.889 / 149 | 4.394 / 110 | 4.293 / 81 | **2.808 / 46** | 10.899 / 78 |
+| Serif italic `S` | 7.536 / 119 | 3.745 / 96 | **3.200 / 67** | 4.082 / 80 | 9.045 / 97 |
+| Dancing Script `g` | 5.544 / 137 | 2.211 / 45 | **1.933 / 32** | 3.167 / 64 | 7.656 / 114 |
+| Unifraktur `W` | 13.636 / 126 | 9.570 / 127 | **4.331 / 60** | 4.901 / 63 | 14.736 / 94 |
+| Rubik Dirt `R` | 9.173 / 97 | 22.255 / 228 | **6.982 / 101** | 9.427 / 124 | 15.509 / 117 |
+| IPA Gothic `語` | 11.812 / 186 | 8.306 / **61** | 7.958 / 95 | **6.729** / 92 | 21.521 / 136 |
+| **Summed score** | 58.590 / 814 | 50.481 / 667 | **28.697 / 436** | 31.114 / 479 | 79.366 / 636 |
+
+The pyramid wins mean error on four of six samples and both aggregate metrics.
+Integral filtering wins mean error on sans and CJK, while SDF retains the best
+single worst-pixel value for CJK. Rubik Dirt confirms that ordinary SDF can
+fail badly on fine disconnected detail even at 8 px. These results are now
+regression assertions, not documentation-only observations.
+
 ## Mixed-scale benchmark
 
 `cargo run --release -p text-render-lab --bin benchmark -- --size-ladder`
@@ -200,6 +221,7 @@ The suite verifies:
 11. Coverage-pyramid tests use cropped MAE and maximum local error at 4, 6, 8, and 10 px, require aggregate improvement over bitmap and SDF, preserve `O`, and render complex CJK and rough decorative outlines.
 12. Tessellated mesh tests run against an 8-sample pbuffer, preserve `O`, and cover complex CJK and rough decorative outlines. Tiny and magnified edge diagnostics expose MSAA's coverage quantization instead of treating nonempty output as sufficient quality evidence.
 13. Integral coverage must improve both aggregate cropped MAE and aggregate maximum local error over the coverage pyramid, while preserving holes and rendering complex CJK and rough decorative outlines.
+14. The 8 px corpus test covers six font styles. Coverage pyramid must beat bitmap and SDF on aggregate MAE and maximum error; integral coverage must beat SDF on both aggregates.
 
 At 192 px, the continuous-outline SDF differs from Slug by 0.964 mean 8-bit alpha levels within the tested glyph region. At extreme magnification, any finite single-channel SDF eventually exposes its bilinear sampling grid; Slug and CSAC instead continue evaluating the original font-unit curves without rebuilding scale-dependent resources.
 
