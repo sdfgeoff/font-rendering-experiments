@@ -59,6 +59,7 @@ impl OutlineBuilder for CommandCollector {
 struct GlyphMesh {
     vertices: Vec<MeshVertex>,
     indices: Vec<u32>,
+    fill_index_count: u32,
 }
 
 #[repr(C)]
@@ -74,6 +75,7 @@ struct MeshRange {
     vertex_start: i32,
     index_start: i32,
     index_count: i32,
+    fill_index_count: i32,
 }
 
 #[repr(C)]
@@ -86,6 +88,7 @@ struct MeshDraw {
     range: MeshRange,
     instance_start: usize,
     instance_count: usize,
+    fringe_instance_count: usize,
 }
 
 fn tessellate_glyph(font: &FontData, glyph_id: u16) -> Result<GlyphMesh> {
@@ -98,6 +101,7 @@ fn tessellate_glyph(font: &FontData, glyph_id: u16) -> Result<GlyphMesh> {
         return Ok(GlyphMesh {
             vertices: Vec::new(),
             indices: Vec::new(),
+            fill_index_count: 0,
         });
     }
     let mut builder = Path::builder();
@@ -131,6 +135,7 @@ fn tessellate_glyph(font: &FontData, glyph_id: u16) -> Result<GlyphMesh> {
             }),
         )
         .map_err(|error| anyhow::anyhow!("could not tessellate glyph {glyph_id}: {error:?}"))?;
+    let fill_index_count = u32::try_from(geometry.indices.len())?;
     let fringe_base = u32::try_from(geometry.vertices.len())?;
     let mut fringe: VertexBuffers<MeshVertex, u32> = VertexBuffers::new();
     StrokeTessellator::new()
@@ -161,6 +166,7 @@ fn tessellate_glyph(font: &FontData, glyph_id: u16) -> Result<GlyphMesh> {
     Ok(GlyphMesh {
         vertices: geometry.vertices,
         indices: geometry.indices,
+        fill_index_count,
     })
 }
 
@@ -267,7 +273,18 @@ impl MeshRenderer {
             for glyph in layout
                 .glyphs
                 .iter()
-                .filter(|glyph| glyph.glyph_id == glyph_id)
+                .filter(|glyph| glyph.glyph_id == glyph_id && glyph.px <= 10.0)
+            {
+                self.instances.push(Instance {
+                    transform: [glyph.x, glyph.baseline_y, glyph.px / units_per_em, glyph.px],
+                });
+                self.rendered_glyphs += 1;
+            }
+            let fringe_instance_start = self.instances.len();
+            for glyph in layout
+                .glyphs
+                .iter()
+                .filter(|glyph| glyph.glyph_id == glyph_id && glyph.px > 10.0)
             {
                 self.instances.push(Instance {
                     transform: [glyph.x, glyph.baseline_y, glyph.px / units_per_em, glyph.px],
@@ -278,6 +295,7 @@ impl MeshRenderer {
                 range,
                 instance_start,
                 instance_count: self.instances.len() - instance_start,
+                fringe_instance_count: self.instances.len() - fringe_instance_start,
             });
         }
         unsafe {
@@ -316,6 +334,7 @@ impl MeshRenderer {
                     vertex_start,
                     index_start,
                     index_count: i32::try_from(mesh.indices.len())?,
+                    fill_index_count: i32::try_from(mesh.fill_index_count)?,
                 },
             );
         }
@@ -378,7 +397,11 @@ impl MeshRenderer {
                 );
                 self.gl.draw_elements_instanced_base_vertex(
                     glow::TRIANGLES,
-                    draw.range.index_count,
+                    if draw.fringe_instance_count == 0 {
+                        draw.range.fill_index_count
+                    } else {
+                        draw.range.index_count
+                    },
                     glow::UNSIGNED_INT,
                     draw.range.index_start * size_of::<u32>() as i32,
                     draw.instance_count as i32,
@@ -396,7 +419,14 @@ impl MeshRenderer {
             triangles: self
                 .draws
                 .iter()
-                .map(|draw| draw.range.index_count as usize / 3 * draw.instance_count)
+                .map(|draw| {
+                    let indices = if draw.fringe_instance_count == 0 {
+                        draw.range.fill_index_count
+                    } else {
+                        draw.range.index_count
+                    };
+                    indices as usize / 3 * draw.instance_count
+                })
                 .sum(),
             gpu_bytes: self.ledger.gpu_bytes(),
             gpu_elapsed: timer.latest(),

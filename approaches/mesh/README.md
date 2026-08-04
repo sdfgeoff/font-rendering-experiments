@@ -11,4 +11,5 @@ The representation has no texture sampling and fragment work is constant, but
 repeated text still executes every triangle. It therefore favors modest
 amounts of large or mixed-scale text rather than dense paragraphs. The fringe
 improves magnification quality but roughly triples triangle execution, while
-tiny coverage remains coarser than the analytic renderers.
+tiny coverage remains coarser than the analytic renderers. All-tiny glyph
+groups skip the fringe index range entirely.

@@ -144,12 +144,18 @@ analytic coverage.
 | SDF atlas | 0.127 ms | 0.148 ms | 757.0 KiB | 1 |
 | Adaptive bands | 2.786 ms | 2.838 ms | 154.5 KiB | 1 |
 | **Scale-aware LOD** | **2.773 ms** | **2.831 ms** | **158.5 KiB** | **1** |
+| Tessellated mesh | 0.746 ms | 0.763 ms | 388.0 KiB | 24 |
 
 The small tier deliberately spends about 2.7 ms more than SDF on this dense
 stress case. This reflects visual inspection: local stroke and edge errors are
 noticeable even when a whole-frame mean-alpha score is small. The headless
 regression therefore checks cropped glyph pixels and maximum local error,
 rather than allowing the empty framebuffer to dilute the result.
+
+The mesh skips all fringe indices when a glyph group contains only ≤10 px
+instances, reducing this workload from 2.90 million to 958,240 triangles. It
+remains slower and less accurate than the sampled coverage methods at this
+scale, but no longer pays for collapsed zero-width fringe geometry.
 
 The tiny quality test now reports both mean absolute alpha error and maximum
 local alpha error inside a cropped glyph region; this better reflects visible
