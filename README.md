@@ -4,6 +4,8 @@ An experimental Rust/`glow` laboratory for comparing GPU text rendering methods 
 
 See [RESULTS.md](RESULTS.md) for the algorithm, reproducible benchmark, quality evidence, and current trade-offs.
 
+See [test-fonts/](test-fonts/) for the redistributable font corpus, including rough decorative, blackletter, script, serif, baseline sans, and complex CJK cases.
+
 ## Implemented approaches
 
 1. `approaches/bitmap`: a conventional 48 px grayscale alpha atlas. It uses one `R8` texture, a compact 32-byte instance per visible glyph, and one instanced draw. It is intentionally resolution-dependent and exposes blur at large scales as a baseline.

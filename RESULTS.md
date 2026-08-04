@@ -61,6 +61,19 @@ The suite verifies:
 
 At extreme magnification the bitmap baseline visibly blurs and the SDF exposes its 64 px source grid. The analytic approaches continue evaluating the original font-unit curves and do not rebuild scale-dependent resources.
 
+## Decorative-outline stress result
+
+The redistributable corpus in `test-fonts/` confirms a weakness of CSAC's fixed
+4×4 grid. On the same Latin workload, Rubik Dirt expands from DejaVu Sans's 404
+segments and 5.7 average cell candidates to 22,032 segments and 245.4 average
+candidates, with a maximum of 1,111. CSAC GPU p50 rises from 5.645 ms to
+165.754 ms. Slug also slows to 62.972 ms, but remains substantially faster.
+
+This means the current grid reduces typical outline work but does not place a
+useful upper bound on highly detailed glyphs. An adaptive subdivision or
+hierarchy would be required before treating CSAC as robust for arbitrary
+artistic fonts.
+
 ## Current limitations
 
 1. The experiment focuses on glyph rendering. Its common layout layer maps Unicode characters to glyphs and advances but is not yet a full script shaper or bidi engine.

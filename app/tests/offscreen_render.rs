@@ -1,4 +1,9 @@
-use std::{ffi::CString, num::NonZeroU32, path::Path, sync::Arc};
+use std::{
+    ffi::CString,
+    num::NonZeroU32,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use bitmap_renderer::BitmapRenderer;
 use glow::{HasContext as _, PixelPackData};
@@ -19,6 +24,23 @@ use winit::platform::x11::EventLoopBuilderExtX11 as _;
 
 const WIDTH: usize = 512;
 const HEIGHT: usize = 512;
+
+#[test]
+fn bundled_test_fonts_parse() {
+    for name in [
+        "DejaVuSans.ttf",
+        "DejaVuSerif-Italic.ttf",
+        "DancingScript[wght].ttf",
+        "RubikDirt-Regular.ttf",
+        "UnifrakturCook-Bold.ttf",
+        "ipag.ttf",
+    ] {
+        let path = corpus_font(name);
+        let font = FontData::load(&path, 0)
+            .unwrap_or_else(|error| panic!("failed to load {}: {error:#}", path.display()));
+        assert!(font.summary().glyph_count > 0, "{name} contains no glyphs");
+    }
+}
 
 #[test]
 fn all_renderers_produce_valid_pixels_offscreen() {
@@ -166,12 +188,12 @@ fn all_renderers_produce_valid_pixels_offscreen() {
 }
 
 fn validate_complex_cjk_ttf(gl: &Arc<glow::Context>) {
-    let path = Path::new("/usr/share/fonts/OTF/ipag.ttf");
+    let path = corpus_font("ipag.ttf");
     if !path.is_file() {
         eprintln!("skipping complex CJK TTF validation: {path:?} not installed");
         return;
     }
-    let font = FontData::load(path, 0).unwrap();
+    let font = FontData::load(&path, 0).unwrap();
     let glyph_id = font.face().glyph_index('語').unwrap().0;
     let layout = Layout {
         glyphs: vec![GlyphInstance {
@@ -316,7 +338,17 @@ fn alpha_mean_absolute_difference(left: &[u8], right: &[u8]) -> f32 {
         / (left.len() / 4) as f32
 }
 
-fn find_test_font() -> Option<&'static Path> {
+fn corpus_font(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../test-fonts")
+        .join(name)
+}
+
+fn find_test_font() -> Option<PathBuf> {
+    let corpus = corpus_font("DejaVuSans.ttf");
+    if corpus.is_file() {
+        return Some(corpus);
+    }
     [
         "/usr/share/fonts/TTF/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
@@ -327,4 +359,5 @@ fn find_test_font() -> Option<&'static Path> {
     .into_iter()
     .map(Path::new)
     .find(|path| path.is_file())
+    .map(Path::to_owned)
 }
