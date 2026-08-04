@@ -28,7 +28,7 @@ Configuration:
 
 1. Font: DejaVu Sans TTF.
 2. Workload: 40 Lorem Ipsum paragraphs, 9,280 input glyph instances and 7,840 visible glyph quads.
-3. Target: windowless 1440×900 OpenGL pbuffer.
+3. Target: windowless 1440×900 OpenGL pbuffer with 8 samples.
 4. Build: optimized release profile with thin LTO.
 5. Sampling: eight warm-up frames and 40 measured frames per renderer.
 6. GPU: AMD Radeon Graphics (Renoir, radeonsi/ACO), OpenGL 4.6, Mesa 26.1.5.
@@ -37,33 +37,33 @@ Configuration:
 
 | Renderer | GPU p50 | GPU p95 | CPU submit p50 | VRAM | Draws | Triangles |
 |---|---:|---:|---:|---:|---:|---:|
-| Bitmap atlas | 0.152 ms | 0.214 ms | 0.001 ms | 309.0 KiB | 1 | 15,680 |
-| Coverage pyramid | 0.168 ms | 0.196 ms | 0.001 ms | 1,610.3 KiB | 1 | 15,680 |
-| Integral coverage | 0.308 ms | 0.328 ms | 0.001 ms | 4,351.0 KiB | 1 | 15,680 |
-| SDF atlas | 0.205 ms | 0.242 ms | 0.001 ms | 757.0 KiB | 1 | 15,680 |
-| Gradient SDF | 0.288 ms | 0.322 ms | 0.002 ms | 1,013.0 KiB | 1 | 15,680 |
-| Curvature SDF | 0.357 ms | 0.412 ms | 0.002 ms | 1,013.0 KiB | 1 | 15,680 |
+| Bitmap atlas | 0.155 ms | 0.179 ms | 0.001 ms | 309.0 KiB | 1 | 15,680 |
+| Coverage pyramid | 0.166 ms | 0.191 ms | 0.001 ms | 1,610.3 KiB | 1 | 15,680 |
+| Integral coverage | 0.322 ms | 0.343 ms | 0.002 ms | 4,351.0 KiB | 1 | 15,680 |
+| SDF atlas | 0.191 ms | 0.244 ms | 0.001 ms | 757.0 KiB | 1 | 15,680 |
+| Gradient SDF | 0.297 ms | 0.332 ms | 0.002 ms | 1,013.0 KiB | 1 | 15,680 |
+| Curvature SDF | 0.356 ms | 0.381 ms | 0.002 ms | 1,013.0 KiB | 1 | 15,680 |
 | Tessellated mesh | 1.716 ms | 1.806 ms | 0.004 ms | 388.0 KiB | 24 | 2,897,920 |
-| Slug bands | 3.671 ms | 3.755 ms | 0.010 ms | 159.5 KiB | 1 | 15,680 |
-| Cell-seeded analytic | 5.656 ms | 5.723 ms | 0.009 ms | 163.5 KiB | 1 | 15,680 |
-| Adaptive bands | 3.643 ms | 3.711 ms | 0.005 ms | 154.5 KiB | 1 | 15,680 |
-| **Scale-aware LOD** | **0.208 ms** | **0.219 ms** | **0.001 ms** | **757.0 KiB** | **1** | **15,680** |
+| Slug bands | 3.672 ms | 3.768 ms | 0.007 ms | 159.5 KiB | 1 | 15,680 |
+| Cell-seeded analytic | 5.677 ms | 5.754 ms | 0.007 ms | 163.5 KiB | 1 | 15,680 |
+| Adaptive bands | 3.652 ms | 3.719 ms | 0.006 ms | 154.5 KiB | 1 | 15,680 |
+| **Scale-aware LOD** | **0.219 ms** | **0.249 ms** | **0.002 ms** | **757.0 KiB** | **1** | **15,680** |
 
 One-time renderer construction is measured separately from frame submission:
 
 | Renderer | One-time build |
 |---|---:|
-| Bitmap atlas | 30.485 ms |
-| Coverage pyramid | 24.683 ms |
-| Integral coverage | 29.161 ms |
-| SDF atlas | 37.997 ms |
-| Gradient SDF | 43.373 ms |
-| Curvature SDF | 42.618 ms |
+| Bitmap atlas | 30.428 ms |
+| Coverage pyramid | 25.704 ms |
+| Integral coverage | 26.102 ms |
+| SDF atlas | 42.949 ms |
+| Gradient SDF | 43.152 ms |
+| Curvature SDF | 42.455 ms |
 | Tessellated mesh | 1.259 ms |
-| Slug bands | 1.454 ms |
-| Cell-seeded analytic | 0.808 ms |
-| Adaptive bands | 0.740 ms |
-| Scale-aware LOD | 38.179 ms |
+| Slug bands | 0.972 ms |
+| Cell-seeded analytic | 1.016 ms |
+| Adaptive bands | 0.809 ms |
+| Scale-aware LOD | 42.156 ms |
 
 The continuous SDF builder uses scanline winding and spatially binned distance
 candidates. It does not run during `render()`, and layout changes containing
@@ -76,13 +76,13 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 
 1. Bitmap and SDF remain much faster for ordinary 16 px text because their fragment shaders perform one filtered lookup. SDF is still tied to a finite sampling grid, but its samples now encode the continuous outline accurately.
 2. Adaptive bands are the strongest single-representation scale-independent result. On the ordinary font they match fixed Slug's quality and speed while using slightly less VRAM; their advantage is larger on detailed outlines.
-3. CSAC did not beat Slug: it is 53% slower at p50 and uses 2.5% more VRAM. Reducing the candidate list is not enough to offset exact closest-point cubic solving and cell-seed transport.
+3. CSAC did not beat Slug: it is 55% slower at p50 and uses 2.5% more VRAM. Reducing the candidate list is not enough to offset exact closest-point cubic solving and cell-seed transport.
 4. This negative result is useful: for original-curve rendering, Slug's axial coverage integral is a better primitive than exact signed distance on this GPU and workload. CSAC remains included so the failed trade-off can be inspected and reproduced.
 5. Repeated instances are 16 bytes in all three analytic renderers. Their acceleration data is stored once per unique glyph, so the analytic VRAM advantage grows with repeated text.
 6. Scale-aware LOD is the best balanced visual/runtime result: it matches SDF speed for ordinary text, accepts analytic cost where tiny SDF artifacts are most visible, and returns to original curves when extreme scaling exposes finite sampling.
-7. Gradient SDF is a useful single-representation middle ground. It improves localized magnification error with a 20% ordinary-workload GPU cost and 34% more total accounted VRAM than scalar SDF.
-8. Curvature reconstruction is not a useful extension: it is 29% slower than gradient SDF in the same run and increases edge error in all six magnification cases. A neighboring texel can refer to a different closest curve, so its direction difference is not a stable curvature estimate.
-9. The coverage pyramid establishes a different useful frontier for small text: its 0.105 ms tiny-workload p50 is close to bitmap and faster than SDF, while its aggregate localized error and worst-pixel error beat both. Its 1.6 MiB ordinary atlas is the trade-off, and it is not intended for extreme magnification.
+7. Gradient SDF is a useful single-representation middle ground. It improves localized magnification error with a 55% ordinary-workload GPU cost and 34% more total accounted VRAM than scalar SDF.
+8. Curvature reconstruction is not a useful extension: it is 20% slower than gradient SDF in the same run and increases edge error in all six magnification cases. A neighboring texel can refer to a different closest curve, so its direction difference is not a stable curvature estimate.
+9. The coverage pyramid establishes a different useful frontier for small text: its 0.101 ms tiny-workload p50 is close to bitmap and faster than SDF, while its aggregate localized error and worst-pixel error beat both. Its 1.6 MiB ordinary atlas is the trade-off, and it is not intended for extreme magnification.
 10. The tessellated mesh establishes an atlas-free, low-build-cost frontier. Unique geometry, fringe data, and 16-byte transforms need 388.0 KiB for the ordinary workload and build in 1.259 ms, but 2.90 million submitted triangles cost 1.716 ms. Eight-sample MSAA remains coarser than analytic coverage below 10 px; the fringe materially improves magnified edges.
 11. Integral coverage buys the best sampled result for some tiny glyphs without analytic curve evaluation. It remains fast in absolute terms, but four `R32F` fetches make it slower than SDF and its 4.25 MiB ordinary allocation is the largest atlas in the comparison. Across the diverse font corpus, the cheaper coverage pyramid is more robust overall.
 
@@ -107,8 +107,8 @@ sizes. All six are worse than first-order gradient reconstruction, despite
 using five direction fetches instead of one. It remains available to the
 headless test and benchmark as a reproducible rejected direction.
 
-At 16 px and 9,280 instances, gradient reconstruction measures 0.288 ms p50
-versus scalar SDF's 0.239 ms. Its `R16F` plus `R8` textures use 1.5 times the
+At 16 px and 9,280 instances, gradient reconstruction measures 0.297 ms p50
+versus scalar SDF's 0.191 ms. Its `R16F` plus `R8` textures use 1.5 times the
 atlas storage; including identical instance buffers, totals are 1,013.0 versus
 757.0 KiB.
 
@@ -120,12 +120,12 @@ analytic coverage.
 
 | Renderer | GPU p50 | GPU p95 | VRAM | Draws |
 |---|---:|---:|---:|---:|
-| Bitmap atlas | 0.095 ms | 0.106 ms | 309.0 KiB | 1 |
-| **Coverage pyramid** | **0.105 ms** | **0.120 ms** | **1,610.3 KiB** | **1** |
+| Bitmap atlas | 0.086 ms | 0.092 ms | 309.0 KiB | 1 |
+| **Coverage pyramid** | **0.101 ms** | **0.124 ms** | **1,610.3 KiB** | **1** |
 | Integral coverage | 0.152 ms | 0.185 ms | 4,351.0 KiB | 1 |
-| SDF atlas | 0.121 ms | 0.148 ms | 757.0 KiB | 1 |
-| Adaptive bands | 2.808 ms | 2.872 ms | 154.5 KiB | 1 |
-| **Scale-aware LOD** | **2.796 ms** | **2.830 ms** | **158.5 KiB** | **1** |
+| SDF atlas | 0.127 ms | 0.148 ms | 757.0 KiB | 1 |
+| Adaptive bands | 2.786 ms | 2.838 ms | 154.5 KiB | 1 |
+| **Scale-aware LOD** | **2.773 ms** | **2.831 ms** | **158.5 KiB** | **1** |
 
 The small tier deliberately spends about 2.7 ms more than SDF on this dense
 stress case. This reflects visual inspection: local stroke and edge errors are
@@ -185,13 +185,13 @@ tiny analytic tier, 220 to SDF, and 88 to the large analytic tier.
 
 | Renderer | GPU p50 | GPU p95 | VRAM | Draws |
 |---|---:|---:|---:|---:|
-| SDF atlas | 0.064 ms | 0.077 ms | 1,036.2 KiB | 1 |
-| Coverage pyramid | 0.036 ms | 0.044 ms | 2,742.9 KiB | 1 |
-| Integral coverage | 0.147 ms | 0.153 ms | 4,118.2 KiB | 1 |
+| SDF atlas | 0.065 ms | 0.084 ms | 1,036.2 KiB | 1 |
+| Coverage pyramid | 0.037 ms | 0.047 ms | 2,742.9 KiB | 1 |
+| Integral coverage | 0.148 ms | 0.162 ms | 4,118.2 KiB | 1 |
 | Tessellated mesh | 0.163 ms | 0.194 ms | 476.3 KiB | 37 |
-| Gradient SDF | 0.070 ms | 0.083 ms | 1,548.2 KiB | 1 |
-| Adaptive bands | 0.785 ms | 0.799 ms | 66.1 KiB | 1 |
-| **Scale-aware LOD** | **0.316 ms** | **0.330 ms** | **1,093.1 KiB** | **2** |
+| Gradient SDF | 0.079 ms | 0.084 ms | 1,548.2 KiB | 1 |
+| Adaptive bands | 0.789 ms | 0.811 ms | 66.1 KiB | 1 |
+| **Scale-aware LOD** | **0.323 ms** | **0.336 ms** | **1,093.1 KiB** | **2** |
 
 The SDF-only row is fastest but remains finite-resolution at 256 px and 1,024
 px. LOD is 2.5× faster than analytic-only rendering for this mixed workload,

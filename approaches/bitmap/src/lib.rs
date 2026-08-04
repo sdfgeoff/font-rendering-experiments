@@ -440,19 +440,26 @@ fn mip_byte_len(mut width: usize, mut height: usize) -> usize {
     }
 }
 
+fn summed_area_pixels(atlas: &Atlas) -> Vec<f32> {
+    let width = atlas.width + 1;
+    let height = atlas.height + 1;
+    let mut summed = vec![0.0_f32; width * height];
+    for y in 1..height {
+        let mut row_sum = 0.0;
+        for x in 1..width {
+            row_sum += f32::from(atlas.pixels[(y - 1) * atlas.width + x - 1]) / 255.0;
+            summed[y * width + x] = summed[(y - 1) * width + x] + row_sum;
+        }
+    }
+    summed
+}
+
 unsafe fn upload_atlas(gl: &glow::Context, atlas: &Atlas, mipmapped: bool, integral: bool) {
     unsafe {
         if integral {
             let width = atlas.width + 1;
             let height = atlas.height + 1;
-            let mut summed = vec![0.0_f32; width * height];
-            for y in 1..height {
-                let mut row_sum = 0.0;
-                for x in 1..width {
-                    row_sum += f32::from(atlas.pixels[(y - 1) * atlas.width + x - 1]) / 255.0;
-                    summed[y * width + x] = summed[(y - 1) * width + x] + row_sum;
-                }
-            }
+            let summed = summed_area_pixels(atlas);
             gl.tex_image_2d(
                 glow::TEXTURE_2D,
                 0,
@@ -661,5 +668,29 @@ mod tests {
         assert_eq!(atlas.glyphs.len(), 2);
         assert!(atlas.height.is_power_of_two());
         assert_eq!(atlas.pixels.len(), atlas.width * atlas.height);
+    }
+
+    #[test]
+    fn summed_area_has_zero_border_and_exact_prefixes() {
+        let atlas = Atlas {
+            pixels: vec![255, 0, 128, 255],
+            width: 2,
+            height: 2,
+            glyphs: HashMap::new(),
+        };
+        let summed = summed_area_pixels(&atlas);
+        assert_eq!(&summed[..3], &[0.0, 0.0, 0.0]);
+        assert_eq!(summed[3], 0.0);
+        assert_eq!(summed[4], 1.0);
+        assert_eq!(summed[5], 1.0);
+        assert_eq!(summed[6], 0.0);
+        assert!((summed[7] - (1.0 + 128.0 / 255.0)).abs() < 1.0e-6);
+        assert!((summed[8] - (2.0 + 128.0 / 255.0)).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn mip_accounting_includes_every_level() {
+        assert_eq!(mip_byte_len(4, 2), 8 + 2 + 1);
+        assert_eq!(mip_byte_len(1, 4), 4 + 2 + 1);
     }
 }

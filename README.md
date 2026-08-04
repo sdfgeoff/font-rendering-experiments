@@ -1,6 +1,6 @@
 # GPU Text Rendering Lab
 
-An experimental Rust/`glow` laboratory for comparing GPU text rendering methods from a common TTF input and identical workloads. The project compares bitmap and SDF atlases with three analytic curve renderers.
+An experimental Rust/`glow` laboratory for comparing GPU text rendering methods from a common TTF input and identical workloads. It includes sampled coverage and distance atlases, analytic curve renderers, an atlas-free vector mesh, and scale-aware experiments.
 
 See [RESULTS.md](RESULTS.md) for the algorithm, reproducible benchmark, quality evidence, and current trade-offs.
 

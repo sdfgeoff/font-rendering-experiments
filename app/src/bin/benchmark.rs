@@ -141,6 +141,9 @@ fn main() -> Result<()> {
 
     println!("Font: {} ({})", font.summary().family, font_path.display());
     println!("GPU: {gl_description}");
+    println!("Framebuffer samples: {}", unsafe {
+        gl.get_parameter_i32(glow::SAMPLES)
+    });
     println!(
         "Workload: {}, {} glyph instances, {}×{} pbuffer, {SAMPLES} samples",
         workload.name,
