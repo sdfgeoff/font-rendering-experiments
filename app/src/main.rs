@@ -291,136 +291,6 @@ impl eframe::App for LabApp {
                 ui.label(format!("{} glyph instances", self.layout.glyphs.len()));
                 ui.label(format!("{} missing mappings", self.layout.missing_glyphs));
                 ui.label(format!("{} µs CPU layout", self.layout_micros));
-                ui.separator();
-                ui.heading(BitmapRenderer::info().name);
-                ui.small(BitmapRenderer::info().description);
-                let metrics = self
-                    .bitmap_metrics
-                    .lock()
-                    .expect("bitmap metrics lock poisoned")
-                    .clone();
-                ui.label(format!(
-                    "{:.3} ms CPU submit",
-                    metrics.cpu_submit.as_secs_f64() * 1000.0
-                ));
-                ui.label(gpu_time_label(&metrics));
-                ui.label(format!("{} KiB VRAM", metrics.gpu_bytes / 1024));
-                ui.label(format!(
-                    "{} quads · {} draw · {} triangles",
-                    metrics.glyphs, metrics.draw_calls, metrics.triangles
-                ));
-                ui.separator();
-                ui.heading(SdfRenderer::info().name);
-                ui.small(SdfRenderer::info().description);
-                let metrics = self
-                    .sdf_metrics
-                    .lock()
-                    .expect("SDF metrics lock poisoned")
-                    .clone();
-                ui.label(format!(
-                    "{:.3} ms CPU submit",
-                    metrics.cpu_submit.as_secs_f64() * 1000.0
-                ));
-                ui.label(gpu_time_label(&metrics));
-                ui.label(format!("{} KiB VRAM", metrics.gpu_bytes / 1024));
-                ui.label(format!(
-                    "{} quads · {} draw · {} triangles",
-                    metrics.glyphs, metrics.draw_calls, metrics.triangles
-                ));
-                ui.separator();
-                ui.heading(SlugRenderer::info().name);
-                ui.small(SlugRenderer::info().description);
-                let metrics = self
-                    .slug_metrics
-                    .lock()
-                    .expect("Slug metrics lock poisoned")
-                    .clone();
-                ui.label(format!(
-                    "{:.3} ms CPU submit",
-                    metrics.cpu_submit.as_secs_f64() * 1000.0
-                ));
-                ui.label(gpu_time_label(&metrics));
-                ui.label(format!("{} KiB VRAM", metrics.gpu_bytes / 1024));
-                ui.label(format!(
-                    "{} quads · {} draw · {} triangles",
-                    metrics.glyphs, metrics.draw_calls, metrics.triangles
-                ));
-                ui.separator();
-                ui.heading(HybridRenderer::info().name);
-                ui.small(HybridRenderer::info().description);
-                let stats = self
-                    .hybrid
-                    .lock()
-                    .expect("hybrid renderer lock poisoned")
-                    .acceleration_stats();
-                let metrics = self
-                    .hybrid_metrics
-                    .lock()
-                    .expect("hybrid metrics lock poisoned")
-                    .clone();
-                ui.label(format!(
-                    "{:.3} ms CPU submit · {} KiB VRAM",
-                    metrics.cpu_submit.as_secs_f64() * 1000.0,
-                    metrics.gpu_bytes / 1024
-                ));
-                ui.label(gpu_time_label(&metrics));
-                ui.label(format!(
-                    "{} quads · {} draw · {} triangles",
-                    metrics.glyphs, metrics.draw_calls, metrics.triangles
-                ));
-                ui.label(format!(
-                    "{:.1} avg / {} max local curves",
-                    stats.average_candidates, stats.max_candidates
-                ));
-                ui.separator();
-                ui.heading(AdaptiveRenderer::info().name);
-                ui.small(AdaptiveRenderer::info().description);
-                let stats = self
-                    .adaptive
-                    .lock()
-                    .expect("adaptive renderer lock poisoned")
-                    .acceleration_stats();
-                let metrics = self
-                    .adaptive_metrics
-                    .lock()
-                    .expect("adaptive metrics lock poisoned")
-                    .clone();
-                ui.label(format!(
-                    "{:.3} ms CPU submit · {} KiB VRAM",
-                    metrics.cpu_submit.as_secs_f64() * 1000.0,
-                    metrics.gpu_bytes / 1024
-                ));
-                ui.label(gpu_time_label(&metrics));
-                ui.label(format!(
-                    "{} quads · {} draw · {} triangles",
-                    metrics.glyphs, metrics.draw_calls, metrics.triangles
-                ));
-                ui.label(format!(
-                    "{:.1} avg / {} max curves · {}–{} bands",
-                    stats.average_band_curves,
-                    stats.maximum_band_curves,
-                    stats.minimum_axis_bands,
-                    stats.maximum_axis_bands
-                ));
-                ui.separator();
-                ui.heading(LodRenderer::info().name);
-                ui.small(LodRenderer::info().description);
-                let stats = self.lod.lock().expect("LOD renderer lock poisoned").stats();
-                let metrics = self
-                    .lod_metrics
-                    .lock()
-                    .expect("LOD metrics lock poisoned")
-                    .clone();
-                ui.label(format!(
-                    "{:.3} ms CPU submit · {} KiB VRAM",
-                    metrics.cpu_submit.as_secs_f64() * 1000.0,
-                    metrics.gpu_bytes / 1024
-                ));
-                ui.label(gpu_time_label(&metrics));
-                ui.label(format!(
-                    "{} SDF · {} analytic instances",
-                    stats.sdf_instances, stats.analytic_instances
-                ));
             });
             columns[1].vertical(|ui| {
                 let visible_count = self
@@ -437,8 +307,10 @@ impl eframe::App for LabApp {
                             renderer_panel(
                                 &mut renderers[column],
                                 "Bitmap atlas",
+                                BitmapRenderer::info().description,
                                 self.bitmap.clone(),
                                 self.bitmap_metrics.clone(),
+                                None,
                                 |renderer, viewport| renderer.render(viewport),
                             );
                             column += 1;
@@ -447,8 +319,10 @@ impl eframe::App for LabApp {
                             renderer_panel(
                                 &mut renderers[column],
                                 "SDF atlas",
+                                SdfRenderer::info().description,
                                 self.sdf.clone(),
                                 self.sdf_metrics.clone(),
+                                None,
                                 |renderer, viewport| renderer.render(viewport),
                             );
                             column += 1;
@@ -457,38 +331,70 @@ impl eframe::App for LabApp {
                             renderer_panel(
                                 &mut renderers[column],
                                 "Slug bands",
+                                SlugRenderer::info().description,
                                 self.slug.clone(),
                                 self.slug_metrics.clone(),
+                                None,
                                 |renderer, viewport| renderer.render(viewport),
                             );
                             column += 1;
                         }
                         if self.visible_renderers[3] {
+                            let stats = self
+                                .hybrid
+                                .lock()
+                                .expect("hybrid renderer lock poisoned")
+                                .acceleration_stats();
                             renderer_panel(
                                 &mut renderers[column],
                                 "Cell-seeded analytic",
+                                HybridRenderer::info().description,
                                 self.hybrid.clone(),
                                 self.hybrid_metrics.clone(),
+                                Some(format!(
+                                    "{:.1} avg / {} max local curves",
+                                    stats.average_candidates, stats.max_candidates
+                                )),
                                 |renderer, viewport| renderer.render(viewport),
                             );
                             column += 1;
                         }
                         if self.visible_renderers[4] {
+                            let stats = self
+                                .adaptive
+                                .lock()
+                                .expect("adaptive renderer lock poisoned")
+                                .acceleration_stats();
                             renderer_panel(
                                 &mut renderers[column],
                                 "Adaptive bands",
+                                AdaptiveRenderer::info().description,
                                 self.adaptive.clone(),
                                 self.adaptive_metrics.clone(),
+                                Some(format!(
+                                    "{:.1} avg / {} max curves · {}–{} bands",
+                                    stats.average_band_curves,
+                                    stats.maximum_band_curves,
+                                    stats.minimum_axis_bands,
+                                    stats.maximum_axis_bands
+                                )),
                                 |renderer, viewport| renderer.render(viewport),
                             );
                             column += 1;
                         }
                         if self.visible_renderers[5] {
+                            let stats =
+                                self.lod.lock().expect("LOD renderer lock poisoned").stats();
                             renderer_panel(
                                 &mut renderers[column],
                                 "Scale-aware LOD",
+                                LodRenderer::info().description,
                                 self.lod.clone(),
                                 self.lod_metrics.clone(),
+                                Some(format!(
+                                    "{} SDF · {} analytic instances",
+                                    stats.sdf_instances, stats.analytic_instances
+                                )),
                                 |renderer, viewport| renderer.render(viewport),
                             );
                         }
@@ -509,19 +415,26 @@ fn gpu_time_label(metrics: &FrameMetrics) -> String {
 fn renderer_panel<R, F>(
     ui: &mut egui::Ui,
     title: &str,
+    description: &str,
     renderer: Arc<Mutex<R>>,
     metrics: Arc<Mutex<FrameMetrics>>,
+    detail: Option<String>,
     render: F,
 ) where
     R: Send + 'static,
     F: Fn(&R, [f32; 2]) -> FrameMetrics + Send + Sync + 'static,
 {
-    ui.heading(title);
+    ui.heading(title).on_hover_text(description);
     ui.add_space(8.0);
-    let size = ui.available_size().max(egui::vec2(1.0, 1.0));
+    let footer_height = if detail.is_some() { 116.0 } else { 82.0 };
+    let size = egui::vec2(
+        ui.available_width().max(1.0),
+        (ui.available_height() - footer_height).max(1.0),
+    );
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     ui.painter()
         .rect_filled(rect, 2.0, egui::Color32::from_gray(24));
+    let callback_metrics = metrics.clone();
     ui.painter().add(egui::PaintCallback {
         rect,
         callback: Arc::new(egui_glow::CallbackFn::new(move |info, _painter| {
@@ -529,7 +442,30 @@ fn renderer_panel<R, F>(
                 &renderer.lock().expect("renderer lock poisoned"),
                 [info.viewport.width(), info.viewport.height()],
             );
-            *metrics.lock().expect("renderer metrics lock poisoned") = measured;
+            *callback_metrics
+                .lock()
+                .expect("renderer metrics lock poisoned") = measured;
         })),
     });
+    ui.separator();
+    let measured = metrics
+        .lock()
+        .expect("renderer metrics lock poisoned")
+        .clone();
+    ui.small(gpu_time_label(&measured));
+    ui.small(format!(
+        "{:.3} ms CPU · {} KiB VRAM",
+        measured.cpu_submit.as_secs_f64() * 1000.0,
+        measured.gpu_bytes / 1024
+    ));
+    ui.small(format!(
+        "{} quads · {} draw{} · {} tris",
+        measured.glyphs,
+        measured.draw_calls,
+        if measured.draw_calls == 1 { "" } else { "s" },
+        measured.triangles
+    ));
+    if let Some(detail) = detail {
+        ui.small(detail);
+    }
 }
