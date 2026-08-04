@@ -15,6 +15,7 @@ Results captured on 2026-08-04. They are a point-in-time comparison on one GPU, 
 9. **Coverage pyramid:** a non-distance-field 192 px `R8` coverage atlas with a full mip chain and 32 texel glyph guards. Hardware derivative LOD and a -1 level bias provide fast prefiltered minification in one lookup.
 10. **Tessellated vector mesh:** converts original outlines to cached fill triangles at 0.25 font-unit tolerance. Repeated glyphs are compact transform instances grouped into one indexed instanced draw per unique glyph. Eight-sample coverage handles tiny sizes; above 10 px, cached contour strips expand toward a 0.75 px screen-space fringe and interpolate alpha.
 11. **Summed Area Table:** rasterizes at 192 px and stores a two-dimensional prefix sum in `R32F`. Four bilinear prefix samples recover an exact rectangular average for the derivative-sized source footprint, avoiding discrete mip-level approximation.
+12. **Cubic SDF:** prefilters the 96 px continuous-outline distance samples into separable cubic B-spline coefficients. Four hardware-bilinear reads reconstruct the 4×4 neighborhood with the same `R16F` storage as scalar SDF. The fetch reduction follows [GPU Gems 2, Chapter 20](https://developer.nvidia.com/gpugems/gpugems2/part-iii-high-quality-rendering/chapter-20-fast-third-order-texture-filtering).
 
 ## Large-text benchmark
 
@@ -85,6 +86,7 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 9. The coverage pyramid establishes a different useful frontier for small text: its 0.101 ms tiny-workload p50 is close to bitmap and faster than SDF, while its aggregate localized error and worst-pixel error beat both. Its 1.6 MiB ordinary atlas is the trade-off, and it is not intended for extreme magnification.
 10. The tessellated mesh establishes an atlas-free, low-build-cost frontier. Unique geometry, fringe data, and 16-byte transforms need 388.0 KiB for the ordinary workload and build in 1.259 ms, but 2.90 million submitted triangles cost 1.716 ms. Eight-sample MSAA remains coarser than analytic coverage below 10 px; the fringe materially improves magnified edges.
 11. Summed Area Table buys the best sampled result for some tiny glyphs without analytic curve evaluation. It remains fast in absolute terms, but four `R32F` fetches make it slower than SDF and its 4.25 MiB ordinary allocation is the largest atlas in the comparison. Across the diverse font corpus, the cheaper coverage pyramid is more robust overall.
+12. Cubic SDF confirms that bilinear reconstruction contributes materially to magnification error. It improves all six tested zoom cases without adding atlas storage, but four filtered reads remain slower than the gradient atlas. Its strongest niche is curved outlines: it beats gradient SDF on `S` at 384 and 768 px, while gradient reconstruction remains better overall.
 
 ## Practical selection
 
@@ -129,6 +131,33 @@ At 16 px and 9,280 instances, gradient reconstruction measures 0.297 ms p50
 versus scalar SDF's 0.191 ms. Its `R16F` plus `R8` textures use 1.5 times the
 atlas storage; including identical instance buffers, totals are 1,013.0 versus
 757.0 KiB.
+
+## Cubic SDF reconstruction result
+
+The cubic experiment retains scalar SDF's single `R16F` atlas. A separable
+tridiagonal prefilter converts distance samples to B-spline coefficients, then
+four hardware-bilinear fetches reconstruct the equivalent 4×4 cubic support.
+Against adaptive analytic coverage, the paired headless measurements are:
+
+| Glyph | Size | Scalar SDF | Cubic SDF | Gradient SDF |
+|---|---:|---:|---:|---:|
+| Sharp `A` | 192 px | 20.593 | 19.693 | **18.780** |
+| Sharp `A` | 384 px | 24.349 | 22.403 | **20.349** |
+| Sharp `A` | 768 px | 28.570 | 27.852 | **22.776** |
+| Curved `S` | 192 px | 19.630 | 18.959 | **18.790** |
+| Curved `S` | 384 px | 21.530 | **20.169** | 20.740 |
+| Curved `S` | 768 px | 28.698 | **25.843** | 26.626 |
+
+Every cubic result improves on bilinear scalar SDF. Gradient SDF remains better
+on the sharp `A` and slightly better on the 192 px `S`; cubic reconstruction
+wins the two larger curved cases without the gradient atlas's extra 256 KiB.
+
+A paired 2026-08-05 ordinary-workload run measured scalar SDF at 0.562 ms p50,
+cubic SDF at 0.955 ms, and gradient SDF at 0.706 ms. Cubic therefore cost 70%
+more GPU time than scalar and 35% more than gradient in that run. It used the
+same 757.0 KiB as scalar SDF and built in 47.255 ms versus scalar's 42.374 ms.
+The absolute timings differ from the earlier table because the GPU was in a
+different runtime state; the paired ratios are the relevant evidence.
 
 ## Tiny-text benchmark
 

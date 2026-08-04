@@ -8,6 +8,7 @@ use adaptive_renderer::AdaptiveRenderer;
 use anyhow::{Context as _, Result, bail};
 use bitmap_renderer::BitmapRenderer;
 use coverage_pyramid_renderer::CoveragePyramidRenderer;
+use cubic_sdf_renderer::CubicSdfRenderer;
 use eframe::{egui, glow, glow::HasContext as _};
 use gradient_sdf_renderer::GradientSdfRenderer;
 use hybrid_renderer::HybridRenderer;
@@ -80,7 +81,7 @@ struct LabApp {
     layout: Layout,
     layout_micros: u128,
     scale: f32,
-    visible_renderers: [bool; 10],
+    visible_renderers: [bool; 11],
     font_status: Option<String>,
     bitmap: Arc<Mutex<BitmapRenderer>>,
     bitmap_metrics: Arc<Mutex<FrameMetrics>>,
@@ -92,6 +93,8 @@ struct LabApp {
     sat_metrics: Arc<Mutex<FrameMetrics>>,
     sdf: Arc<Mutex<SdfRenderer>>,
     sdf_metrics: Arc<Mutex<FrameMetrics>>,
+    cubic_sdf: Arc<Mutex<CubicSdfRenderer>>,
+    cubic_sdf_metrics: Arc<Mutex<FrameMetrics>>,
     gradient_sdf: Arc<Mutex<GradientSdfRenderer>>,
     gradient_sdf_metrics: Arc<Mutex<FrameMetrics>>,
     slug: Arc<Mutex<SlugRenderer>>,
@@ -137,6 +140,11 @@ impl LabApp {
             &layout,
         )?));
         let sdf = Arc::new(Mutex::new(SdfRenderer::new(gl.clone(), &font, &layout)?));
+        let cubic_sdf = Arc::new(Mutex::new(CubicSdfRenderer::new(
+            gl.clone(),
+            &font,
+            &layout,
+        )?));
         let gradient_sdf = Arc::new(Mutex::new(GradientSdfRenderer::new(
             gl.clone(),
             &font,
@@ -163,7 +171,7 @@ impl LabApp {
             // The analytic renderers are valuable comparisons, but pathological
             // outlines can make them too expensive to enable by default.
             visible_renderers: [
-                true, true, false, false, false, true, false, false, false, false,
+                true, true, false, false, false, true, false, false, false, false, false,
             ],
             font_status: None,
             bitmap,
@@ -176,6 +184,8 @@ impl LabApp {
             sat_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
             sdf,
             sdf_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
+            cubic_sdf,
+            cubic_sdf_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
             gradient_sdf,
             gradient_sdf_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
             slug,
@@ -224,6 +234,11 @@ impl LabApp {
             .expect("SDF renderer lock poisoned")
             .prepare(&self.font, &self.layout)
             .expect("validated font should remain renderable");
+        self.cubic_sdf
+            .lock()
+            .expect("cubic SDF renderer lock poisoned")
+            .prepare(&self.font, &self.layout)
+            .expect("validated font should remain renderable");
         self.gradient_sdf
             .lock()
             .expect("gradient SDF renderer lock poisoned")
@@ -260,6 +275,7 @@ impl LabApp {
         let mesh = MeshRenderer::new(self.gl.clone(), &font, &layout)?;
         let summed_area_table = SummedAreaTableRenderer::new(self.gl.clone(), &font, &layout)?;
         let sdf = SdfRenderer::new(self.gl.clone(), &font, &layout)?;
+        let cubic_sdf = CubicSdfRenderer::new(self.gl.clone(), &font, &layout)?;
         let gradient_sdf = GradientSdfRenderer::new(self.gl.clone(), &font, &layout)?;
         let slug = SlugRenderer::new(self.gl.clone(), &font, &layout)?;
         let hybrid = HybridRenderer::new(self.gl.clone(), &font, &layout)?;
@@ -274,6 +290,7 @@ impl LabApp {
         self.mesh = Arc::new(Mutex::new(mesh));
         self.summed_area_table = Arc::new(Mutex::new(summed_area_table));
         self.sdf = Arc::new(Mutex::new(sdf));
+        self.cubic_sdf = Arc::new(Mutex::new(cubic_sdf));
         self.gradient_sdf = Arc::new(Mutex::new(gradient_sdf));
         self.slug = Arc::new(Mutex::new(slug));
         self.hybrid = Arc::new(Mutex::new(hybrid));
@@ -284,6 +301,7 @@ impl LabApp {
         self.mesh_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.sat_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.sdf_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
+        self.cubic_sdf_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.gradient_sdf_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.slug_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.hybrid_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
@@ -355,6 +373,7 @@ impl eframe::App for LabApp {
                 ui.heading("Visible renderers");
                 ui.checkbox(&mut self.visible_renderers[0], "Bitmap");
                 ui.checkbox(&mut self.visible_renderers[1], "SDF");
+                ui.checkbox(&mut self.visible_renderers[10], "Cubic SDF");
                 ui.checkbox(&mut self.visible_renderers[2], "Slug bands");
                 ui.checkbox(&mut self.visible_renderers[3], "Cell-seeded");
                 ui.checkbox(&mut self.visible_renderers[4], "Adaptive bands");
@@ -435,6 +454,18 @@ impl eframe::App for LabApp {
                             SdfRenderer::info().description,
                             self.sdf.clone(),
                             self.sdf_metrics.clone(),
+                            None,
+                            |renderer, viewport| renderer.render(viewport),
+                        );
+                        column += 1;
+                    }
+                    if self.visible_renderers[10] {
+                        renderer_panel(
+                            &mut renderers[column],
+                            "Cubic SDF",
+                            CubicSdfRenderer::info().description,
+                            self.cubic_sdf.clone(),
+                            self.cubic_sdf_metrics.clone(),
                             None,
                             |renderer, viewport| renderer.render(viewport),
                         );
