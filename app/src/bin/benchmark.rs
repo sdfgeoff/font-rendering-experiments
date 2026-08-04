@@ -9,6 +9,7 @@ use std::{
 use adaptive_renderer::AdaptiveRenderer;
 use anyhow::{Context as _, Result, bail};
 use bitmap_renderer::BitmapRenderer;
+use cell_axial_renderer::CellAxialRenderer;
 use coverage_pyramid_renderer::CoveragePyramidRenderer;
 use cubic_sdf_renderer::CubicSdfRenderer;
 use curvature_sdf_renderer::CurvatureSdfRenderer;
@@ -101,6 +102,9 @@ fn main() -> Result<()> {
     let hybrid = HybridRenderer::new(gl.clone(), &font, &layout)?;
     let hybrid_build = started.elapsed();
     let started = Instant::now();
+    let cell_axial = CellAxialRenderer::new(gl.clone(), &font, &layout)?;
+    let cell_axial_build = started.elapsed();
+    let started = Instant::now();
     let adaptive = AdaptiveRenderer::new(gl.clone(), &font, &layout)?;
     let adaptive_build = started.elapsed();
     let started = Instant::now();
@@ -134,6 +138,9 @@ fn main() -> Result<()> {
         }),
         benchmark(&gl, "Cell-seeded analytic", || {
             hybrid.render([WIDTH as f32, HEIGHT as f32])
+        }),
+        benchmark(&gl, "Cell-axial coverage", || {
+            cell_axial.render([WIDTH as f32, HEIGHT as f32])
         }),
         benchmark(&gl, "Adaptive bands", || {
             adaptive.render([WIDTH as f32, HEIGHT as f32])
@@ -209,6 +216,7 @@ fn main() -> Result<()> {
         ("Curvature SDF", curvature_sdf_build),
         ("Slug bands", slug_build),
         ("Cell-seeded analytic", hybrid_build),
+        ("Cell-axial coverage", cell_axial_build),
         ("Adaptive bands", adaptive_build),
         ("Scale-aware LOD", lod_build),
     ] {

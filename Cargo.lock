@@ -313,6 +313,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cell-axial-renderer"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "glow",
+ "hybrid-renderer",
+ "text-render-core",
+]
+
+[[package]]
 name = "cfg-if"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2531,6 +2541,7 @@ dependencies = [
  "adaptive-renderer",
  "anyhow",
  "bitmap-renderer",
+ "cell-axial-renderer",
  "coverage-pyramid-renderer",
  "cubic-sdf-renderer",
  "curvature-sdf-renderer",

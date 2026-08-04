@@ -7,6 +7,7 @@ use std::{
 
 use adaptive_renderer::AdaptiveRenderer;
 use bitmap_renderer::BitmapRenderer;
+use cell_axial_renderer::CellAxialRenderer;
 use coverage_pyramid_renderer::CoveragePyramidRenderer;
 use cubic_sdf_renderer::CubicSdfRenderer;
 use curvature_sdf_renderer::CurvatureSdfRenderer;
@@ -188,6 +189,13 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert_visible_output("cell-seeded analytic", &hybrid_pixels);
     assert_gpu_timer(&gl, || hybrid.render([WIDTH as f32, HEIGHT as f32]));
 
+    let cell_axial = CellAxialRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let cell_axial_pixels = render_and_read(&gl, || {
+        cell_axial.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("cell-axial coverage", &cell_axial_pixels);
+    assert_gpu_timer(&gl, || cell_axial.render([WIDTH as f32, HEIGHT as f32]));
+
     // A missing or partial texture upload produces a dramatically sparse frame.
     let bitmap_covered = covered_pixel_count(&bitmap_pixels);
     let pyramid_covered = covered_pixel_count(&pyramid_pixels);
@@ -199,6 +207,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     let curvature_sdf_covered = covered_pixel_count(&curvature_sdf_pixels);
     let slug_covered = covered_pixel_count(&slug_pixels);
     let hybrid_covered = covered_pixel_count(&hybrid_pixels);
+    let cell_axial_covered = covered_pixel_count(&cell_axial_pixels);
     let adaptive_covered = covered_pixel_count(&adaptive_pixels);
     let lod_covered = covered_pixel_count(&lod_pixels);
     assert!(
@@ -238,6 +247,10 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         "hybrid coverage {hybrid_covered} is implausible versus bitmap coverage {bitmap_covered}"
     );
     assert!(
+        cell_axial_covered > bitmap_covered / 3 && cell_axial_covered < bitmap_covered * 3,
+        "cell-axial coverage {cell_axial_covered} is implausible versus bitmap coverage {bitmap_covered}"
+    );
+    assert!(
         adaptive_covered > bitmap_covered / 3 && adaptive_covered < bitmap_covered * 3,
         "adaptive coverage {adaptive_covered} is implausible versus bitmap coverage {bitmap_covered}"
     );
@@ -254,6 +267,12 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert!(
         analytic_difference < 3.0,
         "cell acceleration changed analytic coverage by {analytic_difference:.2} alpha levels on average"
+    );
+    let cell_axial_difference = alpha_mean_absolute_difference(&slug_pixels, &cell_axial_pixels);
+    eprintln!("cell-axial versus Slug whole-frame MAE: {cell_axial_difference:.3}");
+    assert!(
+        cell_axial_difference < 6.0,
+        "cell-axial coverage differs excessively from Slug: {cell_axial_difference:.3}"
     );
 
     let face = font.face();
@@ -293,6 +312,15 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         alpha_at_screen_point(&hybrid_hole_pixels, center_x, center_y),
         0,
         "cell-seeded winding must preserve the counter of O"
+    );
+    let cell_axial_hole_renderer = CellAxialRenderer::new(gl.clone(), &font, &hole_layout).unwrap();
+    let cell_axial_hole_pixels = render_and_read(&gl, || {
+        cell_axial_hole_renderer.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_eq!(
+        alpha_at_screen_point(&cell_axial_hole_pixels, center_x, center_y),
+        0,
+        "cell-axial winding must preserve the counter of O"
     );
     let adaptive_hole_renderer = AdaptiveRenderer::new(gl.clone(), &font, &hole_layout).unwrap();
     let adaptive_hole_pixels = render_and_read(&gl, || {

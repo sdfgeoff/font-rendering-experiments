@@ -320,6 +320,21 @@ pyramid is 0.180 ms and also won the rough-font 8 px quality comparison.
 Scale-aware LOD routes this 16 px workload entirely through SDF and measures 0.205 ms p50 with
 757.0 KiB, while retaining the analytic fallback for later extreme scaling.
 
+## Cell-axial coverage experiment
+
+Cell-axial coverage tests a distinct analytic formulation: CSAC's 4×4
+cell-center winding seeds and local curve lists are retained, while its
+closest-point solve is replaced by horizontal and vertical pixel-winding
+integrals. The representation stays compact and evaluates original TrueType
+curves at every scale, but the fragment work is not competitive.
+
+On the standard 9,280-instance workload it measured 16.387 ms GPU p50,
+163.5 KiB VRAM, and a 0.937 ms build. Cell-seeded analytic coverage measured
+15.749 ms and Slug bands measured 10.170 ms in the same run. Its whole-frame
+alpha MAE against Slug is 4.305/255. This is retained as a measured negative
+result: local candidate reduction does not recover the cost of solving and
+integrating crossings along both pixel axes.
+
 ## Current limitations
 
 1. The experiment focuses on glyph rendering. Its common layout layer maps Unicode characters to glyphs and advances but is not yet a full script shaper or bidi engine.

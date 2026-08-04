@@ -10,6 +10,7 @@ rust-version.workspace = true
 adaptive-renderer = { path = "../approaches/adaptive" }
 anyhow.workspace = true
 bitmap-renderer = { path = "../approaches/bitmap" }
+cell-axial-renderer = { path = "../approaches/cell-axial" }
 coverage-pyramid-renderer = { path = "../approaches/coverage-pyramid" }
 cubic-sdf-renderer = { path = "../approaches/cubic-sdf" }
 curvature-sdf-renderer = { path = "../approaches/curvature-sdf" }
