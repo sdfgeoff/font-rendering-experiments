@@ -539,6 +539,12 @@ fn validate_gradient_sdf_zoom(gl: &Arc<glow::Context>, font: &FontData) {
                 gradient_error < scalar_error,
                 "gradient SDF did not improve {sample} at {glyph_px}px: scalar {scalar_error:.3}, gradient {gradient_error:.3}"
             );
+            if unsafe { gl.get_parameter_i32(glow::SAMPLES) } >= 8 {
+                assert!(
+                    mesh_error < 35.0,
+                    "analytic-fringe mesh regressed {sample} at {glyph_px}px: edge MAE {mesh_error:.3}"
+                );
+            }
         }
     }
 }
