@@ -27,6 +27,7 @@ use hybrid_renderer::HybridRenderer;
 use implicit_quadratic_renderer::ImplicitQuadraticRenderer;
 use lod_renderer::LodRenderer;
 use mesh_renderer::MeshRenderer;
+use outline_bvh_renderer::BvhOutlineRenderer;
 use packed_sdf_sat_renderer::PackedSdfSatRenderer;
 use sdf_renderer::SdfRenderer;
 use sdf_sat_renderer::SdfSatRenderer;
@@ -93,6 +94,9 @@ fn main() -> Result<()> {
     let started = Instant::now();
     let direct = DirectOutlineRenderer::new(gl.clone(), &font, &layout)?;
     let direct_build = started.elapsed();
+    let started = Instant::now();
+    let outline_bvh = BvhOutlineRenderer::new(gl.clone(), &font, &layout)?;
+    let outline_bvh_build = started.elapsed();
     let started = Instant::now();
     let sdf = SdfRenderer::new(gl.clone(), &font, &layout)?;
     let sdf_build = started.elapsed();
@@ -179,6 +183,9 @@ fn main() -> Result<()> {
         benchmark(&gl, "Direct outline", || {
             direct.render([WIDTH as f32, HEIGHT as f32])
         }),
+        benchmark(&gl, "Outline BVH", || {
+            outline_bvh.render([WIDTH as f32, HEIGHT as f32])
+        }),
     ];
 
     println!("Font: {} ({})", font.summary().family, font_path.display());
@@ -240,6 +247,7 @@ fn main() -> Result<()> {
         ("Tessellated mesh", mesh_build),
         ("Implicit quadratics", implicit_build),
         ("Direct outline", direct_build),
+        ("Outline BVH", outline_bvh_build),
         ("SDF atlas", sdf_build),
         ("SDF + SAT atlas", sdf_sat_build),
         ("Packed SDF + SAT", packed_sdf_sat_build),

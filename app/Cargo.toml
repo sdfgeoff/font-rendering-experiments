@@ -23,6 +23,7 @@ glutin = "0.32"
 glutin-winit = "0.5"
 hybrid-renderer = { path = "../approaches/hybrid" }
 implicit-quadratic-renderer = { path = "../approaches/implicit-quadratic" }
+outline-bvh-renderer = { path = "../approaches/outline-bvh" }
 summed-area-table-renderer = { path = "../approaches/summed-area-table" }
 lod-renderer = { path = "../approaches/lod" }
 mesh-renderer = { path = "../approaches/mesh" }

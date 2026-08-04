@@ -20,6 +20,7 @@ Results captured on 2026-08-04. They are a point-in-time comparison on one GPU, 
 14. **Combined SDF + SAT:** spatially packs an `R32F` SDF and its coverage prefix table into one texture. A footprint branch uses SDF for magnification and four-sample SAT filtering for minification.
 15. **Packed SDF + SAT:** stores half-float SDF and a high/low split normalized prefix table in `RGB16F`, testing lower accounted storage without sacrificing SAT subtraction precision.
 16. **Direct outline:** stores original TTF segments in a floating-point texture and evaluates winding and closest quadratic distance directly in each glyph-quad fragment. It has no atlas resolution or tessellation tolerance and submits every glyph in one draw.
+17. **Outline BVH:** a stackless per-glyph hierarchy that jointly prunes curve groups unable to improve closest distance or cross the winding ray. It reproduces direct-outline pixels exactly without a fixed grid.
 
 ## Large-text benchmark
 
@@ -56,6 +57,7 @@ Configuration:
 | Adaptive bands | 3.652 ms | 3.719 ms | 0.006 ms | 154.5 KiB | 1 | 15,680 |
 | **Scale-aware LOD** | **0.219 ms** | **0.249 ms** | **0.002 ms** | **757.0 KiB** | **1** | **15,680** |
 | Direct outline (2026-08-05) | 6.969 ms | 7.004 ms | 0.012 ms | 230.4 KiB | 1 | 15,680 |
+| Outline BVH (2026-08-05) | 11.917 ms | 11.998 ms | 0.010 ms | 278.4 KiB | 1 | 15,680 |
 
 One-time renderer construction is measured separately from frame submission:
 
@@ -75,6 +77,7 @@ One-time renderer construction is measured separately from frame submission:
 | Adaptive bands | 0.809 ms |
 | Scale-aware LOD | 42.156 ms |
 | Direct outline (2026-08-05) | 0.815 ms |
+| Outline BVH (2026-08-05) | 0.621 ms |
 
 The continuous SDF builder uses scanline winding and spatially binned distance
 candidates. It does not run during `render()`, and layout changes containing
@@ -98,6 +101,7 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 11. Standalone Summed Area Table reduces worst-pixel minification errors but does not consistently reduce mean error versus the pyramid.
 12. Combined SDF + SAT is the strongest sampled all-scale result tested so far. It beats scalar SDF and the coverage pyramid on the four-size and six-font CPU-reference aggregates, costs 0.641 ms at 16 px, and uses 2,302 KiB.
 13. Direct outline is the strongest non-tessellated quality result so far: its four-font aggregate is 26.032 MAE at 8 px and 6.624 at 192 px. Its 6.969 ms dense-text cost rejects brute-force all-segment evaluation as a default, while its one draw, 230.4 KiB allocation, and 0.815 ms build make spatially accelerated direct evaluation worth pursuing.
+14. A conventional stackless BVH is not that acceleration: it costs 11.917 ms on ordinary DejaVu versus 7.000 ms brute force, and 173.106 ms on Rubik Dirt versus 149.989 ms. Even with 22,032 unique rough-font segments, divergent traversal and node traffic outweigh curve pruning. The BVH remains useful as a precise negative boundary.
 
 ## Practical selection
 
@@ -227,6 +231,8 @@ tiny analytic tier, 220 to SDF, and 88 to the large analytic tier.
 | Gradient SDF | 0.074 ms | 0.082 ms | 1,548.2 KiB | 1 |
 | Adaptive bands | 0.785 ms | 0.796 ms | 66.1 KiB | 1 |
 | **Scale-aware LOD** | **0.321 ms** | **0.329 ms** | **1,093.1 KiB** | **2** |
+| Direct outline (2026-08-05) | 4.436 ms | 4.484 ms | 42.7 KiB | 1 |
+| Outline BVH (2026-08-05) | 6.970 ms | 7.134 ms | 106.7 KiB | 1 |
 
 The SDF-only row is fastest but remains finite-resolution at 256 px and 1,024
 px. LOD is 2.5× faster than analytic-only rendering for this mixed workload,

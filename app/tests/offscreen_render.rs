@@ -26,6 +26,7 @@ use hybrid_renderer::HybridRenderer;
 use implicit_quadratic_renderer::ImplicitQuadraticRenderer;
 use lod_renderer::LodRenderer;
 use mesh_renderer::MeshRenderer;
+use outline_bvh_renderer::BvhOutlineRenderer;
 use packed_sdf_sat_renderer::PackedSdfSatRenderer;
 use sdf_renderer::SdfRenderer;
 use sdf_sat_renderer::SdfSatRenderer;
@@ -259,6 +260,18 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     });
     assert_visible_output("direct outline", &direct_pixels);
     assert_gpu_timer(&gl, || direct.render([WIDTH as f32, HEIGHT as f32]));
+
+    let outline_bvh = BvhOutlineRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let outline_bvh_pixels = render_and_read(&gl, || {
+        outline_bvh.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("outline BVH", &outline_bvh_pixels);
+    assert_gpu_timer(&gl, || outline_bvh.render([WIDTH as f32, HEIGHT as f32]));
+    assert_eq!(
+        alpha_maximum_difference(&direct_pixels, &outline_bvh_pixels),
+        0,
+        "outline BVH must preserve direct-outline coverage"
+    );
 
     // A missing or partial texture upload produces a dramatically sparse frame.
     let bitmap_covered = covered_pixel_count(&bitmap_pixels);
@@ -731,6 +744,15 @@ fn validate_direct_outline(gl: &Arc<glow::Context>) {
             let pixels = render_and_read(gl, || {
                 direct.render([WIDTH as f32, HEIGHT as f32]);
             });
+            let outline_bvh = BvhOutlineRenderer::new(gl.clone(), &font, &layout).unwrap();
+            let bvh_pixels = render_and_read(gl, || {
+                outline_bvh.render([WIDTH as f32, HEIGHT as f32]);
+            });
+            assert_eq!(
+                alpha_maximum_difference(&pixels, &bvh_pixels),
+                0,
+                "outline BVH changed direct coverage for {name} {sample} at {glyph_px}px"
+            );
             let covered = covered_pixel_count(&pixels);
             eprintln!("direct outline {name} {sample} {glyph_px}px covered pixels: {covered}");
             assert!(
@@ -1578,6 +1600,14 @@ fn alpha_maximum_difference_in_rect(left: &[u8], right: &[u8], rect: [f32; 4]) -
         }
     }
     maximum
+}
+
+fn alpha_maximum_difference(left: &[u8], right: &[u8]) -> u8 {
+    left.chunks_exact(4)
+        .zip(right.chunks_exact(4))
+        .map(|(a, b)| a[3].abs_diff(b[3]))
+        .max()
+        .unwrap_or(0)
 }
 
 fn corpus_font(name: &str) -> PathBuf {

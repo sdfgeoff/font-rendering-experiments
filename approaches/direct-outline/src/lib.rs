@@ -15,6 +15,9 @@ use text_render_core::{
 };
 use ttf_parser::OutlineBuilder;
 
+mod bvh;
+pub use bvh::BvhOutlineRenderer;
+
 #[derive(Clone, Copy)]
 enum Command {
     Move([f32; 2]),
@@ -49,11 +52,11 @@ impl OutlineBuilder for Collector {
 }
 
 #[derive(Clone, Copy)]
-struct Segment {
-    p0: [f32; 2],
-    p1: [f32; 2],
-    p2: [f32; 2],
-    quadratic: bool,
+pub(crate) struct Segment {
+    pub(crate) p0: [f32; 2],
+    pub(crate) p1: [f32; 2],
+    pub(crate) p2: [f32; 2],
+    pub(crate) quadratic: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -80,7 +83,7 @@ fn cubic_point(p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], p3: [f32; 2], t: f32) -
     ]
 }
 
-fn collect_segments(font: &FontData, glyph_id: u16) -> Vec<Segment> {
+pub(crate) fn collect_segments(font: &FontData, glyph_id: u16) -> Vec<Segment> {
     let mut collector = Collector::default();
     if font
         .face()

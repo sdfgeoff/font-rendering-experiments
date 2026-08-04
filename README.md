@@ -27,6 +27,7 @@ See [test-fonts/](test-fonts/) for the redistributable font corpus, including ro
 15. `approaches/sdf-sat`: one spatially packed `R32F` atlas containing a continuous SDF on the left and its coverage prefix table on the right. A coherent footprint branch uses one SDF lookup for magnification or four SAT lookups for minification, with a narrow transition near native sampling.
 16. `approaches/packed-sdf-sat`: an `RGB16F` storage experiment containing half-float SDF plus high/low split normalized SAT values. It preserves combined-atlas quality and reduces accounted memory by 22%, but more than doubles ordinary GPU time on the tested hardware.
 17. `approaches/direct-outline`: a one-draw atlas-free experiment that stores original TTF segments and evaluates winding plus closest distance in each glyph-quad fragment. It is the most accurate non-mesh result measured so far and builds in under a millisecond, but its brute-force fragment loop is too slow for dense text.
+18. `approaches/outline-bvh`: a stackless bounding-volume hierarchy over direct-outline segments. It preserves direct rendering bit-for-bit, but divergent traversal and extra node fetches make it slower even for the 22,032-segment rough-font workload; it is retained as a negative result.
 
 The comparison shell loads a TTF, builds deterministic size-ladder and large Lorem Ipsum workloads, initializes a `glow` OpenGL context, and reports the GL implementation plus common input metrics.
 
