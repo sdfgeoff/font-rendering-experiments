@@ -30,6 +30,8 @@ cargo run --release -p text-render-lab -- --font /path/to/font.ttf
 cargo run --release -p text-render-lab --bin benchmark
 cargo run --release -p text-render-lab --bin benchmark -- --size-ladder
 cargo run --release -p text-render-lab --bin benchmark -- --tiny
+cargo run --release -p text-render-lab --bin benchmark -- test-fonts/RubikDirt-Regular.ttf
+cargo run --release -p text-render-lab --bin benchmark -- 'test-fonts/DancingScript[wght].ttf'
 ```
 
 The default font search covers common Linux, macOS, and Windows locations.
