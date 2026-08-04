@@ -9,8 +9,11 @@ use std::{
 use anyhow::{Result, bail};
 use gl_timer::GpuTimer;
 use glow::HasContext as _;
-use lyon_path::{Path, math::point};
-use lyon_tessellation::{BuffersBuilder, FillOptions, FillTessellator, FillVertex, VertexBuffers};
+use lyon_path::{Path, Side, math::point};
+use lyon_tessellation::{
+    BuffersBuilder, FillOptions, FillTessellator, FillVertex, StrokeOptions, StrokeTessellator,
+    StrokeVertex, VertexBuffers,
+};
 use text_render_core::{
     FontData, FrameMetrics, Layout, RendererInfo, ResourceKind, ResourceLedger,
 };
@@ -54,8 +57,16 @@ impl OutlineBuilder for CommandCollector {
 }
 
 struct GlyphMesh {
-    vertices: Vec<[f32; 2]>,
+    vertices: Vec<MeshVertex>,
     indices: Vec<u32>,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct MeshVertex {
+    position: [f32; 2],
+    normal: [f32; 2],
+    coverage: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -108,16 +119,45 @@ fn tessellate_glyph(font: &FontData, glyph_id: u16) -> Result<GlyphMesh> {
         }
     }
     let path = builder.build();
-    let mut geometry: VertexBuffers<[f32; 2], u32> = VertexBuffers::new();
+    let mut geometry: VertexBuffers<MeshVertex, u32> = VertexBuffers::new();
     FillTessellator::new()
         .tessellate_path(
             &path,
             &FillOptions::default().with_tolerance(TESSELLATION_TOLERANCE),
-            &mut BuffersBuilder::new(&mut geometry, |vertex: FillVertex<'_>| {
-                [vertex.position().x, vertex.position().y]
+            &mut BuffersBuilder::new(&mut geometry, |vertex: FillVertex<'_>| MeshVertex {
+                position: [vertex.position().x, vertex.position().y],
+                normal: [0.0, 0.0],
+                coverage: 1.0,
             }),
         )
         .map_err(|error| anyhow::anyhow!("could not tessellate glyph {glyph_id}: {error:?}"))?;
+    let fringe_base = u32::try_from(geometry.vertices.len())?;
+    let mut fringe: VertexBuffers<MeshVertex, u32> = VertexBuffers::new();
+    StrokeTessellator::new()
+        .tessellate_path(
+            &path,
+            &StrokeOptions::default()
+                .with_line_width(2.0)
+                .with_tolerance(TESSELLATION_TOLERANCE),
+            &mut BuffersBuilder::new(&mut fringe, |vertex: StrokeVertex<'_, '_>| {
+                let center = vertex.position_on_path();
+                let normal = vertex.normal();
+                MeshVertex {
+                    position: [center.x, center.y],
+                    normal: [normal.x, normal.y],
+                    coverage: if vertex.side() == Side::Negative {
+                        1.0
+                    } else {
+                        0.0
+                    },
+                }
+            }),
+        )
+        .map_err(|error| anyhow::anyhow!("could not fringe glyph {glyph_id}: {error:?}"))?;
+    geometry.vertices.extend(fringe.vertices);
+    geometry
+        .indices
+        .extend(fringe.indices.into_iter().map(|index| fringe_base + index));
     Ok(GlyphMesh {
         vertices: geometry.vertices,
         indices: geometry.indices,
@@ -133,7 +173,7 @@ pub struct MeshRenderer {
     instance_buffer: glow::Buffer,
     meshes: HashMap<u16, GlyphMesh>,
     ranges: HashMap<u16, MeshRange>,
-    vertices: Vec<[f32; 2]>,
+    vertices: Vec<MeshVertex>,
     indices: Vec<u32>,
     instances: Vec<Instance>,
     draws: Vec<MeshDraw>,
@@ -155,7 +195,11 @@ impl MeshRenderer {
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(vertex_buffer));
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(index_buffer));
             gl.enable_vertex_attrib_array(0);
-            gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 8, 0);
+            gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 20, 0);
+            gl.enable_vertex_attrib_array(2);
+            gl.vertex_attrib_pointer_f32(2, 2, glow::FLOAT, false, 20, 8);
+            gl.enable_vertex_attrib_array(3);
+            gl.vertex_attrib_pointer_f32(3, 1, glow::FLOAT, false, 20, 16);
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(instance_buffer));
             gl.enable_vertex_attrib_array(1);
             gl.vertex_attrib_pointer_f32(1, 4, glow::FLOAT, false, 16, 0);
@@ -226,7 +270,7 @@ impl MeshRenderer {
                 .filter(|glyph| glyph.glyph_id == glyph_id)
             {
                 self.instances.push(Instance {
-                    transform: [glyph.x, glyph.baseline_y, glyph.px / units_per_em, 0.0],
+                    transform: [glyph.x, glyph.baseline_y, glyph.px / units_per_em, glyph.px],
                 });
                 self.rendered_glyphs += 1;
             }
@@ -294,7 +338,7 @@ impl MeshRenderer {
         self.ledger.set(
             ResourceKind::VertexBuffer,
             "mesh vertices",
-            self.vertices.len() * size_of::<[f32; 2]>(),
+            self.vertices.len() * size_of::<MeshVertex>(),
         );
         self.ledger.set(
             ResourceKind::IndexBuffer,
@@ -315,6 +359,8 @@ impl MeshRenderer {
                 self.gl
                     .uniform_2_f32(Some(&location), viewport_points[0], viewport_points[1]);
             }
+            // Fringe triangles follow fill triangles and add a smooth outer
+            // boundary. Opaque fill keeps the glyph interior stable.
             self.gl.enable(glow::MULTISAMPLE);
             self.gl.enable(glow::BLEND);
             self.gl
@@ -339,6 +385,7 @@ impl MeshRenderer {
                     draw.range.vertex_start,
                 );
             }
+            self.gl.enable(glow::MULTISAMPLE);
         }
         timer.end();
         FrameMetrics {
@@ -377,14 +424,21 @@ unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
     const VERTEX: &str = r#"#version 330 core
 layout(location=0) in vec2 i_position;
 layout(location=1) in vec4 i_transform;
+layout(location=2) in vec2 i_normal;
+layout(location=3) in float i_coverage;
 uniform vec2 u_viewport;
+out float v_coverage;
 void main() {
     vec2 p=vec2(i_transform.x+i_position.x*i_transform.z,i_transform.y-i_position.y*i_transform.z);
+    float fringeWidth=0.75*smoothstep(10.0,64.0,i_transform.w);
+    p+=vec2(i_normal.x,-i_normal.y)*fringeWidth;
     gl_Position=vec4(p.x/u_viewport.x*2.0-1.0,1.0-p.y/u_viewport.y*2.0,0,1);
+    v_coverage=i_coverage;
 }"#;
     const FRAGMENT: &str = r#"#version 330 core
+in float v_coverage;
 out vec4 color;
-void main() { color=vec4(vec3(0.92),1.0); }"#;
+void main() { color=vec4(vec3(0.92),v_coverage); }"#;
     unsafe {
         let program = gl.create_program().map_err(anyhow::Error::msg)?;
         for (kind, source) in [
