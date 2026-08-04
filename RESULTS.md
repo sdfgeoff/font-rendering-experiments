@@ -18,6 +18,7 @@ Results captured on 2026-08-04. They are a point-in-time comparison on one GPU, 
 12. **Cubic SDF:** prefilters the 96 px continuous-outline distance samples into separable cubic B-spline coefficients. Four hardware-bilinear reads reconstruct the 4×4 neighborhood with the same `R16F` storage as scalar SDF. The fetch reduction follows [GPU Gems 2, Chapter 20](https://developer.nvidia.com/gpugems/gpugems2/part-iii-high-quality-rendering/chapter-20-fast-third-order-texture-filtering).
 13. **Implicit quadratic geometry:** fills cached straight-chord meshes, then uses sparse implicit Bézier correction triangles and analytic line fringes. It is atlas-free and avoids per-fragment curve searches.
 14. **Combined SDF + SAT:** spatially packs an `R32F` SDF and its coverage prefix table into one texture. A footprint branch uses SDF for magnification and four-sample SAT filtering for minification.
+15. **Packed SDF + SAT:** stores half-float SDF and a high/low split normalized prefix table in `RGB16F`, testing lower accounted storage without sacrificing SAT subtraction precision.
 
 ## Large-text benchmark
 
@@ -45,6 +46,7 @@ Configuration:
 | Summed Area Table | 0.322 ms | 0.343 ms | 0.002 ms | 4,351.0 KiB | 1 | 15,680 |
 | SDF atlas | 0.191 ms | 0.244 ms | 0.001 ms | 757.0 KiB | 1 | 15,680 |
 | SDF + SAT atlas (2026-08-05) | 0.641 ms | 0.676 ms | 0.004 ms | 2,302.0 KiB | 1 | 15,680 |
+| Packed SDF + SAT (2026-08-05) | 1.457 ms | 1.511 ms | 0.004 ms | 1,788.5 KiB | 1 | 15,680 |
 | Gradient SDF | 0.297 ms | 0.332 ms | 0.002 ms | 1,013.0 KiB | 1 | 15,680 |
 | Curvature SDF | 0.356 ms | 0.381 ms | 0.002 ms | 1,013.0 KiB | 1 | 15,680 |
 | Tessellated mesh | 1.716 ms | 1.806 ms | 0.004 ms | 388.0 KiB | 24 | 2,897,920 |
@@ -62,6 +64,7 @@ One-time renderer construction is measured separately from frame submission:
 | Summed Area Table | 26.102 ms |
 | SDF atlas | 42.949 ms |
 | SDF + SAT atlas (2026-08-05) | 46.698 ms |
+| Packed SDF + SAT (2026-08-05) | 49.825 ms |
 | Gradient SDF | 43.152 ms |
 | Curvature SDF | 42.455 ms |
 | Tessellated mesh | 1.259 ms |
@@ -255,6 +258,7 @@ The suite verifies:
 14. The 8 px corpus test covers six font styles. Coverage pyramid must beat bitmap and SDF on aggregate MAE and maximum error; Summed Area Table must beat SDF on both aggregates.
 15. Implicit-quadratic geometry preserves holes, remains within a bounded magnified edge error, and must beat bitmap and scalar SDF on aggregate 8 px corpus MAE and maximum error.
 16. A 16×/32× cropped convergence test validates the independent CPU oracle. Combined SDF+SAT must beat scalar SDF and the coverage pyramid on both four-size and six-font aggregate MAE/maximum error, and must improve scalar SDF in all six magnification cases.
+17. Packed SDF+SAT must remain close to the R32F combined atlas on tiny, corpus, and magnification metrics; a unit test validates high/low prefix reconstruction.
 
 At 192 px, the continuous-outline SDF differs from Slug by 0.964 mean 8-bit alpha levels within the tested glyph region. At extreme magnification, any finite single-channel SDF eventually exposes its bilinear sampling grid; Slug and CSAC instead continue evaluating the original font-unit curves without rebuilding scale-dependent resources.
 
@@ -346,6 +350,16 @@ on the four-size `S` test and 83.751/392 on the six-font corpus. It also improve
 scalar SDF in all six magnification cases because the distance region is
 `R32F`. Its main weakness is storage: roughly 3× scalar SDF on the ordinary
 workload, while vector mesh remains substantially more accurate.
+
+### Packed half-float result
+
+`RGB16F` stores SDF, normalized prefix high component, and its low residual in
+one texel. This lowers accounted ordinary VRAM from 2,302.0 to 1,788.5 KiB and
+changes the six-font aggregate only from 83.751/392 to 83.760/392. The four tiny
+`S` cases are bit-identical. Throughput is the rejection: normal p50 rises from
+0.651 to 1.457 ms, tiny from 0.443 to 0.766 ms, and the mixed ladder from 0.227
+to 0.344 ms. Drivers may also physically pad three-component formats, so the
+accounted 22% saving is not guaranteed residency savings.
 
 ## Current limitations
 

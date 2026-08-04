@@ -25,6 +25,7 @@ use hybrid_renderer::HybridRenderer;
 use implicit_quadratic_renderer::ImplicitQuadraticRenderer;
 use lod_renderer::LodRenderer;
 use mesh_renderer::MeshRenderer;
+use packed_sdf_sat_renderer::PackedSdfSatRenderer;
 use sdf_renderer::SdfRenderer;
 use sdf_sat_renderer::SdfSatRenderer;
 use slug_renderer::SlugRenderer;
@@ -181,6 +182,13 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert_visible_output("SDF + SAT", &sdf_sat_pixels);
     assert_gpu_timer(&gl, || sdf_sat.render([WIDTH as f32, HEIGHT as f32]));
 
+    let packed_sdf_sat = PackedSdfSatRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let packed_sdf_sat_pixels = render_and_read(&gl, || {
+        packed_sdf_sat.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("packed SDF + SAT", &packed_sdf_sat_pixels);
+    assert_gpu_timer(&gl, || packed_sdf_sat.render([WIDTH as f32, HEIGHT as f32]));
+
     let cubic_sdf = CubicSdfRenderer::new(gl.clone(), &font, &layout).unwrap();
     let cubic_sdf_pixels = render_and_read(&gl, || {
         cubic_sdf.render([WIDTH as f32, HEIGHT as f32]);
@@ -251,6 +259,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     let sat_covered = covered_pixel_count(&sat_pixels);
     let sdf_covered = covered_pixel_count(&sdf_pixels);
     let sdf_sat_covered = covered_pixel_count(&sdf_sat_pixels);
+    let packed_sdf_sat_covered = covered_pixel_count(&packed_sdf_sat_pixels);
     let cubic_sdf_covered = covered_pixel_count(&cubic_sdf_pixels);
     let gradient_sdf_covered = covered_pixel_count(&gradient_sdf_pixels);
     let curvature_sdf_covered = covered_pixel_count(&curvature_sdf_pixels);
@@ -267,6 +276,10 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert!(
         sdf_sat_covered > bitmap_covered / 3 && sdf_sat_covered < bitmap_covered * 3,
         "combined SDF/SAT coverage {sdf_sat_covered} is implausible versus bitmap coverage {bitmap_covered}"
+    );
+    assert!(
+        packed_sdf_sat_covered > bitmap_covered / 3 && packed_sdf_sat_covered < bitmap_covered * 3,
+        "packed SDF/SAT coverage {packed_sdf_sat_covered} is implausible versus bitmap coverage {bitmap_covered}"
     );
     assert!(
         pyramid_covered > bitmap_covered / 3 && pyramid_covered < bitmap_covered * 3,
@@ -485,8 +498,8 @@ fn all_renderers_produce_valid_pixels_offscreen() {
 }
 
 fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
-    let mut mae_totals = [0.0_f32; 7];
-    let mut maximum_totals = [0_u16; 7];
+    let mut mae_totals = [0.0_f32; 8];
+    let mut maximum_totals = [0_u16; 8];
     for (name, sample) in [
         ("DejaVuSans.ttf", 'S'),
         ("DejaVuSerif-Italic.ttf", 'S'),
@@ -526,6 +539,10 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         let sdf_sat_pixels = render_and_read(gl, || {
             sdf_sat.render([WIDTH as f32, HEIGHT as f32]);
         });
+        let packed_sdf_sat = PackedSdfSatRenderer::new(gl.clone(), &font, &layout).unwrap();
+        let packed_sdf_sat_pixels = render_and_read(gl, || {
+            packed_sdf_sat.render([WIDTH as f32, HEIGHT as f32]);
+        });
         let pyramid = CoveragePyramidRenderer::new(gl.clone(), &font, &layout).unwrap();
         let pyramid_pixels = render_and_read(gl, || {
             pyramid.render([WIDTH as f32, HEIGHT as f32]);
@@ -558,6 +575,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         let bitmap_score = score(&bitmap_pixels);
         let sdf_score = score(&sdf_pixels);
         let sdf_sat_score = score(&sdf_sat_pixels);
+        let packed_sdf_sat_score = score(&packed_sdf_sat_pixels);
         let pyramid_score = score(&pyramid_pixels);
         let sat_score = score(&sat_pixels);
         let mesh_score = score(&mesh_pixels);
@@ -570,6 +588,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
             mesh_score,
             implicit_score,
             sdf_sat_score,
+            packed_sdf_sat_score,
         ]
         .into_iter()
         .enumerate()
@@ -578,7 +597,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
             maximum_totals[index] += u16::from(score.1);
         }
         eprintln!(
-            "8px {name} {sample} MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}, implicit {:.3}/{}, SDF+SAT {:.3}/{}",
+            "8px {name} {sample} MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}, implicit {:.3}/{}, SDF+SAT {:.3}/{}, packed {:.3}/{}",
             bitmap_score.0,
             bitmap_score.1,
             sdf_score.0,
@@ -593,6 +612,8 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
             implicit_score.1,
             sdf_sat_score.0,
             sdf_sat_score.1,
+            packed_sdf_sat_score.0,
+            packed_sdf_sat_score.1,
         );
         assert!(
             [
@@ -602,7 +623,8 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
                 sat_score.0,
                 mesh_score.0,
                 implicit_score.0,
-                sdf_sat_score.0
+                sdf_sat_score.0,
+                packed_sdf_sat_score.0
             ]
             .iter()
             .all(|value| value.is_finite()),
@@ -610,7 +632,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         );
     }
     eprintln!(
-        "8px corpus totals MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}, implicit {:.3}/{}, SDF+SAT {:.3}/{}",
+        "8px corpus totals MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}, implicit {:.3}/{}, SDF+SAT {:.3}/{}, packed {:.3}/{}",
         mae_totals[0],
         maximum_totals[0],
         mae_totals[1],
@@ -625,6 +647,8 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         maximum_totals[5],
         mae_totals[6],
         maximum_totals[6],
+        mae_totals[7],
+        maximum_totals[7],
     );
     assert!(
         mae_totals[2] < mae_totals[0]
@@ -650,6 +674,14 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
             && maximum_totals[6] < maximum_totals[1]
             && maximum_totals[6] < maximum_totals[2],
         "combined SDF/SAT must beat scalar SDF and the coverage pyramid across the CPU-reference corpus"
+    );
+    assert!(
+        mae_totals[7] <= mae_totals[6] + 4.0 && maximum_totals[7] <= maximum_totals[6] + 80,
+        "packed SDF/SAT lost too much corpus quality: packed {:.3}/{}, R32F {:.3}/{}",
+        mae_totals[7],
+        maximum_totals[7],
+        mae_totals[6],
+        maximum_totals[6]
     );
 }
 
@@ -684,6 +716,10 @@ fn validate_gradient_sdf_zoom(gl: &Arc<glow::Context>, font: &FontData) {
             let sdf_sat_pixels = render_and_read(gl, || {
                 sdf_sat.render([WIDTH as f32, HEIGHT as f32]);
             });
+            let packed_sdf_sat = PackedSdfSatRenderer::new(gl.clone(), font, &layout).unwrap();
+            let packed_sdf_sat_pixels = render_and_read(gl, || {
+                packed_sdf_sat.render([WIDTH as f32, HEIGHT as f32]);
+            });
             let gradient = GradientSdfRenderer::new(gl.clone(), font, &layout).unwrap();
             let gradient_pixels = render_and_read(gl, || {
                 gradient.render([WIDTH as f32, HEIGHT as f32]);
@@ -707,6 +743,8 @@ fn validate_gradient_sdf_zoom(gl: &Arc<glow::Context>, font: &FontData) {
             let scalar_error = alpha_edge_mean_absolute_difference(&sdf_pixels, &analytic_pixels);
             let sdf_sat_error =
                 alpha_edge_mean_absolute_difference(&sdf_sat_pixels, &analytic_pixels);
+            let packed_sdf_sat_error =
+                alpha_edge_mean_absolute_difference(&packed_sdf_sat_pixels, &analytic_pixels);
             let gradient_error =
                 alpha_edge_mean_absolute_difference(&gradient_pixels, &analytic_pixels);
             let cubic_error = alpha_edge_mean_absolute_difference(&cubic_pixels, &analytic_pixels);
@@ -716,11 +754,15 @@ fn validate_gradient_sdf_zoom(gl: &Arc<glow::Context>, font: &FontData) {
             let implicit_error =
                 alpha_edge_mean_absolute_difference(&implicit_pixels, &analytic_pixels);
             eprintln!(
-                "{sample} {glyph_px}px edge MAE: scalar {scalar_error:.3}, SDF+SAT {sdf_sat_error:.3}, cubic {cubic_error:.3}, gradient {gradient_error:.3}, curvature {curvature_error:.3}, mesh {mesh_error:.3}, implicit {implicit_error:.3}"
+                "{sample} {glyph_px}px edge MAE: scalar {scalar_error:.3}, SDF+SAT {sdf_sat_error:.3}, packed {packed_sdf_sat_error:.3}, cubic {cubic_error:.3}, gradient {gradient_error:.3}, curvature {curvature_error:.3}, mesh {mesh_error:.3}, implicit {implicit_error:.3}"
             );
             assert!(
                 sdf_sat_error < scalar_error,
                 "combined SDF/SAT did not improve magnified {sample} at {glyph_px}px: scalar {scalar_error:.3}, combined {sdf_sat_error:.3}"
+            );
+            assert!(
+                packed_sdf_sat_error <= scalar_error + 0.5,
+                "packed SDF/SAT regressed magnified {sample} at {glyph_px}px: scalar {scalar_error:.3}, packed {packed_sdf_sat_error:.3}"
             );
             if unsafe { gl.get_parameter_i32(glow::SAMPLES) } >= 8 {
                 assert!(
@@ -785,11 +827,13 @@ fn validate_tiny_lod(gl: &Arc<glow::Context>, font: &FontData) {
     let mut sdf_total = 0.0;
     let mut pyramid_total = 0.0;
     let mut sdf_sat_total = 0.0;
+    let mut packed_sdf_sat_total = 0.0;
     let mut bitmap_max_total = 0_u16;
     let mut sdf_max_total = 0_u16;
     let mut pyramid_max_total = 0_u16;
     let mut sat_max_total = 0_u16;
     let mut sdf_sat_max_total = 0_u16;
+    let mut packed_sdf_sat_max_total = 0_u16;
     for glyph_px in [4.0, 6.0, 8.0, 10.0] {
         let glyph_x = 120.0;
         let baseline_y = 180.0;
@@ -818,6 +862,10 @@ fn validate_tiny_lod(gl: &Arc<glow::Context>, font: &FontData) {
         let sdf_sat = SdfSatRenderer::new(gl.clone(), font, &layout).unwrap();
         let sdf_sat_pixels = render_and_read(gl, || {
             sdf_sat.render([WIDTH as f32, HEIGHT as f32]);
+        });
+        let packed_sdf_sat = PackedSdfSatRenderer::new(gl.clone(), font, &layout).unwrap();
+        let packed_sdf_sat_pixels = render_and_read(gl, || {
+            packed_sdf_sat.render([WIDTH as f32, HEIGHT as f32]);
         });
         let pyramid = CoveragePyramidRenderer::new(gl.clone(), font, &layout).unwrap();
         let pyramid_pixels = render_and_read(gl, || {
@@ -870,6 +918,8 @@ fn validate_tiny_lod(gl: &Arc<glow::Context>, font: &FontData) {
             alpha_mean_absolute_difference_in_rect(&sdf_pixels, &reference_pixels, rect);
         let sdf_sat_error =
             alpha_mean_absolute_difference_in_rect(&sdf_sat_pixels, &reference_pixels, rect);
+        let packed_sdf_sat_error =
+            alpha_mean_absolute_difference_in_rect(&packed_sdf_sat_pixels, &reference_pixels, rect);
         let pyramid_error =
             alpha_mean_absolute_difference_in_rect(&pyramid_pixels, &reference_pixels, rect);
         bitmap_total += bitmap_error;
@@ -879,6 +929,8 @@ fn validate_tiny_lod(gl: &Arc<glow::Context>, font: &FontData) {
         let sdf_max = alpha_maximum_difference_in_rect(&sdf_pixels, &reference_pixels, rect);
         let sdf_sat_max =
             alpha_maximum_difference_in_rect(&sdf_sat_pixels, &reference_pixels, rect);
+        let packed_sdf_sat_max =
+            alpha_maximum_difference_in_rect(&packed_sdf_sat_pixels, &reference_pixels, rect);
         let pyramid_max =
             alpha_maximum_difference_in_rect(&pyramid_pixels, &reference_pixels, rect);
         let mesh_error =
@@ -894,11 +946,13 @@ fn validate_tiny_lod(gl: &Arc<glow::Context>, font: &FontData) {
         sat_max_total += u16::from(sat_max);
         sdf_sat_total += sdf_sat_error;
         sdf_sat_max_total += u16::from(sdf_sat_max);
+        packed_sdf_sat_total += packed_sdf_sat_error;
+        packed_sdf_sat_max_total += u16::from(packed_sdf_sat_max);
         bitmap_max_total += u16::from(bitmap_max);
         sdf_max_total += u16::from(sdf_max);
         pyramid_max_total += u16::from(pyramid_max);
         eprintln!(
-            "tiny S {glyph_px}px cropped MAE/max: bitmap {bitmap_error:.3}/{bitmap_max}, SDF {sdf_error:.3}/{sdf_max}, SDF+SAT {sdf_sat_error:.3}/{sdf_sat_max}, pyramid {pyramid_error:.3}/{pyramid_max}, summed_area_table {sat_error:.3}/{sat_max}, mesh {mesh_error:.3}/{mesh_max}, implicit {implicit_error:.3}/{implicit_max}"
+            "tiny S {glyph_px}px cropped MAE/max: bitmap {bitmap_error:.3}/{bitmap_max}, SDF {sdf_error:.3}/{sdf_max}, SDF+SAT {sdf_sat_error:.3}/{sdf_sat_max}, packed {packed_sdf_sat_error:.3}/{packed_sdf_sat_max}, pyramid {pyramid_error:.3}/{pyramid_max}, summed_area_table {sat_error:.3}/{sat_max}, mesh {mesh_error:.3}/{mesh_max}, implicit {implicit_error:.3}/{implicit_max}"
         );
         assert!(
             alpha_maximum_difference_in_rect(&lod_pixels, &analytic_pixels, rect) == 0,
@@ -923,6 +977,11 @@ fn validate_tiny_lod(gl: &Arc<glow::Context>, font: &FontData) {
             && sdf_sat_max_total < sdf_max_total
             && sdf_sat_max_total < pyramid_max_total,
         "combined SDF/SAT aggregate MAE/max {sdf_sat_total:.3}/{sdf_sat_max_total} must beat SDF {sdf_total:.3}/{sdf_max_total} and pyramid {pyramid_total:.3}/{pyramid_max_total}"
+    );
+    assert!(
+        packed_sdf_sat_total <= sdf_sat_total + 2.0
+            && packed_sdf_sat_max_total <= sdf_sat_max_total + 40,
+        "packed SDF/SAT lost too much quality: packed {packed_sdf_sat_total:.3}/{packed_sdf_sat_max_total}, R32F {sdf_sat_total:.3}/{sdf_sat_max_total}"
     );
 }
 

@@ -26,6 +26,7 @@ use hybrid_renderer::HybridRenderer;
 use implicit_quadratic_renderer::ImplicitQuadraticRenderer;
 use lod_renderer::LodRenderer;
 use mesh_renderer::MeshRenderer;
+use packed_sdf_sat_renderer::PackedSdfSatRenderer;
 use sdf_renderer::SdfRenderer;
 use sdf_sat_renderer::SdfSatRenderer;
 use slug_renderer::SlugRenderer;
@@ -95,6 +96,9 @@ fn main() -> Result<()> {
     let sdf_sat = SdfSatRenderer::new(gl.clone(), &font, &layout)?;
     let sdf_sat_build = started.elapsed();
     let started = Instant::now();
+    let packed_sdf_sat = PackedSdfSatRenderer::new(gl.clone(), &font, &layout)?;
+    let packed_sdf_sat_build = started.elapsed();
+    let started = Instant::now();
     let cubic_sdf = CubicSdfRenderer::new(gl.clone(), &font, &layout)?;
     let cubic_sdf_build = started.elapsed();
     let started = Instant::now();
@@ -134,6 +138,9 @@ fn main() -> Result<()> {
         }),
         benchmark(&gl, "SDF + SAT atlas", || {
             sdf_sat.render([WIDTH as f32, HEIGHT as f32])
+        }),
+        benchmark(&gl, "Packed SDF + SAT", || {
+            packed_sdf_sat.render([WIDTH as f32, HEIGHT as f32])
         }),
         benchmark(&gl, "Cubic SDF", || {
             cubic_sdf.render([WIDTH as f32, HEIGHT as f32])
@@ -227,6 +234,7 @@ fn main() -> Result<()> {
         ("Implicit quadratics", implicit_build),
         ("SDF atlas", sdf_build),
         ("SDF + SAT atlas", sdf_sat_build),
+        ("Packed SDF + SAT", packed_sdf_sat_build),
         ("Cubic SDF", cubic_sdf_build),
         ("Gradient SDF", gradient_sdf_build),
         ("Curvature SDF", curvature_sdf_build),

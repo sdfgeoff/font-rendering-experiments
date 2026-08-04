@@ -25,6 +25,7 @@ See [test-fonts/](test-fonts/) for the redistributable font corpus, including ro
 13. `approaches/cell-axial`: a measured analytic experiment that combines CSAC's cell-local curve lists with horizontal and vertical pixel-coverage integrals. It preserves original curves and builds compactly, but the added integration work makes it slower than both CSAC and Slug on the dense benchmark.
 14. `approaches/implicit-quadratic`: an atlas-free chord-fill mesh with sparse implicit Bézier correction triangles and analytic line fringes. It builds in roughly a millisecond, uses modest geometry memory, and avoids per-fragment curve searches. It is especially strong on straight magnified edges and competitive at tiny sizes, though curved magnified edges and high draw count remain weaknesses.
 15. `approaches/sdf-sat`: one spatially packed `R32F` atlas containing a continuous SDF on the left and its coverage prefix table on the right. A coherent footprint branch uses one SDF lookup for magnification or four SAT lookups for minification, with a narrow transition near native sampling.
+16. `approaches/packed-sdf-sat`: an `RGB16F` storage experiment containing half-float SDF plus high/low split normalized SAT values. It preserves combined-atlas quality and reduces accounted memory by 22%, but more than doubles ordinary GPU time on the tested hardware.
 
 The comparison shell loads a TTF, builds deterministic size-ladder and large Lorem Ipsum workloads, initializes a `glow` OpenGL context, and reports the GL implementation plus common input metrics.
 

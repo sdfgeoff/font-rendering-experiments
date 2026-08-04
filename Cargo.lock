@@ -1945,6 +1945,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "packed-sdf-sat-renderer"
+version = "0.1.0"
+dependencies = [
+ "sdf-renderer",
+]
+
+[[package]]
 name = "parking_lot"
 version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2295,6 +2302,7 @@ dependencies = [
  "bytemuck",
  "gl-timer",
  "glow",
+ "half",
  "text-render-core",
 ]
 
@@ -2577,6 +2585,7 @@ dependencies = [
  "implicit-quadratic-renderer",
  "lod-renderer",
  "mesh-renderer",
+ "packed-sdf-sat-renderer",
  "sdf-renderer",
  "sdf-sat-renderer",
  "slug-renderer",

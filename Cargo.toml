@@ -1,5 +1,5 @@
 [workspace]
-members = ["app", "approaches/adaptive", "approaches/bitmap", "approaches/cell-axial", "approaches/coverage-pyramid", "approaches/cubic-sdf", "approaches/curvature-sdf", "approaches/gradient-sdf", "approaches/hybrid", "approaches/implicit-quadratic", "approaches/sdf-sat", "approaches/summed-area-table", "approaches/lod", "approaches/mesh", "approaches/sdf", "approaches/slug", "crates/analytic-outline", "crates/gl-timer", "crates/text-render-core"]
+members = ["app", "approaches/adaptive", "approaches/bitmap", "approaches/cell-axial", "approaches/coverage-pyramid", "approaches/cubic-sdf", "approaches/curvature-sdf", "approaches/gradient-sdf", "approaches/hybrid", "approaches/implicit-quadratic", "approaches/packed-sdf-sat", "approaches/sdf-sat", "approaches/summed-area-table", "approaches/lod", "approaches/mesh", "approaches/sdf", "approaches/slug", "crates/analytic-outline", "crates/gl-timer", "crates/text-render-core"]
 resolver = "2"
 
 [workspace.package]
@@ -11,6 +11,7 @@ rust-version = "1.85"
 anyhow = "1.0"
 bytemuck = { version = "1.24", features = ["derive"] }
 glow = "0.17"
+half = "2.7"
 lyon_path = "1.0"
 lyon_tessellation = "1.0"
 ttf-parser = "0.25"

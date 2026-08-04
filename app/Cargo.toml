@@ -25,6 +25,7 @@ implicit-quadratic-renderer = { path = "../approaches/implicit-quadratic" }
 summed-area-table-renderer = { path = "../approaches/summed-area-table" }
 lod-renderer = { path = "../approaches/lod" }
 mesh-renderer = { path = "../approaches/mesh" }
+packed-sdf-sat-renderer = { path = "../approaches/packed-sdf-sat" }
 sdf-renderer = { path = "../approaches/sdf" }
 sdf-sat-renderer = { path = "../approaches/sdf-sat" }
 slug-renderer = { path = "../approaches/slug" }

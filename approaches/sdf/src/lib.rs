@@ -15,6 +15,7 @@ use anyhow::{Result, bail};
 use bytemuck::{Pod, Zeroable};
 use gl_timer::GpuTimer;
 use glow::{HasContext, PixelUnpackData};
+use half::f16;
 use text_render_core::{
     FontData, FrameMetrics, Layout, RendererInfo, ResourceKind, ResourceLedger,
 };
@@ -28,6 +29,7 @@ enum SdfVariant {
     Scalar,
     Cubic,
     CombinedSat,
+    PackedSat,
 }
 
 #[derive(Clone, Copy)]
@@ -537,6 +539,7 @@ impl SdfRenderer {
                 SdfVariant::Scalar => create_program(&gl)?,
                 SdfVariant::Cubic => create_cubic_program(&gl)?,
                 SdfVariant::CombinedSat => create_combined_sat_program(&gl)?,
+                SdfVariant::PackedSat => create_packed_sat_program(&gl)?,
             };
             let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
             let buffer = gl.create_buffer().map_err(anyhow::Error::msg)?;
@@ -647,22 +650,23 @@ impl SdfRenderer {
                 glow::DYNAMIC_DRAW,
             );
         }
-        let texture_bytes_per_texel = if self.variant == SdfVariant::CombinedSat {
-            size_of::<f32>()
-        } else {
-            size_of::<u16>()
-        };
-        let texture_texels = if self.variant == SdfVariant::CombinedSat {
-            (2 * self.atlas.width + 1) * (self.atlas.height + 1)
-        } else {
-            self.atlas.pixels.len()
+        let (texture_texels, texture_bytes_per_texel) = match self.variant {
+            SdfVariant::CombinedSat => (
+                (2 * self.atlas.width + 1) * (self.atlas.height + 1),
+                size_of::<f32>(),
+            ),
+            SdfVariant::PackedSat => (
+                (self.atlas.width + 1) * (self.atlas.height + 1),
+                3 * size_of::<u16>(),
+            ),
+            _ => (self.atlas.pixels.len(), size_of::<u16>()),
         };
         self.ledger.set(
             ResourceKind::Texture,
-            if self.variant == SdfVariant::CombinedSat {
-                "combined spatial SDF and SAT R32F atlas"
-            } else {
-                "continuous-outline SDF R16F atlas"
+            match self.variant {
+                SdfVariant::CombinedSat => "combined spatial SDF and SAT R32F atlas",
+                SdfVariant::PackedSat => "packed SDF and split SAT RGB16F atlas",
+                _ => "continuous-outline SDF R16F atlas",
             },
             texture_texels * texture_bytes_per_texel,
         );
@@ -762,6 +766,39 @@ impl SdfSatRenderer {
         RendererInfo {
             name: "SDF + SAT atlas",
             description: "One RG32F atlas: SDF magnification and SAT minification",
+            resolution_independent: false,
+        }
+    }
+
+    pub fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        self.inner.prepare(font, layout)
+    }
+
+    pub fn render(&self, viewport_points: [f32; 2]) -> FrameMetrics {
+        self.inner.render(viewport_points)
+    }
+
+    pub fn gpu_bytes(&self) -> usize {
+        self.inner.gpu_bytes()
+    }
+}
+
+/// Half-float packed variant with one SDF component and a high/low split SAT.
+pub struct PackedSdfSatRenderer {
+    inner: SdfRenderer,
+}
+
+impl PackedSdfSatRenderer {
+    pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Ok(Self {
+            inner: SdfRenderer::new_variant(gl, font, layout, SdfVariant::PackedSat)?,
+        })
+    }
+
+    pub fn info() -> RendererInfo {
+        RendererInfo {
+            name: "Packed SDF + SAT",
+            description: "RGB16F SDF plus high/low split coverage prefix table",
             resolution_independent: false,
         }
     }
@@ -1141,7 +1178,57 @@ fn combined_sdf_sat_pixels(atlas: &Atlas) -> Vec<f32> {
     pixels
 }
 
+fn packed_sdf_sat_pixels(atlas: &Atlas) -> Vec<f32> {
+    let width = atlas.width + 1;
+    let height = atlas.height + 1;
+    let normalization = (atlas.width * atlas.height) as f32;
+    let mut pixels = vec![0.0_f32; width * height * 3];
+    for y in 0..atlas.height {
+        let mut row_sum = 0.0_f32;
+        for x in 0..atlas.width {
+            let distance = atlas.pixels[y * atlas.width + x];
+            pixels[(y * width + x) * 3] = distance;
+            let coverage = ((distance - 0.5) * (2 * SPREAD) as f32 + 0.5).clamp(0.0, 1.0);
+            row_sum += coverage;
+            let prefix = (pixels[(y * width + x + 1) * 3 + 1]
+                + pixels[(y * width + x + 1) * 3 + 2])
+                * normalization
+                + row_sum;
+            let normalized = prefix / normalization;
+            let high = f16::from_f32(normalized).to_f32();
+            let low = f16::from_f32(normalized - high).to_f32();
+            let destination = ((y + 1) * width + x + 1) * 3;
+            pixels[destination + 1] = high;
+            pixels[destination + 2] = low;
+        }
+    }
+    // Restore the SDF region after prefix writes overlap its aligned texels.
+    for y in 0..atlas.height {
+        for x in 0..atlas.width {
+            pixels[(y * width + x) * 3] = atlas.pixels[y * atlas.width + x];
+        }
+    }
+    pixels
+}
+
 unsafe fn upload_variant_atlas(gl: &glow::Context, atlas: &Atlas, variant: SdfVariant) {
+    if variant == SdfVariant::PackedSat {
+        let pixels = packed_sdf_sat_pixels(atlas);
+        unsafe {
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGB16F as i32,
+                (atlas.width + 1) as i32,
+                (atlas.height + 1) as i32,
+                0,
+                glow::RGB,
+                glow::FLOAT,
+                PixelUnpackData::Slice(Some(bytemuck::cast_slice(&pixels))),
+            );
+        }
+        return;
+    }
     if variant != SdfVariant::CombinedSat {
         unsafe { upload_atlas(gl, atlas) };
         return;
@@ -1357,6 +1444,45 @@ void main(){
     }
 }
 
+unsafe fn create_packed_sat_program(gl: &glow::Context) -> Result<glow::Program> {
+    const VERTEX: &str = r#"#version 330 core
+layout(location=0) in vec4 i_rect;layout(location=1) in vec4 i_uv;uniform vec2 u_viewport;out vec2 v_uv;
+const vec2 C[6]=vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
+void main(){vec2 c=C[gl_VertexID];vec2 p=i_rect.xy+c*i_rect.zw;gl_Position=vec4(p.x/u_viewport.x*2.0-1.0,1.0-p.y/u_viewport.y*2.0,0,1);v_uv=mix(i_uv.xy,i_uv.zw,c);}"#;
+    const FRAGMENT: &str = r#"#version 330 core
+in vec2 v_uv;out vec4 color;uniform sampler2D u_atlas;
+float summedAt(vec2 p,vec2 combinedSize,vec2 baseSize){p=clamp(p,vec2(0),baseSize);vec2 encoded=texture(u_atlas,(p+vec2(0.5))/combinedSize).gb;return (encoded.x+encoded.y)*(baseSize.x*baseSize.y);}
+float satCoverage(vec2 p,vec2 footprint,vec2 combinedSize,vec2 baseSize){vec2 a=p-footprint*0.5;vec2 b=p+footprint*0.5;float sum=summedAt(b,combinedSize,baseSize)-summedAt(vec2(a.x,b.y),combinedSize,baseSize)-summedAt(vec2(b.x,a.y),combinedSize,baseSize)+summedAt(a,combinedSize,baseSize);return clamp(sum/(footprint.x*footprint.y),0.0,1.0);}
+float sdfCoverage(vec2 p,vec2 combinedSize){float d=texture(u_atlas,p/combinedSize).r;float width=max(fwidth(d),1.0/65535.0);return clamp((d-0.5)/width+0.5,0.0,1.0);}
+void main(){vec2 combinedSize=vec2(textureSize(u_atlas,0));vec2 baseSize=combinedSize-vec2(1);vec2 p=v_uv*baseSize;vec2 rawFootprint=abs(dFdx(p))+abs(dFdy(p));float minification=max(rawFootprint.x,rawFootprint.y);float coverage;if(minification>=1.5){coverage=satCoverage(p,max(rawFootprint,vec2(1)),combinedSize,baseSize);}else if(minification<=0.8){coverage=sdfCoverage(p,combinedSize);}else{float sdf=sdfCoverage(p,combinedSize);float sat=satCoverage(p,max(rawFootprint,vec2(1)),combinedSize,baseSize);coverage=mix(sdf,sat,smoothstep(0.8,1.5,minification));}color=vec4(vec3(0.92),coverage);}"#;
+    unsafe {
+        let program = gl.create_program().map_err(anyhow::Error::msg)?;
+        for (kind, source) in [
+            (glow::VERTEX_SHADER, VERTEX),
+            (glow::FRAGMENT_SHADER, FRAGMENT),
+        ] {
+            let shader = gl.create_shader(kind).map_err(anyhow::Error::msg)?;
+            gl.shader_source(shader, source);
+            gl.compile_shader(shader);
+            if !gl.get_shader_compile_status(shader) {
+                let log = gl.get_shader_info_log(shader);
+                gl.delete_shader(shader);
+                gl.delete_program(program);
+                bail!("packed SDF/SAT shader compilation failed: {log}");
+            }
+            gl.attach_shader(program, shader);
+            gl.delete_shader(shader);
+        }
+        gl.link_program(program);
+        if !gl.get_program_link_status(program) {
+            let log = gl.get_program_info_log(program);
+            gl.delete_program(program);
+            bail!("packed SDF/SAT shader link failed: {log}");
+        }
+        Ok(program)
+    }
+}
+
 unsafe fn create_cubic_program(gl: &glow::Context) -> Result<glow::Program> {
     const VERTEX: &str = r#"#version 330 core
 layout(location=0) in vec4 i_rect;
@@ -1433,6 +1559,29 @@ mod tests {
         assert_eq!(&combined[2..5], &[0.0, 0.0, 0.0]);
         assert_eq!(&combined[width + 2..width + 5], &[0.0, 0.0, 1.0]);
         assert_eq!(&combined[2 * width + 2..2 * width + 5], &[0.0, 0.5, 2.5]);
+    }
+
+    #[test]
+    fn packed_atlas_split_prefix_retains_precision() {
+        let atlas = Atlas {
+            pixels: vec![0.0, 1.0, 0.5, 1.0],
+            gradient_angles: vec![],
+            width: 2,
+            height: 2,
+            glyphs: HashMap::new(),
+            built_glyphs: HashSet::new(),
+        };
+        let packed = packed_sdf_sat_pixels(&atlas);
+        let width = 3;
+        let decoded = |x: usize, y: usize| {
+            let index = (y * width + x) * 3;
+            (packed[index + 1] + packed[index + 2]) * 4.0
+        };
+        assert_eq!(packed[0], 0.0);
+        assert_eq!(packed[3], 1.0);
+        assert!((decoded(2, 1) - 1.0).abs() < 1.0e-3);
+        assert!((decoded(1, 2) - 0.5).abs() < 1.0e-3);
+        assert!((decoded(2, 2) - 2.5).abs() < 1.0e-3);
     }
 
     #[test]
