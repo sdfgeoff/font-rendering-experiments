@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="An illustrated explanation of integral coverage filtering for GPU text rendering.">
-  <title>Integral Coverage — Four reads, any scale</title>
+  <meta name="description" content="An illustrated explanation of Summed Area Table filtering for GPU text rendering.">
+  <title>Summed Area Table — Four reads, any scale</title>
   <style>
     :root {
       color-scheme: dark;
@@ -209,13 +209,13 @@
     <div class="shell hero">
       <div>
         <div class="eyebrow">GPU text rendering / sampled coverage</div>
-        <h1>Integral<span>Coverage filtering</span></h1>
+        <h1>Summed<span>Area Table filtering</span></h1>
         <p class="lede">Rasterize a glyph once at high resolution. Turn that coverage image into a 2D running total. Then recover the average coverage of any screen-pixel footprint with exactly four texture reads.</p>
         <div class="hero-rule">A continuous box filter over a finite coverage atlas.</div>
       </div>
       <figure class="hero-card" aria-label="Four prefix-sum samples around a rectangular pixel footprint">
         <svg viewBox="0 0 500 500" role="img" aria-labelledby="hero-title">
-          <title id="hero-title">A rectangular footprint queried using four corners of an integral image</title>
+          <title id="hero-title">A rectangular footprint queried using four corners of a summed-area table</title>
           <defs>
             <pattern id="grid" width="50" height="50" patternUnits="userSpaceOnUse">
               <path d="M50 0H0V50" fill="none" stroke="#34444a" stroke-width="1"/>
@@ -358,9 +358,9 @@
         <div class="shader-layout">
           <div>
             <p class="muted">Texture coordinates alone locate the fragment. Their screen-space change tells us the size of one output pixel in atlas texels.</p>
-            <div class="callout"><strong>Minimum size: one texel.</strong> Under magnification the experiment clamps the box to 1×1. Integral coverage improves minification; it cannot invent detail beyond the 192 px source raster.</div>
+            <div class="callout"><strong>Minimum size: one texel.</strong> Under magnification the experiment clamps the box to 1×1. The Summed Area Table renderer improves minification; it cannot invent detail beyond the 192 px source raster.</div>
           </div>
-          <pre aria-label="Integral coverage fragment shader pseudocode"><span class="v">vec2</span> p = uv * atlasSize;
+          <pre aria-label="Summed Area Table fragment shader pseudocode"><span class="v">vec2</span> p = uv * atlasSize;
 
 <span class="c">// Conservative axis-aligned source footprint.</span>
 <span class="v">vec2</span> footprint = <span class="k">max</span>(
@@ -392,7 +392,7 @@
         </div>
         <div class="compare">
           <article><h3>Coverage pyramid</h3><p>Stores several prefiltered R8 resolutions. Hardware chooses and blends nearby levels with one cheap lookup.</p><p>Excellent speed and broad tiny-font robustness, but the available box sizes are discrete approximations.</p><span class="tag">1 filtered read</span></article>
-          <article><h3>Integral coverage</h3><p>Stores one R32F prefix surface. Any axis-aligned rectangle is averaged directly, including fractional and non-power-of-two footprints.</p><p>More exact box filtering, with four larger texture reads and the biggest atlas allocation in this experiment.</p><span class="tag">4 prefix reads</span></article>
+          <article><h3>Summed Area Table</h3><p>Stores one R32F prefix surface. Any axis-aligned rectangle is averaged directly, including fractional and non-power-of-two footprints.</p><p>More exact box filtering, with four larger texture reads and the biggest atlas allocation in this experiment.</p><span class="tag">4 prefix reads</span></article>
           <article><h3>Analytic coverage</h3><p>Evaluates the original font curves in the shader. It remains independent of any source raster at tiny and extreme scales.</p><p>Highest scale fidelity, but substantially more fragment arithmetic on dense text.</p><span class="tag">Original curves</span></article>
         </div>
       </div>
@@ -410,7 +410,7 @@
           <dl><dt>Ordinary VRAM</dt><dd>4.25 MiB</dd></dl>
           <dl><dt>One-time build</dt><dd>26.102 ms</dd></dl>
         </div>
-        <p class="fineprint">Measured on the project’s 9,280-instance DejaVu Sans workloads. At 4–10 px, integral coverage’s summed local MAE was 12.726 versus 14.112 for the coverage pyramid and 16.938 for SDF. Across six varied fonts at 8 px, the pyramid was more robust overall: 28.697 summed MAE versus integral coverage’s 31.114.</p>
+        <p class="fineprint">Measured on the project’s 9,280-instance DejaVu Sans workloads. At 4–10 px, the Summed Area Table renderer’s summed local MAE was 12.726 versus 14.112 for the coverage pyramid and 16.938 for SDF. Across six varied fonts at 8 px, the pyramid was more robust overall: 28.697 summed MAE versus the table’s 31.114.</p>
       </div>
     </section>
 
@@ -432,13 +432,13 @@
     <section>
       <div class="shell verdict">
         <h2>The useful lesson is broader than this renderer.</h2>
-        <div class="verdict-copy"><p><strong>Integral coverage turns scale selection into an area query.</strong> It avoids the discrete-resolution compromise of mipmaps and stays far cheaper than evaluating curves, but pays in bandwidth, memory, and finite source resolution.</p><p>In this experiment it is a specialist: compelling when exact arbitrary-ratio box filtering matters, while the coverage pyramid remains the stronger general tiny-text choice.</p></div>
+        <div class="verdict-copy"><p><strong>A Summed Area Table turns scale selection into an area query.</strong> It avoids the discrete-resolution compromise of mipmaps and stays far cheaper than evaluating curves, but pays in bandwidth, memory, and finite source resolution.</p><p>In this experiment it is a specialist: compelling when exact arbitrary-ratio box filtering matters, while the coverage pyramid remains the stronger general tiny-text choice.</p></div>
       </div>
     </section>
   </main>
 
   <footer>
-    <div class="shell"><span>GPU Text Rendering Lab</span><span>Integral coverage / R32F summed-area atlas / GLSL 330</span></div>
+    <div class="shell"><span>GPU Text Rendering Lab</span><span>Summed Area Table / R32F summed-area atlas / GLSL 330</span></div>
   </footer>
 
   <script>

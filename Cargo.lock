@@ -1223,13 +1223,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "integral-coverage-renderer"
-version = "0.1.0"
-dependencies = [
- "bitmap-renderer",
-]
-
-[[package]]
 name = "itertools"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2474,6 +2467,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6637bab7722d379c8b41ba849228d680cc12d0a45ba1fa2b48f2a30577a06731"
 
 [[package]]
+name = "summed-area-table-renderer"
+version = "0.1.0"
+dependencies = [
+ "bitmap-renderer",
+]
+
+[[package]]
 name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2530,11 +2530,11 @@ dependencies = [
  "glutin-winit",
  "gradient-sdf-renderer",
  "hybrid-renderer",
- "integral-coverage-renderer",
  "lod-renderer",
  "mesh-renderer",
  "sdf-renderer",
  "slug-renderer",
+ "summed-area-table-renderer",
  "text-render-core",
  "ttf-parser",
  "winit",

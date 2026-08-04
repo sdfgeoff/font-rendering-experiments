@@ -21,11 +21,11 @@ use glutin::{
 use glutin_winit::DisplayBuilder;
 use gradient_sdf_renderer::GradientSdfRenderer;
 use hybrid_renderer::HybridRenderer;
-use integral_coverage_renderer::IntegralCoverageRenderer;
 use lod_renderer::LodRenderer;
 use mesh_renderer::MeshRenderer;
 use sdf_renderer::SdfRenderer;
 use slug_renderer::SlugRenderer;
+use summed_area_table_renderer::SummedAreaTableRenderer;
 use text_render_core::{FontData, FrameMetrics, LayoutEngine, LayoutOptions, Workload};
 use winit::event_loop::EventLoop;
 #[cfg(target_os = "linux")]
@@ -76,8 +76,8 @@ fn main() -> Result<()> {
     let pyramid = CoveragePyramidRenderer::new(gl.clone(), &font, &layout)?;
     let pyramid_build = started.elapsed();
     let started = Instant::now();
-    let integral = IntegralCoverageRenderer::new(gl.clone(), &font, &layout)?;
-    let integral_build = started.elapsed();
+    let summed_area_table = SummedAreaTableRenderer::new(gl.clone(), &font, &layout)?;
+    let sat_build = started.elapsed();
     let started = Instant::now();
     let mesh = MeshRenderer::new(gl.clone(), &font, &layout)?;
     let mesh_build = started.elapsed();
@@ -110,8 +110,8 @@ fn main() -> Result<()> {
         benchmark(&gl, "Coverage pyramid", || {
             pyramid.render([WIDTH as f32, HEIGHT as f32])
         }),
-        benchmark(&gl, "Integral coverage", || {
-            integral.render([WIDTH as f32, HEIGHT as f32])
+        benchmark(&gl, "Summed Area Table", || {
+            summed_area_table.render([WIDTH as f32, HEIGHT as f32])
         }),
         benchmark(&gl, "SDF atlas", || {
             sdf.render([WIDTH as f32, HEIGHT as f32])
@@ -194,7 +194,7 @@ fn main() -> Result<()> {
     for (name, elapsed) in [
         ("Bitmap atlas", bitmap_build),
         ("Coverage pyramid", pyramid_build),
-        ("Integral coverage", integral_build),
+        ("Summed Area Table", sat_build),
         ("Tessellated mesh", mesh_build),
         ("SDF atlas", sdf_build),
         ("Gradient SDF", gradient_sdf_build),

@@ -19,11 +19,11 @@ use glutin::{
 use glutin_winit::DisplayBuilder;
 use gradient_sdf_renderer::GradientSdfRenderer;
 use hybrid_renderer::HybridRenderer;
-use integral_coverage_renderer::IntegralCoverageRenderer;
 use lod_renderer::LodRenderer;
 use mesh_renderer::MeshRenderer;
 use sdf_renderer::SdfRenderer;
 use slug_renderer::SlugRenderer;
+use summed_area_table_renderer::SummedAreaTableRenderer;
 use text_render_core::{FontData, GlyphInstance, Layout, LayoutEngine, LayoutOptions, Workload};
 use winit::event_loop::EventLoop;
 #[cfg(target_os = "linux")]
@@ -115,12 +115,14 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert_visible_output("coverage pyramid", &pyramid_pixels);
     assert_gpu_timer(&gl, || pyramid.render([WIDTH as f32, HEIGHT as f32]));
 
-    let integral = IntegralCoverageRenderer::new(gl.clone(), &font, &layout).unwrap();
-    let integral_pixels = render_and_read(&gl, || {
-        integral.render([WIDTH as f32, HEIGHT as f32]);
+    let summed_area_table = SummedAreaTableRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let sat_pixels = render_and_read(&gl, || {
+        summed_area_table.render([WIDTH as f32, HEIGHT as f32]);
     });
-    assert_visible_output("integral coverage", &integral_pixels);
-    assert_gpu_timer(&gl, || integral.render([WIDTH as f32, HEIGHT as f32]));
+    assert_visible_output("Summed Area Table", &sat_pixels);
+    assert_gpu_timer(&gl, || {
+        summed_area_table.render([WIDTH as f32, HEIGHT as f32])
+    });
 
     let mesh = MeshRenderer::new(gl.clone(), &font, &layout).unwrap();
     let mesh_pixels = render_and_read(&gl, || {
@@ -182,7 +184,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     let bitmap_covered = covered_pixel_count(&bitmap_pixels);
     let pyramid_covered = covered_pixel_count(&pyramid_pixels);
     let mesh_covered = covered_pixel_count(&mesh_pixels);
-    let integral_covered = covered_pixel_count(&integral_pixels);
+    let sat_covered = covered_pixel_count(&sat_pixels);
     let sdf_covered = covered_pixel_count(&sdf_pixels);
     let gradient_sdf_covered = covered_pixel_count(&gradient_sdf_pixels);
     let curvature_sdf_covered = covered_pixel_count(&curvature_sdf_pixels);
@@ -203,8 +205,8 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         "mesh coverage {mesh_covered} is implausible versus bitmap coverage {bitmap_covered}"
     );
     assert!(
-        integral_covered > bitmap_covered / 3 && integral_covered < bitmap_covered * 3,
-        "integral coverage {integral_covered} is implausible versus bitmap coverage {bitmap_covered}"
+        sat_covered > bitmap_covered / 3 && sat_covered < bitmap_covered * 3,
+        "Summed Area Table {sat_covered} is implausible versus bitmap coverage {bitmap_covered}"
     );
     assert!(
         gradient_sdf_covered > bitmap_covered / 3 && gradient_sdf_covered < bitmap_covered * 3,
@@ -316,15 +318,14 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         0,
         "tessellated mesh must preserve the counter of O"
     );
-    let integral_hole_renderer =
-        IntegralCoverageRenderer::new(gl.clone(), &font, &hole_layout).unwrap();
-    let integral_hole_pixels = render_and_read(&gl, || {
-        integral_hole_renderer.render([WIDTH as f32, HEIGHT as f32]);
+    let sat_hole_renderer = SummedAreaTableRenderer::new(gl.clone(), &font, &hole_layout).unwrap();
+    let sat_hole_pixels = render_and_read(&gl, || {
+        sat_hole_renderer.render([WIDTH as f32, HEIGHT as f32]);
     });
     assert_eq!(
-        alpha_at_screen_point(&integral_hole_pixels, center_x, center_y),
+        alpha_at_screen_point(&sat_hole_pixels, center_x, center_y),
         0,
-        "integral coverage must preserve the counter of O"
+        "Summed Area Table must preserve the counter of O"
     );
     let curvature_hole_renderer =
         CurvatureSdfRenderer::new(gl.clone(), &font, &hole_layout).unwrap();
@@ -394,9 +395,9 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         let pyramid_pixels = render_and_read(gl, || {
             pyramid.render([WIDTH as f32, HEIGHT as f32]);
         });
-        let integral = IntegralCoverageRenderer::new(gl.clone(), &font, &layout).unwrap();
-        let integral_pixels = render_and_read(gl, || {
-            integral.render([WIDTH as f32, HEIGHT as f32]);
+        let summed_area_table = SummedAreaTableRenderer::new(gl.clone(), &font, &layout).unwrap();
+        let sat_pixels = render_and_read(gl, || {
+            summed_area_table.render([WIDTH as f32, HEIGHT as f32]);
         });
         let mesh = MeshRenderer::new(gl.clone(), &font, &layout).unwrap();
         let mesh_pixels = render_and_read(gl, || {
@@ -418,13 +419,13 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         let bitmap_score = score(&bitmap_pixels);
         let sdf_score = score(&sdf_pixels);
         let pyramid_score = score(&pyramid_pixels);
-        let integral_score = score(&integral_pixels);
+        let sat_score = score(&sat_pixels);
         let mesh_score = score(&mesh_pixels);
         for (index, score) in [
             bitmap_score,
             sdf_score,
             pyramid_score,
-            integral_score,
+            sat_score,
             mesh_score,
         ]
         .into_iter()
@@ -434,15 +435,15 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
             maximum_totals[index] += u16::from(score.1);
         }
         eprintln!(
-            "8px {name} {sample} MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, integral {:.3}/{}, mesh {:.3}/{}",
+            "8px {name} {sample} MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}",
             bitmap_score.0,
             bitmap_score.1,
             sdf_score.0,
             sdf_score.1,
             pyramid_score.0,
             pyramid_score.1,
-            integral_score.0,
-            integral_score.1,
+            sat_score.0,
+            sat_score.1,
             mesh_score.0,
             mesh_score.1,
         );
@@ -451,7 +452,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
                 bitmap_score.0,
                 sdf_score.0,
                 pyramid_score.0,
-                integral_score.0,
+                sat_score.0,
                 mesh_score.0
             ]
             .iter()
@@ -460,7 +461,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         );
     }
     eprintln!(
-        "8px corpus totals MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, integral {:.3}/{}, mesh {:.3}/{}",
+        "8px corpus totals MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}",
         mae_totals[0],
         maximum_totals[0],
         mae_totals[1],
@@ -481,7 +482,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
     );
     assert!(
         mae_totals[3] < mae_totals[1] && maximum_totals[3] < maximum_totals[1],
-        "integral coverage must beat SDF aggregate MAE/max across the tiny font corpus"
+        "Summed Area Table must beat SDF aggregate MAE/max across the tiny font corpus"
     );
 }
 
@@ -558,11 +559,11 @@ fn validate_tiny_lod(gl: &Arc<glow::Context>, font: &FontData) {
     let mut bitmap_total = 0.0;
     let mut sdf_total = 0.0;
     let mut pyramid_total = 0.0;
-    let mut integral_total = 0.0;
+    let mut sat_total = 0.0;
     let mut bitmap_max_total = 0_u16;
     let mut sdf_max_total = 0_u16;
     let mut pyramid_max_total = 0_u16;
-    let mut integral_max_total = 0_u16;
+    let mut sat_max_total = 0_u16;
     for glyph_px in [4.0, 6.0, 8.0, 10.0] {
         let glyph_x = 120.0;
         let baseline_y = 180.0;
@@ -595,9 +596,9 @@ fn validate_tiny_lod(gl: &Arc<glow::Context>, font: &FontData) {
         let mesh_pixels = render_and_read(gl, || {
             mesh.render([WIDTH as f32, HEIGHT as f32]);
         });
-        let integral = IntegralCoverageRenderer::new(gl.clone(), font, &layout).unwrap();
-        let integral_pixels = render_and_read(gl, || {
-            integral.render([WIDTH as f32, HEIGHT as f32]);
+        let summed_area_table = SummedAreaTableRenderer::new(gl.clone(), font, &layout).unwrap();
+        let sat_pixels = render_and_read(gl, || {
+            summed_area_table.render([WIDTH as f32, HEIGHT as f32]);
         });
         let lod = LodRenderer::new(gl.clone(), font, &layout).unwrap();
         let lod_pixels = render_and_read(gl, || {
@@ -642,17 +643,15 @@ fn validate_tiny_lod(gl: &Arc<glow::Context>, font: &FontData) {
         let mesh_error =
             alpha_mean_absolute_difference_in_rect(&mesh_pixels, &analytic_pixels, rect);
         let mesh_max = alpha_maximum_difference_in_rect(&mesh_pixels, &analytic_pixels, rect);
-        let integral_error =
-            alpha_mean_absolute_difference_in_rect(&integral_pixels, &analytic_pixels, rect);
-        let integral_max =
-            alpha_maximum_difference_in_rect(&integral_pixels, &analytic_pixels, rect);
-        integral_total += integral_error;
-        integral_max_total += u16::from(integral_max);
+        let sat_error = alpha_mean_absolute_difference_in_rect(&sat_pixels, &analytic_pixels, rect);
+        let sat_max = alpha_maximum_difference_in_rect(&sat_pixels, &analytic_pixels, rect);
+        sat_total += sat_error;
+        sat_max_total += u16::from(sat_max);
         bitmap_max_total += u16::from(bitmap_max);
         sdf_max_total += u16::from(sdf_max);
         pyramid_max_total += u16::from(pyramid_max);
         eprintln!(
-            "tiny S {glyph_px}px cropped MAE/max: bitmap {bitmap_error:.3}/{bitmap_max}, SDF {sdf_error:.3}/{sdf_max}, pyramid {pyramid_error:.3}/{pyramid_max}, integral {integral_error:.3}/{integral_max}, mesh {mesh_error:.3}/{mesh_max}"
+            "tiny S {glyph_px}px cropped MAE/max: bitmap {bitmap_error:.3}/{bitmap_max}, SDF {sdf_error:.3}/{sdf_max}, pyramid {pyramid_error:.3}/{pyramid_max}, summed_area_table {sat_error:.3}/{sat_max}, mesh {mesh_error:.3}/{mesh_max}"
         );
         assert!(
             alpha_maximum_difference_in_rect(&lod_pixels, &analytic_pixels, rect) == 0,
@@ -668,8 +667,8 @@ fn validate_tiny_lod(gl: &Arc<glow::Context>, font: &FontData) {
         "coverage pyramid aggregate maximum error {pyramid_max_total} must beat bitmap {bitmap_max_total} and SDF {sdf_max_total}"
     );
     assert!(
-        integral_total < pyramid_total && integral_max_total < pyramid_max_total,
-        "integral aggregate MAE/max {integral_total:.3}/{integral_max_total} must beat pyramid {pyramid_total:.3}/{pyramid_max_total}"
+        sat_total < pyramid_total && sat_max_total < pyramid_max_total,
+        "summed_area_table aggregate MAE/max {sat_total:.3}/{sat_max_total} must beat pyramid {pyramid_total:.3}/{pyramid_max_total}"
     );
 }
 
@@ -763,11 +762,11 @@ fn validate_rough_decorative_ttf(gl: &Arc<glow::Context>) {
         mesh.render([WIDTH as f32, HEIGHT as f32]);
     });
     assert_visible_output("rough decorative tessellated mesh", &mesh_pixels);
-    let integral = IntegralCoverageRenderer::new(gl.clone(), &font, &layout).unwrap();
-    let integral_pixels = render_and_read(gl, || {
-        integral.render([WIDTH as f32, HEIGHT as f32]);
+    let summed_area_table = SummedAreaTableRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let sat_pixels = render_and_read(gl, || {
+        summed_area_table.render([WIDTH as f32, HEIGHT as f32]);
     });
-    assert_visible_output("rough decorative integral coverage", &integral_pixels);
+    assert_visible_output("rough decorative Summed Area Table", &sat_pixels);
 }
 
 fn validate_sdf_moderate_zoom(gl: &Arc<glow::Context>, font: &FontData) {
@@ -856,11 +855,11 @@ fn validate_complex_cjk_ttf(gl: &Arc<glow::Context>) {
         mesh.render([WIDTH as f32, HEIGHT as f32]);
     });
     assert_visible_output("complex CJK tessellated mesh", &mesh_pixels);
-    let integral = IntegralCoverageRenderer::new(gl.clone(), &font, &layout).unwrap();
-    let integral_pixels = render_and_read(gl, || {
-        integral.render([WIDTH as f32, HEIGHT as f32]);
+    let summed_area_table = SummedAreaTableRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let sat_pixels = render_and_read(gl, || {
+        summed_area_table.render([WIDTH as f32, HEIGHT as f32]);
     });
-    assert_visible_output("complex CJK integral coverage", &integral_pixels);
+    assert_visible_output("complex CJK Summed Area Table", &sat_pixels);
     let slug = SlugRenderer::new(gl.clone(), &font, &layout).unwrap();
     let slug_pixels = render_and_read(gl, || {
         slug.render([WIDTH as f32, HEIGHT as f32]);

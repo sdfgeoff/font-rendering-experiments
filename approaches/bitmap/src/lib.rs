@@ -23,7 +23,7 @@ const BITMAP_ATLAS_WIDTH: usize = 1024;
 const PYRAMID_DESIGN_PX: f32 = 192.0;
 const PYRAMID_ATLAS_WIDTH: usize = 2048;
 const PYRAMID_PADDING: usize = 32;
-const INTEGRAL_PADDING: usize = 2;
+const SUMMED_AREA_TABLE_PADDING: usize = 2;
 
 #[derive(Clone, Copy)]
 struct Variant {
@@ -31,7 +31,7 @@ struct Variant {
     atlas_width: usize,
     padding: usize,
     mipmapped: bool,
-    integral: bool,
+    summed_area_table: bool,
 }
 
 const BITMAP_VARIANT: Variant = Variant {
@@ -39,21 +39,21 @@ const BITMAP_VARIANT: Variant = Variant {
     atlas_width: BITMAP_ATLAS_WIDTH,
     padding: 1,
     mipmapped: false,
-    integral: false,
+    summed_area_table: false,
 };
 const PYRAMID_VARIANT: Variant = Variant {
     design_px: PYRAMID_DESIGN_PX,
     atlas_width: PYRAMID_ATLAS_WIDTH,
     padding: PYRAMID_PADDING,
     mipmapped: true,
-    integral: false,
+    summed_area_table: false,
 };
-const INTEGRAL_VARIANT: Variant = Variant {
+const SUMMED_AREA_TABLE_VARIANT: Variant = Variant {
     design_px: PYRAMID_DESIGN_PX,
     atlas_width: PYRAMID_ATLAS_WIDTH,
-    padding: INTEGRAL_PADDING,
+    padding: SUMMED_AREA_TABLE_PADDING,
     mipmapped: false,
-    integral: true,
+    summed_area_table: true,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -155,7 +155,7 @@ pub struct BitmapRenderer {
     atlas_width: usize,
     padding: usize,
     mipmapped: bool,
-    integral: bool,
+    summed_area_table: bool,
 }
 
 impl BitmapRenderer {
@@ -177,8 +177,8 @@ impl BitmapRenderer {
             variant.padding,
         )?;
         let (program, vao, instance_buffer, texture) = unsafe {
-            let program = if variant.integral {
-                create_integral_program(&gl)?
+            let program = if variant.summed_area_table {
+                create_summed_area_table_program(&gl)?
             } else if variant.mipmapped {
                 create_pyramid_program(&gl)?
             } else {
@@ -217,7 +217,7 @@ impl BitmapRenderer {
                 glow::TEXTURE_MAG_FILTER,
                 glow::LINEAR as i32,
             );
-            upload_atlas(&gl, &atlas, variant.mipmapped, variant.integral);
+            upload_atlas(&gl, &atlas, variant.mipmapped, variant.summed_area_table);
             (program, vao, instance_buffer, texture)
         };
         let timer = Mutex::new(GpuTimer::new(gl.clone()));
@@ -236,7 +236,7 @@ impl BitmapRenderer {
             atlas_width: variant.atlas_width,
             padding: variant.padding,
             mipmapped: variant.mipmapped,
-            integral: variant.integral,
+            summed_area_table: variant.summed_area_table,
         };
         renderer.prepare(font, layout)?;
         Ok(renderer)
@@ -266,7 +266,12 @@ impl BitmapRenderer {
             )?;
             unsafe {
                 self.gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
-                upload_atlas(&self.gl, &self.atlas, self.mipmapped, self.integral);
+                upload_atlas(
+                    &self.gl,
+                    &self.atlas,
+                    self.mipmapped,
+                    self.summed_area_table,
+                );
             }
         }
         self.instances.clear();
@@ -301,7 +306,7 @@ impl BitmapRenderer {
         self.ledger.set(
             ResourceKind::Texture,
             "bitmap alpha atlas",
-            if self.integral {
+            if self.summed_area_table {
                 (self.atlas.width + 1) * (self.atlas.height + 1) * size_of::<f32>()
             } else if self.mipmapped {
                 mip_byte_len(self.atlas.width, self.atlas.height)
@@ -385,20 +390,20 @@ impl CoveragePyramidRenderer {
     }
 }
 
-pub struct IntegralCoverageRenderer {
+pub struct SummedAreaTableRenderer {
     inner: BitmapRenderer,
 }
 
-impl IntegralCoverageRenderer {
+impl SummedAreaTableRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
         Ok(Self {
-            inner: BitmapRenderer::new_variant(gl, font, layout, INTEGRAL_VARIANT)?,
+            inner: BitmapRenderer::new_variant(gl, font, layout, SUMMED_AREA_TABLE_VARIANT)?,
         })
     }
 
     pub fn info() -> RendererInfo {
         RendererInfo {
-            name: "Integral coverage",
+            name: "Summed Area Table",
             description: "R32F summed-area alpha; exact arbitrary-ratio minification",
             resolution_independent: false,
         }
@@ -454,9 +459,14 @@ fn summed_area_pixels(atlas: &Atlas) -> Vec<f32> {
     summed
 }
 
-unsafe fn upload_atlas(gl: &glow::Context, atlas: &Atlas, mipmapped: bool, integral: bool) {
+unsafe fn upload_atlas(
+    gl: &glow::Context,
+    atlas: &Atlas,
+    mipmapped: bool,
+    summed_area_table: bool,
+) {
     unsafe {
-        if integral {
+        if summed_area_table {
             let width = atlas.width + 1;
             let height = atlas.height + 1;
             let summed = summed_area_pixels(atlas);
@@ -588,7 +598,7 @@ void main() {
     }
 }
 
-unsafe fn create_integral_program(gl: &glow::Context) -> Result<glow::Program> {
+unsafe fn create_summed_area_table_program(gl: &glow::Context) -> Result<glow::Program> {
     const VERTEX: &str = r#"#version 330 core
 layout(location=0) in vec4 i_rect;
 layout(location=1) in vec4 i_uv;
@@ -635,7 +645,7 @@ void main() {
                 let log = gl.get_shader_info_log(shader);
                 gl.delete_shader(shader);
                 gl.delete_program(program);
-                bail!("integral-coverage shader compilation failed: {log}");
+                bail!("summed-area-table shader compilation failed: {log}");
             }
             gl.attach_shader(program, shader);
             gl.delete_shader(shader);
@@ -644,7 +654,7 @@ void main() {
         if !gl.get_program_link_status(program) {
             let log = gl.get_program_info_log(program);
             gl.delete_program(program);
-            bail!("integral-coverage shader link failed: {log}");
+            bail!("summed-area-table shader link failed: {log}");
         }
         Ok(program)
     }

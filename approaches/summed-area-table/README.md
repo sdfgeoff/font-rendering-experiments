@@ -1,4 +1,4 @@
-# Integral coverage atlas
+# Summed Area Table atlas
 
 This experiment rasterizes glyph coverage at 192 px and uploads a two-
 dimensional prefix sum in `R32F`. The fragment shader derives the source-space
