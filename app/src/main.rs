@@ -247,9 +247,11 @@ impl eframe::App for LabApp {
         ui.heading("GPU Text Rendering Lab");
         ui.label(&self.gl_summary);
         ui.separator();
-        ui.columns(2, |columns| {
-            columns[0].set_max_width(300.0);
-            columns[0].vertical(|ui| {
+        egui::Panel::left("controls_sidebar")
+            .resizable(true)
+            .default_size(230.0)
+            .size_range(190.0..=300.0)
+            .show(ui, |ui| {
                 ui.heading("Workload");
                 for index in 0..self.workloads.len() {
                     let selected = self.workload_index == index;
@@ -292,115 +294,113 @@ impl eframe::App for LabApp {
                 ui.label(format!("{} missing mappings", self.layout.missing_glyphs));
                 ui.label(format!("{} µs CPU layout", self.layout_micros));
             });
-            columns[1].vertical(|ui| {
-                let visible_count = self
-                    .visible_renderers
-                    .iter()
-                    .filter(|visible| **visible)
-                    .count();
-                if visible_count == 0 {
-                    ui.centered_and_justified(|ui| ui.label("Select a renderer to compare"));
-                } else {
-                    ui.columns(visible_count, |renderers| {
-                        let mut column = 0;
-                        if self.visible_renderers[0] {
-                            renderer_panel(
-                                &mut renderers[column],
-                                "Bitmap atlas",
-                                BitmapRenderer::info().description,
-                                self.bitmap.clone(),
-                                self.bitmap_metrics.clone(),
-                                None,
-                                |renderer, viewport| renderer.render(viewport),
-                            );
-                            column += 1;
-                        }
-                        if self.visible_renderers[1] {
-                            renderer_panel(
-                                &mut renderers[column],
-                                "SDF atlas",
-                                SdfRenderer::info().description,
-                                self.sdf.clone(),
-                                self.sdf_metrics.clone(),
-                                None,
-                                |renderer, viewport| renderer.render(viewport),
-                            );
-                            column += 1;
-                        }
-                        if self.visible_renderers[2] {
-                            renderer_panel(
-                                &mut renderers[column],
-                                "Slug bands",
-                                SlugRenderer::info().description,
-                                self.slug.clone(),
-                                self.slug_metrics.clone(),
-                                None,
-                                |renderer, viewport| renderer.render(viewport),
-                            );
-                            column += 1;
-                        }
-                        if self.visible_renderers[3] {
-                            let stats = self
-                                .hybrid
-                                .lock()
-                                .expect("hybrid renderer lock poisoned")
-                                .acceleration_stats();
-                            renderer_panel(
-                                &mut renderers[column],
-                                "Cell-seeded analytic",
-                                HybridRenderer::info().description,
-                                self.hybrid.clone(),
-                                self.hybrid_metrics.clone(),
-                                Some(format!(
-                                    "{:.1} avg / {} max local curves",
-                                    stats.average_candidates, stats.max_candidates
-                                )),
-                                |renderer, viewport| renderer.render(viewport),
-                            );
-                            column += 1;
-                        }
-                        if self.visible_renderers[4] {
-                            let stats = self
-                                .adaptive
-                                .lock()
-                                .expect("adaptive renderer lock poisoned")
-                                .acceleration_stats();
-                            renderer_panel(
-                                &mut renderers[column],
-                                "Adaptive bands",
-                                AdaptiveRenderer::info().description,
-                                self.adaptive.clone(),
-                                self.adaptive_metrics.clone(),
-                                Some(format!(
-                                    "{:.1} avg / {} max curves · {}–{} bands",
-                                    stats.average_band_curves,
-                                    stats.maximum_band_curves,
-                                    stats.minimum_axis_bands,
-                                    stats.maximum_axis_bands
-                                )),
-                                |renderer, viewport| renderer.render(viewport),
-                            );
-                            column += 1;
-                        }
-                        if self.visible_renderers[5] {
-                            let stats =
-                                self.lod.lock().expect("LOD renderer lock poisoned").stats();
-                            renderer_panel(
-                                &mut renderers[column],
-                                "Scale-aware LOD",
-                                LodRenderer::info().description,
-                                self.lod.clone(),
-                                self.lod_metrics.clone(),
-                                Some(format!(
-                                    "{} SDF · {} analytic instances",
-                                    stats.sdf_instances, stats.analytic_instances
-                                )),
-                                |renderer, viewport| renderer.render(viewport),
-                            );
-                        }
-                    });
-                }
-            });
+        egui::CentralPanel::default().show(ui, |ui| {
+            let visible_count = self
+                .visible_renderers
+                .iter()
+                .filter(|visible| **visible)
+                .count();
+            if visible_count == 0 {
+                ui.centered_and_justified(|ui| ui.label("Select a renderer to compare"));
+            } else {
+                ui.columns(visible_count, |renderers| {
+                    let mut column = 0;
+                    if self.visible_renderers[0] {
+                        renderer_panel(
+                            &mut renderers[column],
+                            "Bitmap atlas",
+                            BitmapRenderer::info().description,
+                            self.bitmap.clone(),
+                            self.bitmap_metrics.clone(),
+                            None,
+                            |renderer, viewport| renderer.render(viewport),
+                        );
+                        column += 1;
+                    }
+                    if self.visible_renderers[1] {
+                        renderer_panel(
+                            &mut renderers[column],
+                            "SDF atlas",
+                            SdfRenderer::info().description,
+                            self.sdf.clone(),
+                            self.sdf_metrics.clone(),
+                            None,
+                            |renderer, viewport| renderer.render(viewport),
+                        );
+                        column += 1;
+                    }
+                    if self.visible_renderers[2] {
+                        renderer_panel(
+                            &mut renderers[column],
+                            "Slug bands",
+                            SlugRenderer::info().description,
+                            self.slug.clone(),
+                            self.slug_metrics.clone(),
+                            None,
+                            |renderer, viewport| renderer.render(viewport),
+                        );
+                        column += 1;
+                    }
+                    if self.visible_renderers[3] {
+                        let stats = self
+                            .hybrid
+                            .lock()
+                            .expect("hybrid renderer lock poisoned")
+                            .acceleration_stats();
+                        renderer_panel(
+                            &mut renderers[column],
+                            "Cell-seeded analytic",
+                            HybridRenderer::info().description,
+                            self.hybrid.clone(),
+                            self.hybrid_metrics.clone(),
+                            Some(format!(
+                                "{:.1} avg / {} max local curves",
+                                stats.average_candidates, stats.max_candidates
+                            )),
+                            |renderer, viewport| renderer.render(viewport),
+                        );
+                        column += 1;
+                    }
+                    if self.visible_renderers[4] {
+                        let stats = self
+                            .adaptive
+                            .lock()
+                            .expect("adaptive renderer lock poisoned")
+                            .acceleration_stats();
+                        renderer_panel(
+                            &mut renderers[column],
+                            "Adaptive bands",
+                            AdaptiveRenderer::info().description,
+                            self.adaptive.clone(),
+                            self.adaptive_metrics.clone(),
+                            Some(format!(
+                                "{:.1} avg / {} max curves · {}–{} bands",
+                                stats.average_band_curves,
+                                stats.maximum_band_curves,
+                                stats.minimum_axis_bands,
+                                stats.maximum_axis_bands
+                            )),
+                            |renderer, viewport| renderer.render(viewport),
+                        );
+                        column += 1;
+                    }
+                    if self.visible_renderers[5] {
+                        let stats = self.lod.lock().expect("LOD renderer lock poisoned").stats();
+                        renderer_panel(
+                            &mut renderers[column],
+                            "Scale-aware LOD",
+                            LodRenderer::info().description,
+                            self.lod.clone(),
+                            self.lod_metrics.clone(),
+                            Some(format!(
+                                "{} SDF · {} analytic instances",
+                                stats.sdf_instances, stats.analytic_instances
+                            )),
+                            |renderer, viewport| renderer.render(viewport),
+                        );
+                    }
+                });
+            }
         });
     }
 }
