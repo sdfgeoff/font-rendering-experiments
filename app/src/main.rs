@@ -8,6 +8,7 @@ use adaptive_renderer::AdaptiveRenderer;
 use anyhow::{Context as _, Result, bail};
 use bitmap_renderer::BitmapRenderer;
 use eframe::{egui, glow, glow::HasContext as _};
+use gradient_sdf_renderer::GradientSdfRenderer;
 use hybrid_renderer::HybridRenderer;
 use lod_renderer::LodRenderer;
 use sdf_renderer::SdfRenderer;
@@ -75,12 +76,14 @@ struct LabApp {
     layout: Layout,
     layout_micros: u128,
     scale: f32,
-    visible_renderers: [bool; 6],
+    visible_renderers: [bool; 7],
     font_status: Option<String>,
     bitmap: Arc<Mutex<BitmapRenderer>>,
     bitmap_metrics: Arc<Mutex<FrameMetrics>>,
     sdf: Arc<Mutex<SdfRenderer>>,
     sdf_metrics: Arc<Mutex<FrameMetrics>>,
+    gradient_sdf: Arc<Mutex<GradientSdfRenderer>>,
+    gradient_sdf_metrics: Arc<Mutex<FrameMetrics>>,
     slug: Arc<Mutex<SlugRenderer>>,
     slug_metrics: Arc<Mutex<FrameMetrics>>,
     hybrid: Arc<Mutex<HybridRenderer>>,
@@ -113,6 +116,11 @@ impl LabApp {
         let (layout, layout_micros) = build_layout(&font, &workloads[0]);
         let bitmap = Arc::new(Mutex::new(BitmapRenderer::new(gl.clone(), &font, &layout)?));
         let sdf = Arc::new(Mutex::new(SdfRenderer::new(gl.clone(), &font, &layout)?));
+        let gradient_sdf = Arc::new(Mutex::new(GradientSdfRenderer::new(
+            gl.clone(),
+            &font,
+            &layout,
+        )?));
         let slug = Arc::new(Mutex::new(SlugRenderer::new(gl.clone(), &font, &layout)?));
         let hybrid = Arc::new(Mutex::new(HybridRenderer::new(gl.clone(), &font, &layout)?));
         let adaptive = Arc::new(Mutex::new(AdaptiveRenderer::new(
@@ -133,12 +141,14 @@ impl LabApp {
             scale: 1.0,
             // The analytic renderers are valuable comparisons, but pathological
             // outlines can make them too expensive to enable by default.
-            visible_renderers: [true, true, false, false, false, true],
+            visible_renderers: [true, true, false, false, false, true, false],
             font_status: None,
             bitmap,
             bitmap_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
             sdf,
             sdf_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
+            gradient_sdf,
+            gradient_sdf_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
             slug,
             slug_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
             hybrid,
@@ -170,6 +180,11 @@ impl LabApp {
             .expect("SDF renderer lock poisoned")
             .prepare(&self.font, &self.layout)
             .expect("validated font should remain renderable");
+        self.gradient_sdf
+            .lock()
+            .expect("gradient SDF renderer lock poisoned")
+            .prepare(&self.font, &self.layout)
+            .expect("validated font should remain renderable");
         self.slug
             .lock()
             .expect("Slug renderer lock poisoned")
@@ -198,6 +213,7 @@ impl LabApp {
         let (layout, layout_micros) = build_layout(&font, &workload);
         let bitmap = BitmapRenderer::new(self.gl.clone(), &font, &layout)?;
         let sdf = SdfRenderer::new(self.gl.clone(), &font, &layout)?;
+        let gradient_sdf = GradientSdfRenderer::new(self.gl.clone(), &font, &layout)?;
         let slug = SlugRenderer::new(self.gl.clone(), &font, &layout)?;
         let hybrid = HybridRenderer::new(self.gl.clone(), &font, &layout)?;
         let adaptive = AdaptiveRenderer::new(self.gl.clone(), &font, &layout)?;
@@ -208,12 +224,14 @@ impl LabApp {
         self.layout_micros = layout_micros;
         self.bitmap = Arc::new(Mutex::new(bitmap));
         self.sdf = Arc::new(Mutex::new(sdf));
+        self.gradient_sdf = Arc::new(Mutex::new(gradient_sdf));
         self.slug = Arc::new(Mutex::new(slug));
         self.hybrid = Arc::new(Mutex::new(hybrid));
         self.adaptive = Arc::new(Mutex::new(adaptive));
         self.lod = Arc::new(Mutex::new(lod));
         self.bitmap_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.sdf_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
+        self.gradient_sdf_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.slug_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.hybrid_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.adaptive_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
@@ -288,6 +306,7 @@ impl eframe::App for LabApp {
                 ui.checkbox(&mut self.visible_renderers[3], "Cell-seeded");
                 ui.checkbox(&mut self.visible_renderers[4], "Adaptive bands");
                 ui.checkbox(&mut self.visible_renderers[5], "Scale-aware LOD");
+                ui.checkbox(&mut self.visible_renderers[6], "Gradient SDF");
                 ui.separator();
                 ui.heading("Current input");
                 ui.label(format!("{} glyph instances", self.layout.glyphs.len()));
@@ -398,6 +417,18 @@ impl eframe::App for LabApp {
                                 stats.sdf_instances,
                                 stats.large_analytic_instances
                             )),
+                            |renderer, viewport| renderer.render(viewport),
+                        );
+                        column += 1;
+                    }
+                    if self.visible_renderers[6] {
+                        renderer_panel(
+                            &mut renderers[column],
+                            "Gradient SDF",
+                            GradientSdfRenderer::info().description,
+                            self.gradient_sdf.clone(),
+                            self.gradient_sdf_metrics.clone(),
+                            None,
                             |renderer, viewport| renderer.render(viewport),
                         );
                     }

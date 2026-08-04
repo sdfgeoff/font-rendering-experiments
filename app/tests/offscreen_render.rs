@@ -15,6 +15,7 @@ use glutin::{
     surface::{PbufferSurface, SurfaceAttributesBuilder},
 };
 use glutin_winit::DisplayBuilder;
+use gradient_sdf_renderer::GradientSdfRenderer;
 use hybrid_renderer::HybridRenderer;
 use lod_renderer::LodRenderer;
 use sdf_renderer::SdfRenderer;
@@ -107,6 +108,13 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert_visible_output("SDF", &sdf_pixels);
     assert_gpu_timer(&gl, || sdf.render([WIDTH as f32, HEIGHT as f32]));
 
+    let gradient_sdf = GradientSdfRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let gradient_sdf_pixels = render_and_read(&gl, || {
+        gradient_sdf.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("gradient SDF", &gradient_sdf_pixels);
+    assert_gpu_timer(&gl, || gradient_sdf.render([WIDTH as f32, HEIGHT as f32]));
+
     let slug = SlugRenderer::new(gl.clone(), &font, &layout).unwrap();
     let slug_pixels = render_and_read(&gl, || {
         slug.render([WIDTH as f32, HEIGHT as f32]);
@@ -138,6 +146,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     // A missing or partial texture upload produces a dramatically sparse frame.
     let bitmap_covered = covered_pixel_count(&bitmap_pixels);
     let sdf_covered = covered_pixel_count(&sdf_pixels);
+    let gradient_sdf_covered = covered_pixel_count(&gradient_sdf_pixels);
     let slug_covered = covered_pixel_count(&slug_pixels);
     let hybrid_covered = covered_pixel_count(&hybrid_pixels);
     let adaptive_covered = covered_pixel_count(&adaptive_pixels);
@@ -145,6 +154,10 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert!(
         sdf_covered > bitmap_covered / 3 && sdf_covered < bitmap_covered * 3,
         "SDF coverage {sdf_covered} is implausible versus bitmap coverage {bitmap_covered}"
+    );
+    assert!(
+        gradient_sdf_covered > bitmap_covered / 3 && gradient_sdf_covered < bitmap_covered * 3,
+        "gradient SDF coverage {gradient_sdf_covered} is implausible versus bitmap coverage {bitmap_covered}"
     );
     assert!(
         slug_covered > bitmap_covered / 3 && slug_covered < bitmap_covered * 3,
@@ -220,15 +233,69 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         0,
         "adaptive bands must preserve the counter of O"
     );
+    let gradient_hole_renderer = GradientSdfRenderer::new(gl.clone(), &font, &hole_layout).unwrap();
+    let gradient_hole_pixels = render_and_read(&gl, || {
+        gradient_hole_renderer.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_eq!(
+        alpha_at_screen_point(&gradient_hole_pixels, center_x, center_y),
+        0,
+        "gradient SDF must preserve the counter of O"
+    );
 
     for glyph_px in [4.0, 4096.0] {
         assert_extreme_scale_agreement(&gl, &font, glyph_id, bounds, glyph_px);
     }
     validate_sdf_moderate_zoom(&gl, &font);
+    validate_gradient_sdf_zoom(&gl, &font);
     validate_tiny_lod(&gl, &font);
     validate_complex_cjk_ttf(&gl);
     validate_rough_decorative_ttf(&gl);
     validate_styled_font_lod(&gl);
+}
+
+fn validate_gradient_sdf_zoom(gl: &Arc<glow::Context>, font: &FontData) {
+    for sample in ['A', 'S'] {
+        let glyph_id = font.face().glyph_index(sample).unwrap().0;
+        let bounds = font
+            .face()
+            .glyph_bounding_box(ttf_parser::GlyphId(glyph_id))
+            .unwrap();
+        for glyph_px in [192.0, 384.0, 768.0] {
+            let scale = glyph_px / f32::from(font.summary().units_per_em);
+            let glyph_x = WIDTH as f32 * 0.5 - f32::from(bounds.x_min + bounds.x_max) * 0.5 * scale;
+            let baseline_y =
+                HEIGHT as f32 * 0.5 + f32::from(bounds.y_min + bounds.y_max) * 0.5 * scale;
+            let layout = Layout {
+                glyphs: vec![GlyphInstance {
+                    glyph_id,
+                    x: glyph_x,
+                    baseline_y,
+                    px: glyph_px,
+                }],
+                ..Layout::default()
+            };
+            let analytic = AdaptiveRenderer::new(gl.clone(), font, &layout).unwrap();
+            let analytic_pixels = render_and_read(gl, || {
+                analytic.render([WIDTH as f32, HEIGHT as f32]);
+            });
+            let sdf = SdfRenderer::new(gl.clone(), font, &layout).unwrap();
+            let sdf_pixels = render_and_read(gl, || {
+                sdf.render([WIDTH as f32, HEIGHT as f32]);
+            });
+            let gradient = GradientSdfRenderer::new(gl.clone(), font, &layout).unwrap();
+            let gradient_pixels = render_and_read(gl, || {
+                gradient.render([WIDTH as f32, HEIGHT as f32]);
+            });
+            let scalar_error = alpha_edge_mean_absolute_difference(&sdf_pixels, &analytic_pixels);
+            let gradient_error =
+                alpha_edge_mean_absolute_difference(&gradient_pixels, &analytic_pixels);
+            assert!(
+                gradient_error < scalar_error,
+                "gradient SDF did not improve {sample} at {glyph_px}px: scalar {scalar_error:.3}, gradient {gradient_error:.3}"
+            );
+        }
+    }
 }
 
 fn validate_tiny_lod(gl: &Arc<glow::Context>, font: &FontData) {
@@ -472,6 +539,11 @@ fn validate_complex_cjk_ttf(gl: &Arc<glow::Context>) {
         difference < 1.0,
         "complex CJK adaptive coverage differs by {difference:.2} alpha levels"
     );
+    let gradient = GradientSdfRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let gradient_pixels = render_and_read(gl, || {
+        gradient.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("complex CJK gradient SDF", &gradient_pixels);
     let lod = LodRenderer::new(gl.clone(), &font, &layout).unwrap();
     assert_eq!(lod.stats().large_analytic_instances, 1);
     let lod_pixels = render_and_read(gl, || {
@@ -624,6 +696,24 @@ fn alpha_mean_absolute_difference(left: &[u8], right: &[u8]) -> f32 {
         .map(|(left, right)| (f32::from(left[3]) - f32::from(right[3])).abs())
         .sum::<f32>()
         / (left.len() / 4) as f32
+}
+
+fn alpha_edge_mean_absolute_difference(left: &[u8], right: &[u8]) -> f32 {
+    let mut difference = 0_u64;
+    let mut count = 0_u64;
+    for (left, right) in left.chunks_exact(4).zip(right.chunks_exact(4)) {
+        let left = left[3];
+        let right = right[3];
+        if left != right || (0 < left && left < 255) || (0 < right && right < 255) {
+            difference += u64::from(left.abs_diff(right));
+            count += 1;
+        }
+    }
+    if count == 0 {
+        0.0
+    } else {
+        difference as f32 / count as f32
+    }
 }
 
 fn alpha_mean_absolute_difference_in_rect(left: &[u8], right: &[u8], rect: [f32; 4]) -> f32 {

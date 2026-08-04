@@ -17,6 +17,7 @@ use glutin::{
     surface::{PbufferSurface, SurfaceAttributesBuilder},
 };
 use glutin_winit::DisplayBuilder;
+use gradient_sdf_renderer::GradientSdfRenderer;
 use hybrid_renderer::HybridRenderer;
 use lod_renderer::LodRenderer;
 use sdf_renderer::SdfRenderer;
@@ -71,6 +72,9 @@ fn main() -> Result<()> {
     let sdf = SdfRenderer::new(gl.clone(), &font, &layout)?;
     let sdf_build = started.elapsed();
     let started = Instant::now();
+    let gradient_sdf = GradientSdfRenderer::new(gl.clone(), &font, &layout)?;
+    let gradient_sdf_build = started.elapsed();
+    let started = Instant::now();
     let slug = SlugRenderer::new(gl.clone(), &font, &layout)?;
     let slug_build = started.elapsed();
     let started = Instant::now();
@@ -89,6 +93,9 @@ fn main() -> Result<()> {
         }),
         benchmark(&gl, "SDF atlas", || {
             sdf.render([WIDTH as f32, HEIGHT as f32])
+        }),
+        benchmark(&gl, "Gradient SDF", || {
+            gradient_sdf.render([WIDTH as f32, HEIGHT as f32])
         }),
         benchmark(&gl, "Slug bands", || {
             slug.render([WIDTH as f32, HEIGHT as f32])
@@ -156,6 +163,7 @@ fn main() -> Result<()> {
     for (name, elapsed) in [
         ("Bitmap atlas", bitmap_build),
         ("SDF atlas", sdf_build),
+        ("Gradient SDF", gradient_sdf_build),
         ("Slug bands", slug_build),
         ("Cell-seeded analytic", hybrid_build),
         ("Adaptive bands", adaptive_build),

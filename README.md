@@ -14,6 +14,7 @@ See [test-fonts/](test-fonts/) for the redistributable font corpus, including ro
 4. `approaches/hybrid`: the new cell-seeded analytic coverage method. It adds a compact 4×4 winding/edge grid per unique glyph so interior fragments avoid curve work and boundary fragments inspect only nearby edges while retaining analytic, resolution-independent coverage.
 5. `approaches/adaptive`: Slug-style analytic coverage with 16–64 bands selected per glyph axis. It keeps ordinary outlines compact while bounding the candidate loops of detailed decorative glyphs more effectively.
 6. `approaches/lod`: a three-tier composition that uses adaptive original-curve coverage through 10 px, continuous SDF above 10 px through 192 px, and analytic coverage again above 192 px. It favors tiny-text appearance and extreme-scale accuracy while retaining SDF speed for ordinary text.
+7. `approaches/gradient-sdf`: a new `RG16F` distance-plus-gradient-direction atlas. Its shader reconstructs a local Taylor plane from one texel, improving magnified curves and corners without analytic fragment loops.
 
 The comparison shell loads a TTF, builds deterministic size-ladder and large Lorem Ipsum workloads, initializes a `glow` OpenGL context, and reports the GL implementation plus common input metrics.
 

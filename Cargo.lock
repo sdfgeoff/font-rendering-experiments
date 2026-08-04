@@ -983,6 +983,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gradient-sdf-renderer"
+version = "0.1.0"
+dependencies = [
+ "sdf-renderer",
+]
+
+[[package]]
 name = "guillotiere"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2446,6 +2453,7 @@ dependencies = [
  "glow",
  "glutin",
  "glutin-winit",
+ "gradient-sdf-renderer",
  "hybrid-renderer",
  "lod-renderer",
  "sdf-renderer",
