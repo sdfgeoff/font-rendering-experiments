@@ -358,11 +358,12 @@ coverage = clamp(signed_pixels + <span class="n">0.5</span>, <span class="n">0</
             <h3>Exact distance is the bottleneck</h3>
             <p class="muted">The local list is short, but every quadratic closest-point query can require a cubic solve. On the tested GPU, that arithmetic costs more than Slug’s axial crossing integral.</p>
             <dl class="metric-grid">
-              <div class="metric"><dt>GPU p50</dt><dd>5.587 ms</dd></div>
+              <div class="metric"><dt>GPU p50</dt><dd>5.677 ms</dd></div>
               <div class="metric"><dt>VRAM</dt><dd>163.5 KiB</dd></div>
-              <div class="metric"><dt>vs Slug time</dt><dd>+53%</dd></div>
+              <div class="metric"><dt>vs Slug time</dt><dd>+55%</dd></div>
               <div class="metric"><dt>Instance</dt><dd>16 B</dd></div>
             </dl>
+            <p class="muted">The fixed grid is not a worst-case bound. On Rubik Dirt, cell lists grow to 245.4 candidates on average and 1,111 at worst; GPU p50 reaches 162.055 ms.</p>
           </article>
         </div>
       </div>
