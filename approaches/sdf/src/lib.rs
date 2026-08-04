@@ -23,6 +23,13 @@ const DESIGN_PX: f32 = 96.0;
 const SPREAD: usize = 12;
 const ATLAS_WIDTH: usize = 1024;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SdfVariant {
+    Scalar,
+    Cubic,
+    CombinedSat,
+}
+
 #[derive(Clone, Copy)]
 struct AtlasGlyph {
     /// Screen-oriented design-pixel rectangle: left, top, width, height.
@@ -506,30 +513,30 @@ pub struct SdfRenderer {
     instances: Vec<Instance>,
     ledger: ResourceLedger,
     prepare_micros: u128,
-    cubic_reconstruction: bool,
+    variant: SdfVariant,
     timer: Mutex<GpuTimer>,
 }
 
 impl SdfRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
-        Self::new_variant(gl, font, layout, false)
+        Self::new_variant(gl, font, layout, SdfVariant::Scalar)
     }
 
     fn new_variant(
         gl: Arc<glow::Context>,
         font: &FontData,
         layout: &Layout,
-        cubic: bool,
+        variant: SdfVariant,
     ) -> Result<Self> {
         let mut atlas = Atlas::build(font, layout.glyphs.iter().map(|glyph| glyph.glyph_id))?;
-        if cubic {
+        if variant == SdfVariant::Cubic {
             atlas.pixels = cubic_bspline_coefficients(&atlas.pixels, atlas.width, atlas.height);
         }
         let (program, vao, buffer, texture) = unsafe {
-            let program = if cubic {
-                create_cubic_program(&gl)?
-            } else {
-                create_program(&gl)?
+            let program = match variant {
+                SdfVariant::Scalar => create_program(&gl)?,
+                SdfVariant::Cubic => create_cubic_program(&gl)?,
+                SdfVariant::CombinedSat => create_combined_sat_program(&gl)?,
             };
             let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
             let buffer = gl.create_buffer().map_err(anyhow::Error::msg)?;
@@ -560,7 +567,7 @@ impl SdfRenderer {
                 glow::TEXTURE_MAG_FILTER,
                 glow::LINEAR as i32,
             );
-            upload_atlas(&gl, &atlas);
+            upload_variant_atlas(&gl, &atlas, variant);
             (program, vao, buffer, texture)
         };
         let timer = Mutex::new(GpuTimer::new(gl.clone()));
@@ -574,7 +581,7 @@ impl SdfRenderer {
             instances: Vec::new(),
             ledger: ResourceLedger::default(),
             prepare_micros: 0,
-            cubic_reconstruction: cubic,
+            variant,
             timer,
         };
         renderer.prepare(font, layout)?;
@@ -603,7 +610,7 @@ impl SdfRenderer {
                 .copied()
                 .chain(layout.glyphs.iter().map(|glyph| glyph.glyph_id));
             self.atlas = Atlas::build(font, glyph_ids)?;
-            if self.cubic_reconstruction {
+            if self.variant == SdfVariant::Cubic {
                 self.atlas.pixels = cubic_bspline_coefficients(
                     &self.atlas.pixels,
                     self.atlas.width,
@@ -612,7 +619,7 @@ impl SdfRenderer {
             }
             unsafe {
                 self.gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
-                upload_atlas(&self.gl, &self.atlas);
+                upload_variant_atlas(&self.gl, &self.atlas, self.variant);
             }
         }
         self.instances.clear();
@@ -640,10 +647,24 @@ impl SdfRenderer {
                 glow::DYNAMIC_DRAW,
             );
         }
+        let texture_bytes_per_texel = if self.variant == SdfVariant::CombinedSat {
+            size_of::<f32>()
+        } else {
+            size_of::<u16>()
+        };
+        let texture_texels = if self.variant == SdfVariant::CombinedSat {
+            (2 * self.atlas.width + 1) * (self.atlas.height + 1)
+        } else {
+            self.atlas.pixels.len()
+        };
         self.ledger.set(
             ResourceKind::Texture,
-            "continuous-outline SDF R16F atlas",
-            self.atlas.pixels.len() * size_of::<u16>(),
+            if self.variant == SdfVariant::CombinedSat {
+                "combined spatial SDF and SAT R32F atlas"
+            } else {
+                "continuous-outline SDF R16F atlas"
+            },
+            texture_texels * texture_bytes_per_texel,
         );
         self.ledger.set(
             ResourceKind::VertexBuffer,
@@ -699,7 +720,7 @@ pub struct CubicSdfRenderer {
 impl CubicSdfRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
         Ok(Self {
-            inner: SdfRenderer::new_variant(gl, font, layout, true)?,
+            inner: SdfRenderer::new_variant(gl, font, layout, SdfVariant::Cubic)?,
         })
     }
 
@@ -707,6 +728,40 @@ impl CubicSdfRenderer {
         RendererInfo {
             name: "Cubic SDF",
             description: "R16F distance field with four-read cubic B-spline reconstruction",
+            resolution_independent: false,
+        }
+    }
+
+    pub fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        self.inner.prepare(font, layout)
+    }
+
+    pub fn render(&self, viewport_points: [f32; 2]) -> FrameMetrics {
+        self.inner.render(viewport_points)
+    }
+
+    pub fn gpu_bytes(&self) -> usize {
+        self.inner.gpu_bytes()
+    }
+}
+
+/// A single two-channel atlas containing both continuous signed distance and
+/// a summed-area table of coverage. The shader selects by source footprint.
+pub struct SdfSatRenderer {
+    inner: SdfRenderer,
+}
+
+impl SdfSatRenderer {
+    pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Ok(Self {
+            inner: SdfRenderer::new_variant(gl, font, layout, SdfVariant::CombinedSat)?,
+        })
+    }
+
+    pub fn info() -> RendererInfo {
+        RendererInfo {
+            name: "SDF + SAT atlas",
+            description: "One RG32F atlas: SDF magnification and SAT minification",
             resolution_independent: false,
         }
     }
@@ -1062,6 +1117,51 @@ unsafe fn upload_atlas(gl: &glow::Context, atlas: &Atlas) {
     }
 }
 
+fn combined_sdf_sat_pixels(atlas: &Atlas) -> Vec<f32> {
+    let width = 2 * atlas.width + 1;
+    let height = atlas.height + 1;
+    let prefix_x = atlas.width;
+    let mut pixels = vec![0.0_f32; width * height];
+    for y in 0..atlas.height {
+        let source = y * atlas.width;
+        let destination = y * width;
+        pixels[destination..destination + atlas.width]
+            .copy_from_slice(&atlas.pixels[source..source + atlas.width]);
+    }
+    for y in 0..atlas.height {
+        let mut row_sum = 0.0_f32;
+        for x in 0..atlas.width {
+            let distance = atlas.pixels[y * atlas.width + x];
+            let coverage = ((distance - 0.5) * (2 * SPREAD) as f32 + 0.5).clamp(0.0, 1.0);
+            row_sum += coverage;
+            let destination = (y + 1) * width + prefix_x + x + 1;
+            pixels[destination] = pixels[y * width + prefix_x + x + 1] + row_sum;
+        }
+    }
+    pixels
+}
+
+unsafe fn upload_variant_atlas(gl: &glow::Context, atlas: &Atlas, variant: SdfVariant) {
+    if variant != SdfVariant::CombinedSat {
+        unsafe { upload_atlas(gl, atlas) };
+        return;
+    }
+    let pixels = combined_sdf_sat_pixels(atlas);
+    unsafe {
+        gl.tex_image_2d(
+            glow::TEXTURE_2D,
+            0,
+            glow::R32F as i32,
+            (2 * atlas.width + 1) as i32,
+            (atlas.height + 1) as i32,
+            0,
+            glow::RED,
+            glow::FLOAT,
+            PixelUnpackData::Slice(Some(bytemuck::cast_slice(&pixels))),
+        );
+    }
+}
+
 unsafe fn upload_angle_atlas(gl: &glow::Context, atlas: &Atlas, pixels: &[u8]) {
     unsafe {
         gl.tex_image_2d(
@@ -1214,6 +1314,49 @@ float coverage=clamp((d-0.5)/width+0.5,0.0,1.0);color=vec4(vec3(0.92),coverage);
     }
 }
 
+unsafe fn create_combined_sat_program(gl: &glow::Context) -> Result<glow::Program> {
+    const VERTEX: &str = r#"#version 330 core
+layout(location=0) in vec4 i_rect;layout(location=1) in vec4 i_uv;uniform vec2 u_viewport;out vec2 v_uv;
+const vec2 C[6]=vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
+void main(){vec2 c=C[gl_VertexID];vec2 p=i_rect.xy+c*i_rect.zw;gl_Position=vec4(p.x/u_viewport.x*2.0-1.0,1.0-p.y/u_viewport.y*2.0,0,1);v_uv=mix(i_uv.xy,i_uv.zw,c);}"#;
+    const FRAGMENT: &str = r#"#version 330 core
+in vec2 v_uv;out vec4 color;uniform sampler2D u_atlas;
+float summedAt(vec2 p,vec2 combinedSize,vec2 baseSize){p=clamp(p,vec2(0),baseSize);p.x+=baseSize.x;return texture(u_atlas,(p+vec2(0.5))/combinedSize).r;}
+float satCoverage(vec2 p,vec2 footprint,vec2 combinedSize,vec2 baseSize){vec2 a=p-footprint*0.5;vec2 b=p+footprint*0.5;float sum=summedAt(b,combinedSize,baseSize)-summedAt(vec2(a.x,b.y),combinedSize,baseSize)-summedAt(vec2(b.x,a.y),combinedSize,baseSize)+summedAt(a,combinedSize,baseSize);return clamp(sum/(footprint.x*footprint.y),0.0,1.0);}
+float sdfCoverage(vec2 p,vec2 combinedSize){float d=texture(u_atlas,p/combinedSize).r;float width=max(fwidth(d),1.0/65535.0);return clamp((d-0.5)/width+0.5,0.0,1.0);}
+void main(){
+ vec2 combinedSize=vec2(textureSize(u_atlas,0));vec2 baseSize=vec2((combinedSize.x-1.0)*0.5,combinedSize.y-1.0);
+ vec2 p=v_uv*baseSize;vec2 rawFootprint=abs(dFdx(p))+abs(dFdy(p));float minification=max(rawFootprint.x,rawFootprint.y);
+ float coverage;if(minification>=1.5){coverage=satCoverage(p,max(rawFootprint,vec2(1)),combinedSize,baseSize);}else if(minification<=0.8){coverage=sdfCoverage(p,combinedSize);}else{float sdf=sdfCoverage(p,combinedSize);float sat=satCoverage(p,max(rawFootprint,vec2(1)),combinedSize,baseSize);coverage=mix(sdf,sat,smoothstep(0.8,1.5,minification));}
+ color=vec4(vec3(0.92),coverage);}"#;
+    unsafe {
+        let program = gl.create_program().map_err(anyhow::Error::msg)?;
+        for (kind, source) in [
+            (glow::VERTEX_SHADER, VERTEX),
+            (glow::FRAGMENT_SHADER, FRAGMENT),
+        ] {
+            let shader = gl.create_shader(kind).map_err(anyhow::Error::msg)?;
+            gl.shader_source(shader, source);
+            gl.compile_shader(shader);
+            if !gl.get_shader_compile_status(shader) {
+                let log = gl.get_shader_info_log(shader);
+                gl.delete_shader(shader);
+                gl.delete_program(program);
+                bail!("combined SDF/SAT shader compilation failed: {log}");
+            }
+            gl.attach_shader(program, shader);
+            gl.delete_shader(shader);
+        }
+        gl.link_program(program);
+        if !gl.get_program_link_status(program) {
+            let log = gl.get_program_info_log(program);
+            gl.delete_program(program);
+            bail!("combined SDF/SAT shader link failed: {log}");
+        }
+        Ok(program)
+    }
+}
+
 unsafe fn create_cubic_program(gl: &glow::Context) -> Result<glow::Program> {
     const VERTEX: &str = r#"#version 330 core
 layout(location=0) in vec4 i_rect;
@@ -1272,6 +1415,25 @@ void main(){vec2 s=vec2(textureSize(u_atlas,0));vec2 p=v_uv*s-vec2(0.5);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn combined_atlas_spatially_packs_exact_prefixes() {
+        let atlas = Atlas {
+            pixels: vec![0.0, 1.0, 0.5, 1.0],
+            gradient_angles: vec![],
+            width: 2,
+            height: 2,
+            glyphs: HashMap::new(),
+            built_glyphs: HashSet::new(),
+        };
+        let combined = combined_sdf_sat_pixels(&atlas);
+        let width = 5;
+        assert_eq!(&combined[0..2], &[0.0, 1.0]);
+        assert_eq!(&combined[width..width + 2], &[0.5, 1.0]);
+        assert_eq!(&combined[2..5], &[0.0, 0.0, 0.0]);
+        assert_eq!(&combined[width + 2..width + 5], &[0.0, 0.0, 1.0]);
+        assert_eq!(&combined[2 * width + 2..2 * width + 5], &[0.0, 0.5, 2.5]);
+    }
 
     #[test]
     fn cubic_coefficients_reproduce_samples_at_knots() {

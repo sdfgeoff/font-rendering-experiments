@@ -16,6 +16,8 @@ Results captured on 2026-08-04. They are a point-in-time comparison on one GPU, 
 10. **Tessellated vector mesh:** converts original outlines to cached fill triangles at 0.25 font-unit tolerance. Repeated glyphs are compact transform instances grouped into one indexed instanced draw per unique glyph. Eight-sample coverage handles tiny sizes; above 10 px, cached contour strips expand toward a 0.75 px screen-space fringe and interpolate alpha.
 11. **Summed Area Table:** rasterizes at 192 px and stores a two-dimensional prefix sum in `R32F`. Four bilinear prefix samples recover an exact rectangular average for the derivative-sized source footprint, avoiding discrete mip-level approximation.
 12. **Cubic SDF:** prefilters the 96 px continuous-outline distance samples into separable cubic B-spline coefficients. Four hardware-bilinear reads reconstruct the 4×4 neighborhood with the same `R16F` storage as scalar SDF. The fetch reduction follows [GPU Gems 2, Chapter 20](https://developer.nvidia.com/gpugems/gpugems2/part-iii-high-quality-rendering/chapter-20-fast-third-order-texture-filtering).
+13. **Implicit quadratic geometry:** fills cached straight-chord meshes, then uses sparse implicit Bézier correction triangles and analytic line fringes. It is atlas-free and avoids per-fragment curve searches.
+14. **Combined SDF + SAT:** spatially packs an `R32F` SDF and its coverage prefix table into one texture. A footprint branch uses SDF for magnification and four-sample SAT filtering for minification.
 
 ## Large-text benchmark
 
@@ -42,6 +44,7 @@ Configuration:
 | Coverage pyramid | 0.166 ms | 0.191 ms | 0.001 ms | 1,610.3 KiB | 1 | 15,680 |
 | Summed Area Table | 0.322 ms | 0.343 ms | 0.002 ms | 4,351.0 KiB | 1 | 15,680 |
 | SDF atlas | 0.191 ms | 0.244 ms | 0.001 ms | 757.0 KiB | 1 | 15,680 |
+| SDF + SAT atlas (2026-08-05) | 0.641 ms | 0.676 ms | 0.004 ms | 2,302.0 KiB | 1 | 15,680 |
 | Gradient SDF | 0.297 ms | 0.332 ms | 0.002 ms | 1,013.0 KiB | 1 | 15,680 |
 | Curvature SDF | 0.356 ms | 0.381 ms | 0.002 ms | 1,013.0 KiB | 1 | 15,680 |
 | Tessellated mesh | 1.716 ms | 1.806 ms | 0.004 ms | 388.0 KiB | 24 | 2,897,920 |
@@ -58,6 +61,7 @@ One-time renderer construction is measured separately from frame submission:
 | Coverage pyramid | 25.704 ms |
 | Summed Area Table | 26.102 ms |
 | SDF atlas | 42.949 ms |
+| SDF + SAT atlas (2026-08-05) | 46.698 ms |
 | Gradient SDF | 43.152 ms |
 | Curvature SDF | 42.455 ms |
 | Tessellated mesh | 1.259 ms |
@@ -81,83 +85,57 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 4. This negative result is useful: for original-curve rendering, Slug's axial coverage integral is a better primitive than exact signed distance on this GPU and workload. CSAC remains included so the failed trade-off can be inspected and reproduced.
 5. Repeated instances are 16 bytes in all three analytic renderers. Their acceleration data is stored once per unique glyph, so the analytic VRAM advantage grows with repeated text.
 6. Scale-aware LOD is the best balanced visual/runtime result: it matches SDF speed for ordinary text, accepts analytic cost where tiny SDF artifacts are most visible, and returns to original curves when extreme scaling exposes finite sampling.
-7. Gradient SDF is a useful single-representation middle ground. It improves localized magnification error with a 55% ordinary-workload GPU cost and 34% more total accounted VRAM than scalar SDF.
-8. Curvature reconstruction is not a useful extension: it is 20% slower than gradient SDF in the same run and increases edge error in all six magnification cases. A neighboring texel can refer to a different closest curve, so its direction difference is not a stable curvature estimate.
-9. The coverage pyramid establishes a different useful frontier for small text: its 0.101 ms tiny-workload p50 is close to bitmap and faster than SDF, while its aggregate localized error and worst-pixel error beat both. Its 1.6 MiB ordinary atlas is the trade-off, and it is not intended for extreme magnification.
-10. The tessellated mesh establishes an atlas-free, low-build-cost frontier. Unique geometry, fringe data, and 16-byte transforms need 388.0 KiB for the ordinary workload and build in 1.259 ms, but 2.90 million submitted triangles cost 1.716 ms. Eight-sample MSAA remains coarser than analytic coverage below 10 px; the fringe materially improves magnified edges.
-11. Summed Area Table buys the best sampled result for some tiny glyphs without analytic curve evaluation. It remains fast in absolute terms, but four `R32F` fetches make it slower than SDF and its 4.25 MiB ordinary allocation is the largest atlas in the comparison. Across the diverse font corpus, the cheaper coverage pyramid is more robust overall.
-12. Cubic SDF confirms that bilinear reconstruction contributes materially to magnification error. It improves all six tested zoom cases without adding atlas storage, but four filtered reads remain slower than the gradient atlas. Its strongest niche is curved outlines: it beats gradient SDF on `S` at 384 and 768 px, while gradient reconstruction remains better overall.
+7. The independent CPU oracle overturns the earlier gradient/cubic conclusion. Neither reconstruction consistently beats scalar SDF at magnification, and all finite SDF variants trail vector geometry substantially in the tested large glyphs.
+8. Curvature reconstruction remains a rejected extension: neighboring texels can refer to different closest curves, so direction differences are not stable curvature estimates.
+9. The coverage pyramid remains a fast small-text frontier, but the independent oracle shows that its earlier advantage over vector mesh coverage was an artifact of using adaptive bands as the reference.
+10. Tessellated mesh is the quality leader in the current independent tests at both tiny and magnified sizes. Its costs are 24 draws and millions of submitted triangles on dense repeated text.
+11. Standalone Summed Area Table reduces worst-pixel minification errors but does not consistently reduce mean error versus the pyramid.
+12. Combined SDF + SAT is the strongest sampled all-scale result tested so far. It beats scalar SDF and the coverage pyramid on the four-size and six-font CPU-reference aggregates, costs 0.641 ms at 16 px, and uses 2,302 KiB.
 
 ## Practical selection
 
 | Need | Best fit from this experiment | Main trade-off |
 |---|---|---|
 | Fast ordinary UI text | Bitmap or coverage pyramid | Bitmap has limited scaling; pyramid spends more VRAM |
-| Fast, robust text below 10 px | Coverage pyramid | Finite magnification resolution and 1.6 MiB ordinary allocation |
+| Fast, robust text below 10 px | Combined SDF + SAT | 2.3 MiB ordinary allocation |
 | Maximum tiny/extreme accuracy | Scale-aware LOD | Analytic tiers are much slower on dense text |
-| One sampled representation with better zoom | Gradient SDF | 55% slower and 34% larger than scalar SDF in the ordinary run |
+| One sampled representation across minification and zoom | Combined SDF + SAT | Roughly 3× scalar-SDF VRAM |
 | Best exact box-filtered sampled result on sans/CJK | Summed Area Table | Four fetches and 4.25 MiB ordinary allocation |
-| Atlas-free, very fast construction | Tessellated mesh | Many triangles; tiny MSAA coverage remains coarse |
+| Highest measured quality / atlas-free | Tessellated mesh | Many triangles and per-glyph draws |
 | Highly detailed decorative outlines at ordinary size | Coverage pyramid or scale-aware LOD | Pyramid is memory-heavy; LOD's later analytic tier is expensive |
 
-The strongest new default candidate is the coverage pyramid for applications
-whose text stays below its 192 px source resolution. Scale-aware LOD remains
-the general answer when the same glyphs must span a few pixels through larger
-than the screen and exact curve fidelity matters more than worst-case frame
-time.
+The strongest sampled default candidate is combined SDF + SAT: it keeps one
+texture and one draw while selecting the appropriate reconstruction from the
+pixel footprint. Tessellated mesh is the current quality choice when its draw
+and triangle costs are acceptable. Neither finite atlas is a complete answer
+for larger-than-screen exactness.
 
-## Gradient reconstruction result
+## Independent quality reference
 
-The quality metric considers only pixels that differ or are partially covered,
-so empty background cannot dilute edge errors. Values are mean absolute 8-bit
-alpha error against adaptive analytic coverage.
+The current oracle is independent of every GPU renderer. Fontdue rasterizes the
+original TTF outline at 32× linear resolution and the test box-integrates those
+samples onto the target pixel grid. A cropped 16× versus 32× convergence test
+produces 0.0000 mean 8-bit alpha difference for the 8 px `S`. Magnification
+uses 8× at 192 px and 4× at 384/768 px to bound test memory. Empty background
+is excluded from the magnified edge metric.
 
-| Glyph | Size | Scalar SDF | Gradient SDF | Improvement |
-|---|---:|---:|---:|---:|
-| Sharp `A` | 192 px | 20.593 | 18.780 | 8.8% |
-| Sharp `A` | 384 px | 24.349 | 20.349 | 16.4% |
-| Sharp `A` | 768 px | 28.570 | 22.776 | 20.3% |
-| Curved `S` | 192 px | 19.630 | 18.790 | 4.3% |
-| Curved `S` | 384 px | 21.530 | 20.740 | 3.7% |
-| Curved `S` | 768 px | 28.698 | 26.626 | 7.2% |
+This replaced adaptive bands as the oracle. The old reference favored methods
+with related axial-coverage mathematics and produced several conclusions that
+do not survive an independent comparison.
 
-The second-order experiment produced edge errors of 19.601, 22.522, and
-24.211 for `A`, and 18.950, 20.845, and 26.780 for `S` at the same three
-sizes. All six are worse than first-order gradient reconstruction, despite
-using five direction fetches instead of one. It remains available to the
-headless test and benchmark as a reproducible rejected direction.
+| Glyph | Size | Scalar | SDF+SAT | Cubic | Gradient | Mesh | Implicit |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `A` | 192 px | 38.603 | 37.085 | 38.106 | 38.390 | **11.689** | 17.419 |
+| `A` | 384 px | 43.283 | 40.720 | 41.565 | 41.169 | **10.114** | 19.334 |
+| `A` | 768 px | 53.791 | 48.753 | 53.374 | 50.464 | **9.828** | 21.495 |
+| `S` | 192 px | 38.159 | 36.627 | 37.325 | 37.353 | **17.751** | 27.895 |
+| `S` | 384 px | 41.179 | 39.809 | 40.631 | 41.418 | **28.403** | 35.513 |
+| `S` | 768 px | 67.610 | 66.226 | 67.827 | 69.431 | **49.689** | 49.854 |
 
-At 16 px and 9,280 instances, gradient reconstruction measures 0.297 ms p50
-versus scalar SDF's 0.191 ms. Its `R16F` plus `R8` textures use 1.5 times the
-atlas storage; including identical instance buffers, totals are 1,013.0 versus
-757.0 KiB.
-
-## Cubic SDF reconstruction result
-
-The cubic experiment retains scalar SDF's single `R16F` atlas. A separable
-tridiagonal prefilter converts distance samples to B-spline coefficients, then
-four hardware-bilinear fetches reconstruct the equivalent 4×4 cubic support.
-Against adaptive analytic coverage, the paired headless measurements are:
-
-| Glyph | Size | Scalar SDF | Cubic SDF | Gradient SDF |
-|---|---:|---:|---:|---:|
-| Sharp `A` | 192 px | 20.593 | 19.693 | **18.780** |
-| Sharp `A` | 384 px | 24.349 | 22.403 | **20.349** |
-| Sharp `A` | 768 px | 28.570 | 27.852 | **22.776** |
-| Curved `S` | 192 px | 19.630 | 18.959 | **18.790** |
-| Curved `S` | 384 px | 21.530 | **20.169** | 20.740 |
-| Curved `S` | 768 px | 28.698 | **25.843** | 26.626 |
-
-Every cubic result improves on bilinear scalar SDF. Gradient SDF remains better
-on the sharp `A` and slightly better on the 192 px `S`; cubic reconstruction
-wins the two larger curved cases without the gradient atlas's extra 256 KiB.
-
-A paired 2026-08-05 ordinary-workload run measured scalar SDF at 0.562 ms p50,
-cubic SDF at 0.955 ms, and gradient SDF at 0.706 ms. Cubic therefore cost 70%
-more GPU time than scalar and 35% more than gradient in that run. It used the
-same 757.0 KiB as scalar SDF and built in 47.255 ms versus scalar's 42.374 ms.
-The absolute timings differ from the earlier table because the GPU was in a
-different runtime state; the paired ratios are the relevant evidence.
+The combined atlas improves scalar SDF in every case, partly because its SDF
+region is `R32F` rather than `R16F`. Cubic and gradient reconstruction are not
+consistent wins. Cached vector geometry is substantially more accurate at
+magnification, especially on straight boundaries.
 
 ## Tiny-text benchmark
 
@@ -186,49 +164,39 @@ instances, reducing this workload from 2.90 million to 958,240 triangles. It
 remains slower and less accurate than the sampled coverage methods at this
 scale, but no longer pays for collapsed zero-width fringe geometry.
 
-The tiny quality test now reports both mean absolute alpha error and maximum
-local alpha error inside a cropped glyph region; this better reflects visible
-stroke defects than a whole-frame average. Against adaptive analytic coverage,
-the `S` results are:
+The tiny quality test reports mean absolute alpha error and maximum local alpha
+error inside a cropped glyph region against the 32× CPU reference:
 
-| Size | Bitmap MAE/max | SDF MAE/max | Coverage pyramid MAE/max | SAT MAE/max |
-|---:|---:|---:|---:|---:|
-| 4 px | 7.500 / 195 | 5.732 / 195 | **2.286 / 37** | 2.518 / 56 |
-| 6 px | 5.988 / 159 | **2.150 / 44** | 3.287 / 64 | 3.700 / 71 |
-| 8 px | 10.889 / 149 | 4.394 / 110 | 4.293 / 81 | **2.808 / 46** |
-| 10 px | 9.192 / 135 | 4.662 / 76 | 4.246 / 65 | **3.700 / 60** |
+| Size | Bitmap | SDF | SDF+SAT | Pyramid | SAT | Mesh | Implicit |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 4 px | 11.661/145 | 9.893/145 | 7.571/62 | 7.411/88 | 8.071/70 | **2.804/35** | 3.339/51 |
+| 6 px | 13.038/103 | 10.350/91 | 10.337/63 | 12.212/91 | 11.850/90 | **3.600/40** | 5.875/45 |
+| 8 px | 14.869/98 | 11.525/97 | 11.495/65 | 10.980/93 | 12.626/96 | **2.818/28** | 7.030/52 |
+| 10 px | 13.862/106 | 13.038/103 | 11.692/65 | 11.854/87 | 12.600/82 | **3.346/37** | 7.785/58 |
 
-Across all four sizes, the pyramid's summed MAE is 14.112 versus SDF's 16.938,
-and its summed worst-pixel error is 247 versus 425. SDF wins the 6 px case,
-so this is not a blanket replacement; it does support the visual observation
-that a localized metric is necessary and that prefiltered coverage is a
-promising fast small-text representation.
-
-Summed-area-table filtering lowers summed MAE again to 12.726 and summed maximum error
-to 233. It wins at 8 and 10 px, while the pyramid and SDF retain individual
-wins at 4 and 6 px respectively. This per-size disagreement is why the tests
-retain the full vector of local measurements as well as aggregate assertions.
+The combined atlas sums to 41.095/255 versus the pyramid's 42.457/359 and
+scalar SDF's 44.806/436. Mesh coverage is much more accurate at 12.568/140,
+but its tiny dense workload costs 0.901 ms versus combined SDF+SAT's 0.396 ms.
 
 ### Multi-font 8 px result
 
 The same cropped MAE/maximum metric now covers six structurally different
 fonts rather than allowing the DejaVu `S` result to stand in for all outlines.
 
-| Font / glyph | Bitmap | SDF | Coverage pyramid | SAT | Mesh |
-|---|---:|---:|---:|---:|---:|
-| DejaVu Sans `S` | 10.889 / 149 | 4.394 / 110 | 4.293 / 81 | **2.808 / 46** | 10.899 / 78 |
-| Serif italic `S` | 7.536 / 119 | 3.745 / 96 | **3.200 / 67** | 4.082 / 80 | 9.045 / 97 |
-| Dancing Script `g` | 5.544 / 137 | 2.211 / 45 | **1.933 / 32** | 3.167 / 64 | 7.656 / 114 |
-| Unifraktur `W` | 13.636 / 126 | 9.570 / 127 | **4.331 / 60** | 4.901 / 63 | 14.736 / 94 |
-| Rubik Dirt `R` | 9.173 / 97 | 22.255 / 228 | **6.982 / 101** | 9.427 / 124 | 15.509 / 117 |
-| IPA Gothic `語` | 11.812 / 186 | 8.306 / **61** | 7.958 / 95 | **6.729** / 92 | 21.521 / 136 |
-| **Summed score** | 58.590 / 814 | 50.481 / 667 | **28.697 / 436** | 31.114 / 479 | 79.366 / 636 |
+| Font / glyph | Bitmap | SDF | Pyramid | SAT | Mesh | Implicit | SDF+SAT |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Sans `S` | 14.869/98 | 11.525/97 | 10.980/93 | 12.626/96 | **2.818/28** | 7.030/52 | 11.495/65 |
+| Serif italic `S` | 10.836/101 | 8.136/84 | 9.427/80 | 10.655/84 | **4.182/55** | 4.927/44 | 10.345/65 |
+| Dancing Script `g` | 11.644/110 | 8.044/104 | 8.344/77 | 8.467/67 | **3.400/33** | 5.467/66 | 8.278/66 |
+| Unifraktur `W` | 18.471/118 | 17.182/121 | 15.512/85 | 15.868/85 | **4.992/37** | 8.810/54 | 14.884/64 |
+| Rubik Dirt `R` | 15.736/93 | 24.382/148 | 17.745/91 | 18.973/91 | **7.600/92** | 30.491/185 | 18.318/68 |
+| IPA Gothic `語` | 28.569/127 | 27.340/150 | 25.729/109 | 21.500/72 | **6.472/41** | 15.417/77 | 20.431/64 |
+| **Sum** | 100.126/647 | 96.610/704 | 87.739/535 | 88.088/495 | **29.464/286** | 72.142/478 | 83.751/392 |
 
-The pyramid wins mean error on four of six samples and both aggregate metrics.
-Summed-area-table filtering wins mean error on sans and CJK, while SDF retains the best
-single worst-pixel value for CJK. Rubik Dirt confirms that ordinary SDF can
-fail badly on fine disconnected detail even at 8 px. These results are now
-regression assertions, not documentation-only observations.
+Mesh wins all six mean-error cases. Among sampled atlases, combined SDF+SAT
+beats both scalar SDF and the coverage pyramid on aggregate MAE and maximum
+error. Rubik Dirt remains its weakest case and confirms that finite source
+resolution loses disconnected decorative detail.
 
 An ordinary 9,280-instance Dancing Script performance run supports the same
 direction: coverage pyramid measures 0.234 ms p50, versus bitmap 0.248 ms, SDF
@@ -244,6 +212,7 @@ tiny analytic tier, 220 to SDF, and 88 to the large analytic tier.
 | Renderer | GPU p50 | GPU p95 | VRAM | Draws |
 |---|---:|---:|---:|---:|
 | SDF atlas | 0.062 ms | 0.068 ms | 1,036.2 KiB | 1 |
+| SDF + SAT atlas | 0.171 ms | 0.201 ms | 4,118.2 KiB | 1 |
 | Coverage pyramid | 0.036 ms | 0.037 ms | 2,742.9 KiB | 1 |
 | Summed Area Table | 0.148 ms | 0.153 ms | 4,118.2 KiB | 1 |
 | Tessellated mesh | 0.173 ms | 0.189 ms | 476.3 KiB | 37 |
@@ -260,10 +229,9 @@ constructs in only 2.059 ms, but its analytic fringe raises mixed GPU time to
 0.173 ms and memory to 476.3 KiB. Dense repeated paragraphs reverse the
 trade-off because every instance executes both fill and fringe triangles.
 
-Before the fringe, magnified mesh edge MAE ranged from 39.451–45.689 across
-the six `A`/`S` cases. With the scale-aware fringe it falls to 28.317–33.493
-for `A` and 30.303–33.019 for `S`. Tiny results are unchanged because the
-fringe width is zero through 10 px and the renderer retains 8-sample coverage.
+Against the independent CPU reference, mesh edge MAE is 9.828–11.689 for `A`
+and 17.751–49.689 for `S`. Its 8 px corpus aggregate is 29.464/286, far better
+than every atlas method, although dense geometry remains substantially slower.
 
 ## Quality and scalability evidence
 
@@ -280,12 +248,13 @@ The suite verifies:
 7. LOD pixels exactly match adaptive analytic output in cropped glyph regions at 4, 6, 8, and 10 px, including partially covered AA pixels. It matches SDF at 192 px and adaptive output again at 256 px and 4,096 px.
 8. The same routing checks cover Rubik Dirt, IPA Gothic, serif italic, script, and blackletter fonts.
 9. Compound TrueType outlines are exercised with `Å`, and exact line/quadratic contour closure is unit-tested.
-10. Gradient SDF preserves the counter of `O` and must beat scalar SDF's localized edge error for sharp and curved glyphs at 192, 384, and 768 px.
+10. Gradient SDF preserves the counter of `O`; magnification diagnostics remain reported without asserting the formerly biased always-better claim.
 11. Coverage-pyramid tests use cropped MAE and maximum local error at 4, 6, 8, and 10 px, require aggregate improvement over bitmap and SDF, preserve `O`, and render complex CJK and rough decorative outlines.
-12. Tessellated mesh tests run against an 8-sample pbuffer, preserve `O`, and cover complex CJK and rough decorative outlines. Tiny and magnified edge diagnostics expose MSAA's coverage quantization instead of treating nonempty output as sufficient quality evidence.
-13. Summed Area Table must improve both aggregate cropped MAE and aggregate maximum local error over the coverage pyramid, while preserving holes and rendering complex CJK and rough decorative outlines.
+12. Tessellated mesh tests run against an 8-sample pbuffer, preserve `O`, cover complex CJK and rough decorative outlines, and report tiny and magnified CPU-reference error.
+13. Summed Area Table must improve aggregate maximum local error over the coverage pyramid, while preserving holes and rendering complex CJK and rough decorative outlines.
 14. The 8 px corpus test covers six font styles. Coverage pyramid must beat bitmap and SDF on aggregate MAE and maximum error; Summed Area Table must beat SDF on both aggregates.
 15. Implicit-quadratic geometry preserves holes, remains within a bounded magnified edge error, and must beat bitmap and scalar SDF on aggregate 8 px corpus MAE and maximum error.
+16. A 16×/32× cropped convergence test validates the independent CPU oracle. Combined SDF+SAT must beat scalar SDF and the coverage pyramid on both four-size and six-font aggregate MAE/maximum error, and must improve scalar SDF in all six magnification cases.
 
 At 192 px, the continuous-outline SDF differs from Slug by 0.964 mean 8-bit alpha levels within the tested glyph region. At extreme magnification, any finite single-channel SDF eventually exposes its bilinear sampling grid; Slug and CSAC instead continue evaluating the original font-unit curves without rebuilding scale-dependent resources.
 
@@ -351,13 +320,32 @@ at every scale, with no closest-point iteration or per-fragment curve list.
 | Build | 1.395 ms | 1.597 ms | 1.125 ms | 1.308 ms |
 | Draws | 120 | 24 | 1 | 1 |
 
-This is a useful new trade-off rather than a universal winner. Magnified `A`
-edge MAE is 15.744–18.370, beating every sampled-distance and mesh result in
-those cases. Magnified curved `S` edges score 38.201–40.211, worse than the
-other magnification approaches. At 8 px, the six-font aggregate MAE/max is
-49.636/514 versus scalar SDF's 50.481/667 and tessellated mesh's 79.365/636.
-The rough Rubik Dirt case remains poor, showing that overlapping correction
-geometry and heavy boundary detail need a more robust pass organization.
+This is a useful new trade-off rather than a universal winner. Against the CPU
+reference, magnified `A` edge MAE is 17.419–21.495 and `S` is 27.895–49.854.
+At 8 px, the six-font aggregate is 72.142/478 versus scalar SDF's 96.610/704,
+but mesh is much better at 29.464/286. Rubik Dirt remains poor, showing that
+overlapping correction geometry needs a more robust pass organization.
+
+## Combined SDF + SAT atlas
+
+The user-proposed combined atlas spatially packs an `R32F` distance field and
+its coverage prefix table in one texture. Spatial packing replaced an initial
+`RG32F` interleave: it avoids fetching the inactive channel and reduced the
+ordinary GPU p50 from 2.236 ms to 0.641 ms. A coherent footprint branch executes
+only SDF magnification or four-read SAT minification outside the 0.8–1.5 texel
+transition band.
+
+| Workload | GPU p50 | VRAM | Draws |
+|---|---:|---:|---:|
+| Dense 16 px | 0.641 ms | 2,302.0 KiB | 1 |
+| Dense 8 px | 0.396 ms | 2,302.0 KiB | 1 |
+| 6–1,024 px ladder | 0.171 ms | 4,118.2 KiB | 1 |
+
+It is the best sampled quality result under the independent oracle: 41.095/255
+on the four-size `S` test and 83.751/392 on the six-font corpus. It also improves
+scalar SDF in all six magnification cases because the distance region is
+`R32F`. Its main weakness is storage: roughly 3× scalar SDF on the ordinary
+workload, while vector mesh remains substantially more accurate.
 
 ## Current limitations
 

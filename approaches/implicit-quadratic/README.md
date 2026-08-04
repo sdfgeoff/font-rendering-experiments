@@ -14,6 +14,7 @@ mesh-like throughput with analytic magnification quality.
 The standard dense benchmark measures 2.504 ms p50, 268.9 KiB, and a 1.395 ms
 build. That is about 4× faster than Slug and 1.4× faster than adaptive bands,
 but slower than the simpler tessellated mesh because five passes per glyph
-produce 120 draw calls. At 8 px its six-font aggregate MAE/max is 49.636/514,
-slightly better than scalar SDF's 50.481/667. Magnified straight-edge MAE is
-15.744–18.370, while the curved `S` remains weaker at 38.201–40.211.
+produce 120 draw calls. Against the independent CPU reference, its 8 px
+six-font aggregate is 72.142/478 versus scalar SDF's 96.610/704. Magnified
+`A` edge MAE is 17.419–21.495 and curved `S` is 27.895–49.854. Mesh remains
+more accurate, but implicit geometry uses less memory and builds slightly faster.

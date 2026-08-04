@@ -16,6 +16,7 @@ use implicit_quadratic_renderer::ImplicitQuadraticRenderer;
 use lod_renderer::LodRenderer;
 use mesh_renderer::MeshRenderer;
 use sdf_renderer::SdfRenderer;
+use sdf_sat_renderer::SdfSatRenderer;
 use slug_renderer::SlugRenderer;
 use summed_area_table_renderer::SummedAreaTableRenderer;
 use text_render_core::{FontData, FrameMetrics, Layout, LayoutEngine, LayoutOptions, Workload};
@@ -82,7 +83,7 @@ struct LabApp {
     layout: Layout,
     layout_micros: u128,
     scale: f32,
-    visible_renderers: [bool; 12],
+    visible_renderers: [bool; 13],
     font_status: Option<String>,
     bitmap: Arc<Mutex<BitmapRenderer>>,
     bitmap_metrics: Arc<Mutex<FrameMetrics>>,
@@ -96,6 +97,8 @@ struct LabApp {
     sat_metrics: Arc<Mutex<FrameMetrics>>,
     sdf: Arc<Mutex<SdfRenderer>>,
     sdf_metrics: Arc<Mutex<FrameMetrics>>,
+    sdf_sat: Arc<Mutex<SdfSatRenderer>>,
+    sdf_sat_metrics: Arc<Mutex<FrameMetrics>>,
     cubic_sdf: Arc<Mutex<CubicSdfRenderer>>,
     cubic_sdf_metrics: Arc<Mutex<FrameMetrics>>,
     gradient_sdf: Arc<Mutex<GradientSdfRenderer>>,
@@ -148,6 +151,7 @@ impl LabApp {
             &layout,
         )?));
         let sdf = Arc::new(Mutex::new(SdfRenderer::new(gl.clone(), &font, &layout)?));
+        let sdf_sat = Arc::new(Mutex::new(SdfSatRenderer::new(gl.clone(), &font, &layout)?));
         let cubic_sdf = Arc::new(Mutex::new(CubicSdfRenderer::new(
             gl.clone(),
             &font,
@@ -180,6 +184,7 @@ impl LabApp {
             // outlines can make them too expensive to enable by default.
             visible_renderers: [
                 true, true, false, false, false, true, false, false, false, false, false, false,
+                false,
             ],
             font_status: None,
             bitmap,
@@ -194,6 +199,8 @@ impl LabApp {
             sat_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
             sdf,
             sdf_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
+            sdf_sat,
+            sdf_sat_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
             cubic_sdf,
             cubic_sdf_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
             gradient_sdf,
@@ -249,6 +256,11 @@ impl LabApp {
             .expect("SDF renderer lock poisoned")
             .prepare(&self.font, &self.layout)
             .expect("validated font should remain renderable");
+        self.sdf_sat
+            .lock()
+            .expect("combined SDF/SAT renderer lock poisoned")
+            .prepare(&self.font, &self.layout)
+            .expect("validated font should remain renderable");
         self.cubic_sdf
             .lock()
             .expect("cubic SDF renderer lock poisoned")
@@ -291,6 +303,7 @@ impl LabApp {
         let implicit = ImplicitQuadraticRenderer::new(self.gl.clone(), &font, &layout)?;
         let summed_area_table = SummedAreaTableRenderer::new(self.gl.clone(), &font, &layout)?;
         let sdf = SdfRenderer::new(self.gl.clone(), &font, &layout)?;
+        let sdf_sat = SdfSatRenderer::new(self.gl.clone(), &font, &layout)?;
         let cubic_sdf = CubicSdfRenderer::new(self.gl.clone(), &font, &layout)?;
         let gradient_sdf = GradientSdfRenderer::new(self.gl.clone(), &font, &layout)?;
         let slug = SlugRenderer::new(self.gl.clone(), &font, &layout)?;
@@ -307,6 +320,7 @@ impl LabApp {
         self.implicit = Arc::new(Mutex::new(implicit));
         self.summed_area_table = Arc::new(Mutex::new(summed_area_table));
         self.sdf = Arc::new(Mutex::new(sdf));
+        self.sdf_sat = Arc::new(Mutex::new(sdf_sat));
         self.cubic_sdf = Arc::new(Mutex::new(cubic_sdf));
         self.gradient_sdf = Arc::new(Mutex::new(gradient_sdf));
         self.slug = Arc::new(Mutex::new(slug));
@@ -319,6 +333,7 @@ impl LabApp {
         self.implicit_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.sat_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.sdf_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
+        self.sdf_sat_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.cubic_sdf_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.gradient_sdf_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.slug_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
@@ -391,6 +406,7 @@ impl eframe::App for LabApp {
                 ui.heading("Visible renderers");
                 ui.checkbox(&mut self.visible_renderers[0], "Bitmap");
                 ui.checkbox(&mut self.visible_renderers[1], "SDF");
+                ui.checkbox(&mut self.visible_renderers[12], "SDF + SAT");
                 ui.checkbox(&mut self.visible_renderers[10], "Cubic SDF");
                 ui.checkbox(&mut self.visible_renderers[2], "Slug bands");
                 ui.checkbox(&mut self.visible_renderers[3], "Cell-seeded");
@@ -485,6 +501,18 @@ impl eframe::App for LabApp {
                             SdfRenderer::info().description,
                             self.sdf.clone(),
                             self.sdf_metrics.clone(),
+                            None,
+                            |renderer, viewport| renderer.render(viewport),
+                        );
+                        column += 1;
+                    }
+                    if self.visible_renderers[12] {
+                        renderer_panel(
+                            &mut renderers[column],
+                            "SDF + SAT atlas",
+                            SdfSatRenderer::info().description,
+                            self.sdf_sat.clone(),
+                            self.sdf_sat_metrics.clone(),
                             None,
                             |renderer, viewport| renderer.render(viewport),
                         );

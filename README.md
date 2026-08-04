@@ -24,6 +24,7 @@ See [test-fonts/](test-fonts/) for the redistributable font corpus, including ro
 12. `approaches/cubic-sdf`: the same 96 px continuous-outline `R16F` distance atlas as scalar SDF, prefiltered into cubic B-spline coefficients. Edge-band pixels use four hardware-filtered reads to reconstruct a smooth 4×4 neighborhood; securely opaque or transparent fragments exit after one conservative probe. This improves all measured magnification cases without additional VRAM or a second representation.
 13. `approaches/cell-axial`: a measured analytic experiment that combines CSAC's cell-local curve lists with horizontal and vertical pixel-coverage integrals. It preserves original curves and builds compactly, but the added integration work makes it slower than both CSAC and Slug on the dense benchmark.
 14. `approaches/implicit-quadratic`: an atlas-free chord-fill mesh with sparse implicit Bézier correction triangles and analytic line fringes. It builds in roughly a millisecond, uses modest geometry memory, and avoids per-fragment curve searches. It is especially strong on straight magnified edges and competitive at tiny sizes, though curved magnified edges and high draw count remain weaknesses.
+15. `approaches/sdf-sat`: one spatially packed `R32F` atlas containing a continuous SDF on the left and its coverage prefix table on the right. A coherent footprint branch uses one SDF lookup for magnification or four SAT lookups for minification, with a narrow transition near native sampling.
 
 The comparison shell loads a TTF, builds deterministic size-ladder and large Lorem Ipsum workloads, initializes a `glow` OpenGL context, and reports the GL implementation plus common input metrics.
 
@@ -51,6 +52,8 @@ Every approach receives the same positioned glyph stream. It explicitly accounts
 
 `cargo test --workspace` creates a windowless OpenGL pbuffer, renders every approach off-screen, reads the framebuffer back, and checks visible coverage, opaque interiors, antialiased edges, plausible cross-renderer coverage, and preservation of counters/holes. It does not open or move desktop windows.
 
-Tiny-text quality is measured in cropped glyph regions with both mean and
-maximum alpha error against adaptive analytic coverage. The regression corpus
-covers sans, serif italic, script, blackletter, rough decorative, and CJK TTFs.
+Quality is measured in cropped glyph regions with both mean and maximum alpha
+error against an independent CPU reference: Fontdue rasterizes the original
+TTF outline at 32× linear resolution and the test box-integrates it back to the
+target pixel grid. A 16×/32× convergence test guards the oracle. The regression
+corpus covers sans, serif italic, script, blackletter, rough decorative, and CJK TTFs.

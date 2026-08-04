@@ -26,9 +26,11 @@ summed-area-table-renderer = { path = "../approaches/summed-area-table" }
 lod-renderer = { path = "../approaches/lod" }
 mesh-renderer = { path = "../approaches/mesh" }
 sdf-renderer = { path = "../approaches/sdf" }
+sdf-sat-renderer = { path = "../approaches/sdf-sat" }
 slug-renderer = { path = "../approaches/slug" }
 text-render-core = { path = "../crates/text-render-core" }
 winit = "0.30"
 
 [dev-dependencies]
+fontdue.workspace = true
 ttf-parser.workspace = true

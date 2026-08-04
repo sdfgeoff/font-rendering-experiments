@@ -27,6 +27,7 @@ use implicit_quadratic_renderer::ImplicitQuadraticRenderer;
 use lod_renderer::LodRenderer;
 use mesh_renderer::MeshRenderer;
 use sdf_renderer::SdfRenderer;
+use sdf_sat_renderer::SdfSatRenderer;
 use slug_renderer::SlugRenderer;
 use summed_area_table_renderer::SummedAreaTableRenderer;
 use text_render_core::{FontData, FrameMetrics, LayoutEngine, LayoutOptions, Workload};
@@ -91,6 +92,9 @@ fn main() -> Result<()> {
     let sdf = SdfRenderer::new(gl.clone(), &font, &layout)?;
     let sdf_build = started.elapsed();
     let started = Instant::now();
+    let sdf_sat = SdfSatRenderer::new(gl.clone(), &font, &layout)?;
+    let sdf_sat_build = started.elapsed();
+    let started = Instant::now();
     let cubic_sdf = CubicSdfRenderer::new(gl.clone(), &font, &layout)?;
     let cubic_sdf_build = started.elapsed();
     let started = Instant::now();
@@ -127,6 +131,9 @@ fn main() -> Result<()> {
         }),
         benchmark(&gl, "SDF atlas", || {
             sdf.render([WIDTH as f32, HEIGHT as f32])
+        }),
+        benchmark(&gl, "SDF + SAT atlas", || {
+            sdf_sat.render([WIDTH as f32, HEIGHT as f32])
         }),
         benchmark(&gl, "Cubic SDF", || {
             cubic_sdf.render([WIDTH as f32, HEIGHT as f32])
@@ -219,6 +226,7 @@ fn main() -> Result<()> {
         ("Tessellated mesh", mesh_build),
         ("Implicit quadratics", implicit_build),
         ("SDF atlas", sdf_build),
+        ("SDF + SAT atlas", sdf_sat_build),
         ("Cubic SDF", cubic_sdf_build),
         ("Gradient SDF", gradient_sdf_build),
         ("Curvature SDF", curvature_sdf_build),
