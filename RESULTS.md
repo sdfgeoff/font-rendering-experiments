@@ -235,18 +235,31 @@ At 192 px, the continuous-outline SDF differs from Slug by 0.964 mean 8-bit alph
 The redistributable corpus in `test-fonts/` confirms a weakness of CSAC's fixed
 4×4 grid. On the same Latin workload, Rubik Dirt expands from DejaVu Sans's 404
 segments and 5.7 average cell candidates to 22,032 segments and 245.4 average
-candidates, with a maximum of 1,111. CSAC GPU p50 rises from 5.645 ms to
-165.754 ms. Slug also slows to 62.972 ms, but remains substantially faster.
+candidates, with a maximum of 1,111.
+
+| Renderer | GPU p50 | GPU p95 | VRAM | Build |
+|---|---:|---:|---:|---:|
+| Bitmap | 0.162 ms | 0.165 ms | 309.0 KiB | 56.933 ms |
+| Coverage pyramid | 0.180 ms | 0.208 ms | 2,975.7 KiB | 36.883 ms |
+| SDF | 0.249 ms | 0.263 ms | 757.0 KiB | 243.131 ms |
+| Integral coverage | 0.441 ms | 0.495 ms | 4,351.0 KiB | 36.631 ms |
+| Tessellated mesh | 13.256 ms | 13.367 ms | 2,366.7 KiB | 9.661 ms |
+| Adaptive bands | 28.122 ms | 28.288 ms | 1,032.5 KiB | 17.179 ms |
+| Slug bands | 63.078 ms | 63.633 ms | 1,047.5 KiB | 4.946 ms |
+| Cell-seeded analytic | 162.055 ms | 162.994 ms | 1,219.5 KiB | 3.579 ms |
+| Scale-aware LOD | 0.205 ms | 0.245 ms | 757.0 KiB | 246.193 ms |
 
 This means the current grid reduces typical outline work but does not place a
 useful upper bound on highly detailed glyphs. An adaptive subdivision or
 hierarchy would be required before treating CSAC as robust for arbitrary
 artistic fonts. Adaptive bands address that failure mode: on Rubik Dirt they
-reduce GPU p50 from fixed Slug's 63.347 ms to 28.057 ms and CSAC's 162.057 ms,
+reduce GPU p50 from fixed Slug's 63.078 ms to 28.122 ms and CSAC's 162.055 ms,
 while using 1,032.5 KiB. The remaining 28 ms cost confirms that direct analytic
 coverage is still unsuitable as the default renderer for this pathological
-9,280-instance workload; the atlas methods remain near 0.2 ms. Scale-aware LOD
-routes this 16 px workload entirely through SDF and measures 0.206 ms p50 with
+9,280-instance workload. Mesh geometry also expands to 20.85 million submitted
+triangles and 13.256 ms. The sampled coverage approaches remain fast: the
+pyramid is 0.180 ms and also won the rough-font 8 px quality comparison.
+Scale-aware LOD routes this 16 px workload entirely through SDF and measures 0.205 ms p50 with
 757.0 KiB, while retaining the analytic fallback for later extreme scaling.
 
 ## Current limitations
