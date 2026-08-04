@@ -10,6 +10,7 @@ use adaptive_renderer::AdaptiveRenderer;
 use anyhow::{Context as _, Result, bail};
 use bitmap_renderer::BitmapRenderer;
 use coverage_pyramid_renderer::CoveragePyramidRenderer;
+use cubic_sdf_renderer::CubicSdfRenderer;
 use curvature_sdf_renderer::CurvatureSdfRenderer;
 use glow::HasContext as _;
 use glutin::{
@@ -85,6 +86,9 @@ fn main() -> Result<()> {
     let sdf = SdfRenderer::new(gl.clone(), &font, &layout)?;
     let sdf_build = started.elapsed();
     let started = Instant::now();
+    let cubic_sdf = CubicSdfRenderer::new(gl.clone(), &font, &layout)?;
+    let cubic_sdf_build = started.elapsed();
+    let started = Instant::now();
     let gradient_sdf = GradientSdfRenderer::new(gl.clone(), &font, &layout)?;
     let gradient_sdf_build = started.elapsed();
     let started = Instant::now();
@@ -115,6 +119,9 @@ fn main() -> Result<()> {
         }),
         benchmark(&gl, "SDF atlas", || {
             sdf.render([WIDTH as f32, HEIGHT as f32])
+        }),
+        benchmark(&gl, "Cubic SDF", || {
+            cubic_sdf.render([WIDTH as f32, HEIGHT as f32])
         }),
         benchmark(&gl, "Gradient SDF", || {
             gradient_sdf.render([WIDTH as f32, HEIGHT as f32])
@@ -197,6 +204,7 @@ fn main() -> Result<()> {
         ("Summed Area Table", sat_build),
         ("Tessellated mesh", mesh_build),
         ("SDF atlas", sdf_build),
+        ("Cubic SDF", cubic_sdf_build),
         ("Gradient SDF", gradient_sdf_build),
         ("Curvature SDF", curvature_sdf_build),
         ("Slug bands", slug_build),

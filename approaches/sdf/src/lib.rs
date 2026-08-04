@@ -506,14 +506,31 @@ pub struct SdfRenderer {
     instances: Vec<Instance>,
     ledger: ResourceLedger,
     prepare_micros: u128,
+    cubic_reconstruction: bool,
     timer: Mutex<GpuTimer>,
 }
 
 impl SdfRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
-        let atlas = Atlas::build(font, layout.glyphs.iter().map(|glyph| glyph.glyph_id))?;
+        Self::new_variant(gl, font, layout, false)
+    }
+
+    fn new_variant(
+        gl: Arc<glow::Context>,
+        font: &FontData,
+        layout: &Layout,
+        cubic: bool,
+    ) -> Result<Self> {
+        let mut atlas = Atlas::build(font, layout.glyphs.iter().map(|glyph| glyph.glyph_id))?;
+        if cubic {
+            atlas.pixels = cubic_bspline_coefficients(&atlas.pixels, atlas.width, atlas.height);
+        }
         let (program, vao, buffer, texture) = unsafe {
-            let program = create_program(&gl)?;
+            let program = if cubic {
+                create_cubic_program(&gl)?
+            } else {
+                create_program(&gl)?
+            };
             let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
             let buffer = gl.create_buffer().map_err(anyhow::Error::msg)?;
             let texture = gl.create_texture().map_err(anyhow::Error::msg)?;
@@ -557,6 +574,7 @@ impl SdfRenderer {
             instances: Vec::new(),
             ledger: ResourceLedger::default(),
             prepare_micros: 0,
+            cubic_reconstruction: cubic,
             timer,
         };
         renderer.prepare(font, layout)?;
@@ -585,6 +603,13 @@ impl SdfRenderer {
                 .copied()
                 .chain(layout.glyphs.iter().map(|glyph| glyph.glyph_id));
             self.atlas = Atlas::build(font, glyph_ids)?;
+            if self.cubic_reconstruction {
+                self.atlas.pixels = cubic_bspline_coefficients(
+                    &self.atlas.pixels,
+                    self.atlas.width,
+                    self.atlas.height,
+                );
+            }
             unsafe {
                 self.gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
                 upload_atlas(&self.gl, &self.atlas);
@@ -661,6 +686,41 @@ impl SdfRenderer {
 
     pub fn gpu_bytes(&self) -> usize {
         self.ledger.gpu_bytes()
+    }
+}
+
+/// Signed-distance atlas reconstructed with a cubic B-spline filter. This
+/// keeps the scalar SDF's storage and draw topology while replacing its
+/// bilinear magnification grid with a four-read smooth cubic reconstruction.
+pub struct CubicSdfRenderer {
+    inner: SdfRenderer,
+}
+
+impl CubicSdfRenderer {
+    pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Ok(Self {
+            inner: SdfRenderer::new_variant(gl, font, layout, true)?,
+        })
+    }
+
+    pub fn info() -> RendererInfo {
+        RendererInfo {
+            name: "Cubic SDF",
+            description: "R16F distance field with four-read cubic B-spline reconstruction",
+            resolution_independent: false,
+        }
+    }
+
+    pub fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        self.inner.prepare(font, layout)
+    }
+
+    pub fn render(&self, viewport_points: [f32; 2]) -> FrameMetrics {
+        self.inner.render(viewport_points)
+    }
+
+    pub fn gpu_bytes(&self) -> usize {
+        self.inner.gpu_bytes()
     }
 }
 
@@ -943,6 +1003,49 @@ fn angle_pixels(atlas: &Atlas) -> Vec<u8> {
         .collect()
 }
 
+fn cubic_bspline_coefficients(samples: &[f32], width: usize, height: usize) -> Vec<f32> {
+    let mut coefficients = samples.to_vec();
+    for row in coefficients.chunks_exact_mut(width) {
+        solve_clamped_bspline(row);
+    }
+    let mut column = vec![0.0_f32; height];
+    for x in 0..width {
+        for y in 0..height {
+            column[y] = coefficients[y * width + x];
+        }
+        solve_clamped_bspline(&mut column);
+        for y in 0..height {
+            coefficients[y * width + x] = column[y];
+        }
+    }
+    coefficients
+}
+
+fn solve_clamped_bspline(samples: &mut [f32]) {
+    if samples.len() <= 1 {
+        return;
+    }
+    let last = samples.len() - 1;
+    let mut upper = vec![0.0_f32; samples.len()];
+    let mut values = vec![0.0_f32; samples.len()];
+    upper[0] = 1.0 / 5.0;
+    values[0] = 6.0 * samples[0] / 5.0;
+    for index in 1..=last {
+        let diagonal = if index == last { 5.0 } else { 4.0 };
+        let denominator = diagonal - upper[index - 1];
+        upper[index] = if index == last {
+            0.0
+        } else {
+            1.0 / denominator
+        };
+        values[index] = (6.0 * samples[index] - values[index - 1]) / denominator;
+    }
+    samples[last] = values[last];
+    for index in (0..last).rev() {
+        samples[index] = values[index] - upper[index] * samples[index + 1];
+    }
+}
+
 unsafe fn upload_atlas(gl: &glow::Context, atlas: &Atlas) {
     unsafe {
         gl.tex_image_2d(
@@ -1111,9 +1214,75 @@ float coverage=clamp((d-0.5)/width+0.5,0.0,1.0);color=vec4(vec3(0.92),coverage);
     }
 }
 
+unsafe fn create_cubic_program(gl: &glow::Context) -> Result<glow::Program> {
+    const VERTEX: &str = r#"#version 330 core
+layout(location=0) in vec4 i_rect;
+layout(location=1) in vec4 i_uv;
+uniform vec2 u_viewport;
+out vec2 v_uv;
+const vec2 C[6] = vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
+void main(){vec2 c=C[gl_VertexID];vec2 p=i_rect.xy+c*i_rect.zw;
+gl_Position=vec4(p.x/u_viewport.x*2.0-1.0,1.0-p.y/u_viewport.y*2.0,0,1);v_uv=mix(i_uv.xy,i_uv.zw,c);}"#;
+    const FRAGMENT: &str = r#"#version 330 core
+in vec2 v_uv;out vec4 color;uniform sampler2D u_atlas;
+vec4 weights(float t){float t2=t*t;float t3=t2*t;return vec4(
+ (1.0-3.0*t+3.0*t2-t3)/6.0,(4.0-6.0*t2+3.0*t3)/6.0,
+ (1.0+3.0*t+3.0*t2-3.0*t3)/6.0,t3/6.0);}
+float filtered(vec2 p,vec2 s){p=clamp(p,vec2(0.0),s-vec2(1.0));return texture(u_atlas,(p+vec2(0.5))/s).r;}
+void main(){vec2 s=vec2(textureSize(u_atlas,0));vec2 p=v_uv*s-vec2(0.5);
+ vec2 i=floor(p);vec2 f=fract(p);vec4 wx=weights(f.x);vec4 wy=weights(f.y);
+ float gx0=wx.x+wx.y;float gx1=wx.z+wx.w;float gy0=wy.x+wy.y;float gy1=wy.z+wy.w;
+ float x0=i.x-1.0+wx.y/gx0;float x1=i.x+1.0+wx.w/gx1;
+ float y0=i.y-1.0+wy.y/gy0;float y1=i.y+1.0+wy.w/gy1;
+ float d=gx0*gy0*filtered(vec2(x0,y0),s)+gx1*gy0*filtered(vec2(x1,y0),s)
+  +gx0*gy1*filtered(vec2(x0,y1),s)+gx1*gy1*filtered(vec2(x1,y1),s);
+ d=clamp(d,0.0,1.0);float width=max(fwidth(d),1.0/65535.0);
+ float coverage=clamp((d-0.5)/width+0.5,0.0,1.0);color=vec4(vec3(0.92),coverage);}"#;
+    unsafe {
+        let program = gl.create_program().map_err(anyhow::Error::msg)?;
+        for (kind, source) in [
+            (glow::VERTEX_SHADER, VERTEX),
+            (glow::FRAGMENT_SHADER, FRAGMENT),
+        ] {
+            let shader = gl.create_shader(kind).map_err(anyhow::Error::msg)?;
+            gl.shader_source(shader, source);
+            gl.compile_shader(shader);
+            if !gl.get_shader_compile_status(shader) {
+                let log = gl.get_shader_info_log(shader);
+                gl.delete_shader(shader);
+                gl.delete_program(program);
+                bail!("cubic SDF shader compilation failed: {log}");
+            }
+            gl.attach_shader(program, shader);
+            gl.delete_shader(shader);
+        }
+        gl.link_program(program);
+        if !gl.get_program_link_status(program) {
+            let log = gl.get_program_info_log(program);
+            gl.delete_program(program);
+            bail!("cubic SDF shader link failed: {log}");
+        }
+        Ok(program)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cubic_coefficients_reproduce_samples_at_knots() {
+        let original = [0.0_f32, 0.15, 0.8, 1.0, 0.35, 0.0];
+        let mut coefficients = original;
+        solve_clamped_bspline(&mut coefficients);
+        for index in 0..original.len() {
+            let left = coefficients[index.saturating_sub(1)];
+            let center = coefficients[index];
+            let right = coefficients[(index + 1).min(original.len() - 1)];
+            let reconstructed = (left + 4.0 * center + right) / 6.0;
+            assert!((reconstructed - original[index]).abs() < 1.0e-5);
+        }
+    }
 
     #[test]
     fn continuous_field_is_inside_positive() {

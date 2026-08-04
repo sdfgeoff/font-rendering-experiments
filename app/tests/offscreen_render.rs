@@ -8,6 +8,7 @@ use std::{
 use adaptive_renderer::AdaptiveRenderer;
 use bitmap_renderer::BitmapRenderer;
 use coverage_pyramid_renderer::CoveragePyramidRenderer;
+use cubic_sdf_renderer::CubicSdfRenderer;
 use curvature_sdf_renderer::CurvatureSdfRenderer;
 use glow::{HasContext as _, PixelPackData};
 use glutin::{
@@ -138,6 +139,13 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert_visible_output("SDF", &sdf_pixels);
     assert_gpu_timer(&gl, || sdf.render([WIDTH as f32, HEIGHT as f32]));
 
+    let cubic_sdf = CubicSdfRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let cubic_sdf_pixels = render_and_read(&gl, || {
+        cubic_sdf.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("cubic SDF", &cubic_sdf_pixels);
+    assert_gpu_timer(&gl, || cubic_sdf.render([WIDTH as f32, HEIGHT as f32]));
+
     let gradient_sdf = GradientSdfRenderer::new(gl.clone(), &font, &layout).unwrap();
     let gradient_sdf_pixels = render_and_read(&gl, || {
         gradient_sdf.render([WIDTH as f32, HEIGHT as f32]);
@@ -186,6 +194,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     let mesh_covered = covered_pixel_count(&mesh_pixels);
     let sat_covered = covered_pixel_count(&sat_pixels);
     let sdf_covered = covered_pixel_count(&sdf_pixels);
+    let cubic_sdf_covered = covered_pixel_count(&cubic_sdf_pixels);
     let gradient_sdf_covered = covered_pixel_count(&gradient_sdf_pixels);
     let curvature_sdf_covered = covered_pixel_count(&curvature_sdf_pixels);
     let slug_covered = covered_pixel_count(&slug_pixels);
@@ -211,6 +220,10 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert!(
         gradient_sdf_covered > bitmap_covered / 3 && gradient_sdf_covered < bitmap_covered * 3,
         "gradient SDF coverage {gradient_sdf_covered} is implausible versus bitmap coverage {bitmap_covered}"
+    );
+    assert!(
+        cubic_sdf_covered > bitmap_covered / 3 && cubic_sdf_covered < bitmap_covered * 3,
+        "cubic SDF coverage {cubic_sdf_covered} is implausible versus bitmap coverage {bitmap_covered}"
     );
     assert!(
         curvature_sdf_covered > bitmap_covered / 3 && curvature_sdf_covered < bitmap_covered * 3,
@@ -298,6 +311,15 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         alpha_at_screen_point(&gradient_hole_pixels, center_x, center_y),
         0,
         "gradient SDF must preserve the counter of O"
+    );
+    let cubic_hole_renderer = CubicSdfRenderer::new(gl.clone(), &font, &hole_layout).unwrap();
+    let cubic_hole_pixels = render_and_read(&gl, || {
+        cubic_hole_renderer.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_eq!(
+        alpha_at_screen_point(&cubic_hole_pixels, center_x, center_y),
+        0,
+        "cubic SDF must preserve the counter of O"
     );
     let pyramid_hole_renderer =
         CoveragePyramidRenderer::new(gl.clone(), &font, &hole_layout).unwrap();
@@ -519,6 +541,10 @@ fn validate_gradient_sdf_zoom(gl: &Arc<glow::Context>, font: &FontData) {
             let gradient_pixels = render_and_read(gl, || {
                 gradient.render([WIDTH as f32, HEIGHT as f32]);
             });
+            let cubic = CubicSdfRenderer::new(gl.clone(), font, &layout).unwrap();
+            let cubic_pixels = render_and_read(gl, || {
+                cubic.render([WIDTH as f32, HEIGHT as f32]);
+            });
             let curvature = CurvatureSdfRenderer::new(gl.clone(), font, &layout).unwrap();
             let curvature_pixels = render_and_read(gl, || {
                 curvature.render([WIDTH as f32, HEIGHT as f32]);
@@ -530,15 +556,20 @@ fn validate_gradient_sdf_zoom(gl: &Arc<glow::Context>, font: &FontData) {
             let scalar_error = alpha_edge_mean_absolute_difference(&sdf_pixels, &analytic_pixels);
             let gradient_error =
                 alpha_edge_mean_absolute_difference(&gradient_pixels, &analytic_pixels);
+            let cubic_error = alpha_edge_mean_absolute_difference(&cubic_pixels, &analytic_pixels);
             let curvature_error =
                 alpha_edge_mean_absolute_difference(&curvature_pixels, &analytic_pixels);
             let mesh_error = alpha_edge_mean_absolute_difference(&mesh_pixels, &analytic_pixels);
             eprintln!(
-                "{sample} {glyph_px}px edge MAE: scalar {scalar_error:.3}, gradient {gradient_error:.3}, curvature {curvature_error:.3}, mesh {mesh_error:.3}"
+                "{sample} {glyph_px}px edge MAE: scalar {scalar_error:.3}, cubic {cubic_error:.3}, gradient {gradient_error:.3}, curvature {curvature_error:.3}, mesh {mesh_error:.3}"
             );
             assert!(
                 gradient_error < scalar_error,
                 "gradient SDF did not improve {sample} at {glyph_px}px: scalar {scalar_error:.3}, gradient {gradient_error:.3}"
+            );
+            assert!(
+                cubic_error < scalar_error,
+                "cubic SDF did not improve {sample} at {glyph_px}px: scalar {scalar_error:.3}, cubic {cubic_error:.3}"
             );
             if unsafe { gl.get_parameter_i32(glow::SAMPLES) } >= 8 {
                 assert!(

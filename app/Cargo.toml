@@ -11,6 +11,7 @@ adaptive-renderer = { path = "../approaches/adaptive" }
 anyhow.workspace = true
 bitmap-renderer = { path = "../approaches/bitmap" }
 coverage-pyramid-renderer = { path = "../approaches/coverage-pyramid" }
+cubic-sdf-renderer = { path = "../approaches/cubic-sdf" }
 curvature-sdf-renderer = { path = "../approaches/curvature-sdf" }
 eframe = { version = "0.35", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 egui_glow = "0.35"
