@@ -32,6 +32,7 @@ struct AtlasGlyph {
 
 struct Atlas {
     pixels: Vec<f32>,
+    gradient_angles: Vec<f32>,
     width: usize,
     height: usize,
     glyphs: HashMap<u16, AtlasGlyph>,
@@ -42,6 +43,7 @@ struct FieldGlyph {
     id: u16,
     design_rect: [f32; 4],
     pixels: Vec<f32>,
+    gradient_angles: Vec<f32>,
     width: usize,
     height: usize,
     x: usize,
@@ -87,6 +89,7 @@ impl Atlas {
                 id,
                 design_rect: field.design_rect,
                 pixels: field.pixels,
+                gradient_angles: field.gradient_angles,
                 width,
                 height,
                 x,
@@ -97,6 +100,7 @@ impl Atlas {
         }
         let height = (y + row_height + 1).max(2).next_power_of_two();
         let mut pixels = vec![0.0; ATLAS_WIDTH * height];
+        let mut gradient_angles = vec![0.5; ATLAS_WIDTH * height];
         let mut glyphs = HashMap::with_capacity(fields.len());
         for field in fields {
             for row in 0..field.height {
@@ -104,6 +108,8 @@ impl Atlas {
                 let destination = (field.y + row) * ATLAS_WIDTH + field.x;
                 pixels[destination..destination + field.width]
                     .copy_from_slice(&field.pixels[source..source + field.width]);
+                gradient_angles[destination..destination + field.width]
+                    .copy_from_slice(&field.gradient_angles[source..source + field.width]);
             }
             glyphs.insert(
                 field.id,
@@ -120,6 +126,7 @@ impl Atlas {
         }
         Ok(Self {
             pixels,
+            gradient_angles,
             width: ATLAS_WIDTH,
             height,
             glyphs,
@@ -130,6 +137,7 @@ impl Atlas {
 
 struct OutlineField {
     pixels: Vec<f32>,
+    gradient_angles: Vec<f32>,
     width: usize,
     height: usize,
     design_rect: [f32; 4],
@@ -237,6 +245,7 @@ fn make_outline_sdf(segments: &[Segment], bounds: [f32; 4], units_per_em: f32) -
         height,
     );
     let mut pixels = Vec::with_capacity(width * height);
+    let mut gradient_angles = Vec::with_capacity(width * height);
     for y in 0..height {
         let sample_y = top as f64 - y as f64 - 0.5;
         let events = horizontal_crossing_events(sample_y, &design_segments);
@@ -248,14 +257,28 @@ fn make_outline_sdf(segments: &[Segment], bounds: [f32; 4], units_per_em: f32) -
                 winding -= events[event_index].1;
                 event_index += 1;
             }
-            let distance = unsigned_distance(point, grid.candidates(point), &design_segments)
-                .min(SPREAD as f64);
+            let (distance, delta) =
+                unsigned_distance_delta(point, grid.candidates(point), &design_segments);
+            let distance = distance.min(SPREAD as f64);
             let signed_distance = if winding == 0 { -distance } else { distance };
             pixels.push((0.5 + signed_distance as f32 / (2.0 * SPREAD as f32)).clamp(0.0, 1.0));
+            let delta_length = length(delta);
+            let direction = if delta_length <= 1.0e-12 || distance >= SPREAD as f64 {
+                [1.0, 0.0]
+            } else {
+                let sign = if winding == 0 { -1.0 } else { 1.0 };
+                [
+                    sign * delta[0] / delta_length,
+                    -sign * delta[1] / delta_length,
+                ]
+            };
+            gradient_angles
+                .push((direction[1].atan2(direction[0]) / std::f64::consts::TAU + 0.5) as f32);
         }
     }
     OutlineField {
         pixels,
+        gradient_angles,
         width,
         height,
         design_rect: [left, -top, width as f32, height as f32],
@@ -284,15 +307,27 @@ fn signed_distance(point: [f64; 2], segments: &[DesignSegment]) -> f64 {
     if winding == 0 { -distance } else { distance }
 }
 
-fn unsigned_distance(point: [f64; 2], candidates: &[usize], segments: &[DesignSegment]) -> f64 {
-    candidates.iter().fold(SPREAD as f64, |distance, index| {
-        let segment = segments[*index];
-        distance.min(if segment.quadratic {
-            quadratic_distance(point, segment.p0, segment.p1, segment.p2)
-        } else {
-            line_distance(point, segment.p0, segment.p2)
+fn unsigned_distance_delta(
+    point: [f64; 2],
+    candidates: &[usize],
+    segments: &[DesignSegment],
+) -> (f64, [f64; 2]) {
+    candidates
+        .iter()
+        .fold((SPREAD as f64, [SPREAD as f64, 0.0]), |best, index| {
+            let segment = segments[*index];
+            let delta = if segment.quadratic {
+                quadratic_closest_delta(point, segment.p0, segment.p1, segment.p2)
+            } else {
+                line_closest_delta(point, segment.p0, segment.p2)
+            };
+            let distance = length(delta);
+            if distance < best.0 {
+                (distance, delta)
+            } else {
+                best
+            }
         })
-    })
 }
 
 fn horizontal_crossing_events(y: f64, segments: &[DesignSegment]) -> Vec<(f64, i32)> {
@@ -316,7 +351,12 @@ fn horizontal_crossing_events(y: f64, segments: &[DesignSegment]) -> Vec<(f64, i
     events
 }
 
+#[cfg(test)]
 fn line_distance(point: [f64; 2], p0: [f64; 2], p1: [f64; 2]) -> f64 {
+    length(line_closest_delta(point, p0, p1))
+}
+
+fn line_closest_delta(point: [f64; 2], p0: [f64; 2], p1: [f64; 2]) -> [f64; 2] {
     let edge = sub(p1, p0);
     let denominator = dot(edge, edge);
     let t = if denominator > 1.0e-20 {
@@ -324,10 +364,15 @@ fn line_distance(point: [f64; 2], p0: [f64; 2], p1: [f64; 2]) -> f64 {
     } else {
         0.0
     };
-    length(sub(point, add(p0, mul(edge, t))))
+    sub(point, add(p0, mul(edge, t)))
 }
 
+#[cfg(test)]
 fn quadratic_distance(point: [f64; 2], p0: [f64; 2], p1: [f64; 2], p2: [f64; 2]) -> f64 {
+    length(quadratic_closest_delta(point, p0, p1, p2))
+}
+
+fn quadratic_closest_delta(point: [f64; 2], p0: [f64; 2], p1: [f64; 2], p2: [f64; 2]) -> [f64; 2] {
     let a = add(sub(p0, mul(p1, 2.0)), p2);
     let b = mul(sub(p1, p0), 2.0);
     let c = sub(p0, point);
@@ -337,10 +382,17 @@ fn quadratic_distance(point: [f64; 2], p0: [f64; 2], p1: [f64; 2], p2: [f64; 2])
         dot(b, b) + 2.0 * dot(a, c),
         dot(b, c),
     );
-    let mut best = length(sub(point, p0)).min(length(sub(point, p2)));
+    let mut best = sub(point, p0);
+    let end = sub(point, p2);
+    if length(end) < length(best) {
+        best = end;
+    }
     for t in roots.into_iter().flatten() {
         if (0.0..=1.0).contains(&t) {
-            best = best.min(length(sub(point, add(add(mul(a, t * t), mul(b, t)), p0))));
+            let delta = sub(point, add(add(mul(a, t * t), mul(b, t)), p0));
+            if length(delta) < length(best) {
+                best = delta;
+            }
         }
     }
     best
@@ -809,25 +861,13 @@ impl Drop for GradientSdfRenderer {
 }
 
 fn gradient_pixels(atlas: &Atlas) -> Vec<[f32; 2]> {
-    let sample = |x: usize, y: usize| atlas.pixels[y * atlas.width + x];
-    let mut result = Vec::with_capacity(atlas.pixels.len());
-    for y in 0..atlas.height {
-        for x in 0..atlas.width {
-            let left = sample(x.saturating_sub(1), y);
-            let right = sample((x + 1).min(atlas.width - 1), y);
-            let up = sample(x, y.saturating_sub(1));
-            let down = sample(x, (y + 1).min(atlas.height - 1));
-            let gx = right - left;
-            let gy = down - up;
-            let angle = if gx == 0.0 && gy == 0.0 {
-                0.5
-            } else {
-                gy.atan2(gx) / std::f32::consts::TAU + 0.5
-            };
-            result.push([sample(x, y), angle]);
-        }
-    }
-    result
+    atlas
+        .pixels
+        .iter()
+        .copied()
+        .zip(atlas.gradient_angles.iter().copied())
+        .map(|(distance, angle)| [distance, angle])
+        .collect()
 }
 
 unsafe fn upload_atlas(gl: &glow::Context, atlas: &Atlas) {
@@ -1006,15 +1046,17 @@ mod tests {
     }
 
     #[test]
-    fn gradient_channels_recover_a_linear_distance_field() {
+    fn gradient_channels_preserve_analytic_direction() {
         let atlas = Atlas {
             pixels: vec![0.2, 0.3, 0.4, 0.2, 0.3, 0.4],
+            gradient_angles: vec![0.5; 6],
             width: 3,
             height: 2,
             glyphs: HashMap::new(),
             built_glyphs: HashSet::new(),
         };
         let gradients = gradient_pixels(&atlas);
+        assert!((gradients[1][0] - 0.3).abs() < 1.0e-6);
         assert!((gradients[1][1] - 0.5).abs() < 1.0e-6);
     }
 

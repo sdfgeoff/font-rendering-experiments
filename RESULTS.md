@@ -78,12 +78,12 @@ alpha error against adaptive analytic coverage.
 
 | Glyph | Size | Scalar SDF | Gradient SDF | Improvement |
 |---|---:|---:|---:|---:|
-| Sharp `A` | 192 px | 20.593 | 20.084 | 2.5% |
-| Sharp `A` | 384 px | 24.349 | 22.416 | 7.9% |
-| Sharp `A` | 768 px | 28.570 | 26.409 | 7.6% |
-| Curved `S` | 192 px | 19.630 | 18.827 | 4.1% |
-| Curved `S` | 384 px | 21.530 | 20.827 | 3.3% |
-| Curved `S` | 768 px | 28.698 | 26.877 | 6.3% |
+| Sharp `A` | 192 px | 20.593 | 18.597 | 9.7% |
+| Sharp `A` | 384 px | 24.349 | 20.285 | 16.7% |
+| Sharp `A` | 768 px | 28.570 | 22.602 | 20.9% |
+| Curved `S` | 192 px | 19.630 | 18.784 | 4.3% |
+| Curved `S` | 384 px | 21.530 | 20.707 | 3.8% |
+| Curved `S` | 768 px | 28.698 | 26.396 | 8.0% |
 
 At 16 px and 9,280 instances, gradient reconstruction measures 0.218 ms p50
 versus scalar SDF's 0.211 ms. Its `RG16F` atlas uses twice the texture storage;
