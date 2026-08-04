@@ -10,7 +10,7 @@ Results captured on 2026-08-04. They are a point-in-time comparison on one GPU, 
 4. **Cell-seeded analytic coverage (CSAC):** the new method. A 4×4 object-space grid stores a winding seed and nearby edge list. The vertex shader fetches unique-glyph metadata, so repeated instances are 16 bytes. Boundary fragments solve only local curves; interior/exterior winding starts from the cell seed.
 5. **Adaptive bands:** Slug-style analytic coverage with independently selected 16–64 band counts per glyph axis and local `u16` indices. It targets at most 32 curves per band until reaching the cap.
 6. **Scale-aware LOD:** uses adaptive analytic coverage at or below 10 px, continuous SDF above 10 px through 192 px, and analytic coverage again above 192 px. Tiny and extreme instances share one analytic store/draw; empty paths are skipped.
-7. **Gradient-corrected SDF:** stores continuous signed distance plus encoded gradient direction in `RG16F`. One nearest texel reconstructs a local first-order Taylor plane, replacing scalar bilinear interpolation without adding draws.
+7. **Gradient-corrected SDF:** stores continuous signed distance in `R16F` and analytic closest-curve gradient direction in `R8`. The nearest samples reconstruct a local first-order Taylor plane, replacing scalar bilinear interpolation without adding draws.
 
 ## Large-text benchmark
 
@@ -35,7 +35,7 @@ Configuration:
 |---|---:|---:|---:|---:|---:|---:|
 | Bitmap atlas | 0.152 ms | 0.214 ms | 0.001 ms | 309.0 KiB | 1 | 15,680 |
 | SDF atlas | 0.205 ms | 0.242 ms | 0.001 ms | 757.0 KiB | 1 | 15,680 |
-| Gradient SDF | 0.218 ms | 0.235 ms | 0.002 ms | 1,269.0 KiB | 1 | 15,680 |
+| Gradient SDF | 0.288 ms | 0.322 ms | 0.002 ms | 1,013.0 KiB | 1 | 15,680 |
 | Slug bands | 3.671 ms | 3.755 ms | 0.010 ms | 159.5 KiB | 1 | 15,680 |
 | Cell-seeded analytic | 5.656 ms | 5.723 ms | 0.009 ms | 163.5 KiB | 1 | 15,680 |
 | Adaptive bands | 3.643 ms | 3.711 ms | 0.005 ms | 154.5 KiB | 1 | 15,680 |
@@ -47,7 +47,7 @@ One-time renderer construction is measured separately from frame submission:
 |---|---:|
 | Bitmap atlas | 30.485 ms |
 | SDF atlas | 37.997 ms |
-| Gradient SDF | 40.982 ms |
+| Gradient SDF | 43.373 ms |
 | Slug bands | 1.454 ms |
 | Cell-seeded analytic | 0.808 ms |
 | Adaptive bands | 0.740 ms |
@@ -68,7 +68,7 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 4. This negative result is useful: for original-curve rendering, Slug's axial coverage integral is a better primitive than exact signed distance on this GPU and workload. CSAC remains included so the failed trade-off can be inspected and reproduced.
 5. Repeated instances are 16 bytes in all three analytic renderers. Their acceleration data is stored once per unique glyph, so the analytic VRAM advantage grows with repeated text.
 6. Scale-aware LOD is the best balanced visual/runtime result: it matches SDF speed for ordinary text, accepts analytic cost where tiny SDF artifacts are most visible, and returns to original curves when extreme scaling exposes finite sampling.
-7. Gradient SDF is a useful single-representation middle ground. It improves localized magnification error with only a 3% ordinary-workload GPU cost, but increases total accounted VRAM by 68% versus scalar SDF.
+7. Gradient SDF is a useful single-representation middle ground. It improves localized magnification error with a 20% ordinary-workload GPU cost and 34% more total accounted VRAM than scalar SDF.
 
 ## Gradient reconstruction result
 
@@ -78,16 +78,17 @@ alpha error against adaptive analytic coverage.
 
 | Glyph | Size | Scalar SDF | Gradient SDF | Improvement |
 |---|---:|---:|---:|---:|
-| Sharp `A` | 192 px | 20.593 | 18.597 | 9.7% |
-| Sharp `A` | 384 px | 24.349 | 20.285 | 16.7% |
-| Sharp `A` | 768 px | 28.570 | 22.602 | 20.9% |
-| Curved `S` | 192 px | 19.630 | 18.784 | 4.3% |
-| Curved `S` | 384 px | 21.530 | 20.707 | 3.8% |
-| Curved `S` | 768 px | 28.698 | 26.396 | 8.0% |
+| Sharp `A` | 192 px | 20.593 | 18.780 | 8.8% |
+| Sharp `A` | 384 px | 24.349 | 20.349 | 16.4% |
+| Sharp `A` | 768 px | 28.570 | 22.776 | 20.3% |
+| Curved `S` | 192 px | 19.630 | 18.790 | 4.3% |
+| Curved `S` | 384 px | 21.530 | 20.740 | 3.7% |
+| Curved `S` | 768 px | 28.698 | 26.626 | 7.2% |
 
-At 16 px and 9,280 instances, gradient reconstruction measures 0.218 ms p50
-versus scalar SDF's 0.211 ms. Its `RG16F` atlas uses twice the texture storage;
-including identical instance buffers, totals are 1,269.0 versus 757.0 KiB.
+At 16 px and 9,280 instances, gradient reconstruction measures 0.288 ms p50
+versus scalar SDF's 0.239 ms. Its `R16F` plus `R8` textures use 1.5 times the
+atlas storage; including identical instance buffers, totals are 1,013.0 versus
+757.0 KiB.
 
 ## Tiny-text benchmark
 
@@ -117,7 +118,7 @@ tiny analytic tier, 220 to SDF, and 88 to the large analytic tier.
 | Renderer | GPU p50 | GPU p95 | VRAM | Draws |
 |---|---:|---:|---:|---:|
 | SDF atlas | 0.064 ms | 0.077 ms | 1,036.2 KiB | 1 |
-| Gradient SDF | 0.073 ms | 0.082 ms | 2,060.2 KiB | 1 |
+| Gradient SDF | 0.070 ms | 0.083 ms | 1,548.2 KiB | 1 |
 | Adaptive bands | 0.785 ms | 0.799 ms | 66.1 KiB | 1 |
 | **Scale-aware LOD** | **0.316 ms** | **0.330 ms** | **1,093.1 KiB** | **2** |
 

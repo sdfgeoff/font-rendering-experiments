@@ -675,17 +675,17 @@ impl Drop for SdfRenderer {
     }
 }
 
-/// Signed-distance atlas with per-texel first derivatives. The fragment shader
-/// blends four local Taylor reconstructions instead of bilinearly blending
-/// scalar distances.
+/// Signed-distance atlas with an encoded per-texel analytic gradient. The
+/// fragment shader evaluates a local Taylor plane instead of bilinearly
+/// blending scalar distances.
 pub struct GradientSdfRenderer {
     gl: Arc<glow::Context>,
     program: glow::Program,
     vao: glow::VertexArray,
     buffer: glow::Buffer,
-    texture: glow::Texture,
+    textures: [glow::Texture; 2],
     atlas: Atlas,
-    gradient_pixels: Vec<[f32; 2]>,
+    angle_pixels: Vec<u8>,
     instances: Vec<Instance>,
     ledger: ResourceLedger,
     prepare_micros: u128,
@@ -695,12 +695,15 @@ pub struct GradientSdfRenderer {
 impl GradientSdfRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
         let atlas = Atlas::build(font, layout.glyphs.iter().map(|glyph| glyph.glyph_id))?;
-        let gradient_pixels = gradient_pixels(&atlas);
-        let (program, vao, buffer, texture) = unsafe {
+        let angle_pixels = angle_pixels(&atlas);
+        let (program, vao, buffer, textures) = unsafe {
             let program = create_gradient_program(&gl)?;
             let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
             let buffer = gl.create_buffer().map_err(anyhow::Error::msg)?;
-            let texture = gl.create_texture().map_err(anyhow::Error::msg)?;
+            let textures = [
+                gl.create_texture().map_err(anyhow::Error::msg)?,
+                gl.create_texture().map_err(anyhow::Error::msg)?,
+            ];
             gl.bind_vertex_array(Some(vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
             for location in 0..2 {
@@ -715,19 +718,24 @@ impl GradientSdfRenderer {
                 );
                 gl.vertex_attrib_divisor(location, 1);
             }
-            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-            gl.tex_parameter_i32(
-                glow::TEXTURE_2D,
-                glow::TEXTURE_MIN_FILTER,
-                glow::NEAREST as i32,
-            );
-            gl.tex_parameter_i32(
-                glow::TEXTURE_2D,
-                glow::TEXTURE_MAG_FILTER,
-                glow::NEAREST as i32,
-            );
-            upload_gradient_atlas(&gl, &atlas, &gradient_pixels);
-            (program, vao, buffer, texture)
+            for texture in textures {
+                gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D,
+                    glow::TEXTURE_MIN_FILTER,
+                    glow::NEAREST as i32,
+                );
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D,
+                    glow::TEXTURE_MAG_FILTER,
+                    glow::NEAREST as i32,
+                );
+            }
+            gl.bind_texture(glow::TEXTURE_2D, Some(textures[0]));
+            upload_atlas(&gl, &atlas);
+            gl.bind_texture(glow::TEXTURE_2D, Some(textures[1]));
+            upload_angle_atlas(&gl, &atlas, &angle_pixels);
+            (program, vao, buffer, textures)
         };
         let timer = Mutex::new(GpuTimer::new(gl.clone()));
         let mut renderer = Self {
@@ -735,9 +743,9 @@ impl GradientSdfRenderer {
             program,
             vao,
             buffer,
-            texture,
+            textures,
             atlas,
-            gradient_pixels,
+            angle_pixels,
             instances: Vec::new(),
             ledger: ResourceLedger::default(),
             prepare_micros: 0,
@@ -750,7 +758,7 @@ impl GradientSdfRenderer {
     pub fn info() -> RendererInfo {
         RendererInfo {
             name: "Gradient SDF",
-            description: "RG16F distance + encoded-gradient Taylor reconstruction",
+            description: "R16F distance + R8 curve-gradient Taylor reconstruction",
             resolution_independent: false,
         }
     }
@@ -769,10 +777,14 @@ impl GradientSdfRenderer {
                 .copied()
                 .chain(layout.glyphs.iter().map(|glyph| glyph.glyph_id));
             self.atlas = Atlas::build(font, glyph_ids)?;
-            self.gradient_pixels = gradient_pixels(&self.atlas);
+            self.angle_pixels = angle_pixels(&self.atlas);
             unsafe {
-                self.gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
-                upload_gradient_atlas(&self.gl, &self.atlas, &self.gradient_pixels);
+                self.gl
+                    .bind_texture(glow::TEXTURE_2D, Some(self.textures[0]));
+                upload_atlas(&self.gl, &self.atlas);
+                self.gl
+                    .bind_texture(glow::TEXTURE_2D, Some(self.textures[1]));
+                upload_angle_atlas(&self.gl, &self.atlas, &self.angle_pixels);
             }
         }
         self.instances.clear();
@@ -802,8 +814,13 @@ impl GradientSdfRenderer {
         }
         self.ledger.set(
             ResourceKind::Texture,
-            "gradient-corrected RG16F atlas",
-            self.gradient_pixels.len() * 2 * size_of::<u16>(),
+            "gradient SDF distance R16F",
+            self.atlas.pixels.len() * size_of::<u16>(),
+        );
+        self.ledger.set(
+            ResourceKind::Texture,
+            "gradient direction R8",
+            self.angle_pixels.len(),
         );
         self.ledger.set(
             ResourceKind::VertexBuffer,
@@ -821,7 +838,15 @@ impl GradientSdfRenderer {
         unsafe {
             self.gl.use_program(Some(self.program));
             self.gl.bind_vertex_array(Some(self.vao));
-            self.gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
+            for (unit, texture) in self.textures.iter().enumerate() {
+                self.gl.active_texture(glow::TEXTURE0 + unit as u32);
+                self.gl.bind_texture(glow::TEXTURE_2D, Some(*texture));
+            }
+            for (name, unit) in [("u_distance", 0), ("u_angle", 1)] {
+                if let Some(location) = self.gl.get_uniform_location(self.program, name) {
+                    self.gl.uniform_1_i32(Some(&location), unit);
+                }
+            }
             if let Some(location) = self.gl.get_uniform_location(self.program, "u_viewport") {
                 self.gl
                     .uniform_2_f32(Some(&location), viewport_points[0], viewport_points[1]);
@@ -831,6 +856,7 @@ impl GradientSdfRenderer {
                 .blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
             self.gl
                 .draw_arrays_instanced(glow::TRIANGLES, 0, 6, self.instances.len() as i32);
+            self.gl.active_texture(glow::TEXTURE0);
         }
         timer.end();
         FrameMetrics {
@@ -855,18 +881,18 @@ impl Drop for GradientSdfRenderer {
             self.gl.delete_program(self.program);
             self.gl.delete_vertex_array(self.vao);
             self.gl.delete_buffer(self.buffer);
-            self.gl.delete_texture(self.texture);
+            for texture in self.textures {
+                self.gl.delete_texture(texture);
+            }
         }
     }
 }
 
-fn gradient_pixels(atlas: &Atlas) -> Vec<[f32; 2]> {
+fn angle_pixels(atlas: &Atlas) -> Vec<u8> {
     atlas
-        .pixels
+        .gradient_angles
         .iter()
-        .copied()
-        .zip(atlas.gradient_angles.iter().copied())
-        .map(|(distance, angle)| [distance, angle])
+        .map(|angle| (angle * 255.0).round().clamp(0.0, 255.0) as u8)
         .collect()
 }
 
@@ -886,17 +912,17 @@ unsafe fn upload_atlas(gl: &glow::Context, atlas: &Atlas) {
     }
 }
 
-unsafe fn upload_gradient_atlas(gl: &glow::Context, atlas: &Atlas, pixels: &[[f32; 2]]) {
+unsafe fn upload_angle_atlas(gl: &glow::Context, atlas: &Atlas, pixels: &[u8]) {
     unsafe {
         gl.tex_image_2d(
             glow::TEXTURE_2D,
             0,
-            glow::RG16F as i32,
+            glow::R8 as i32,
             atlas.width as i32,
             atlas.height as i32,
             0,
-            glow::RG,
-            glow::FLOAT,
+            glow::RED,
+            glow::UNSIGNED_BYTE,
             PixelUnpackData::Slice(Some(bytemuck::cast_slice(pixels))),
         );
     }
@@ -912,11 +938,11 @@ const vec2 C[6] = vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2
 void main(){vec2 c=C[gl_VertexID];vec2 p=i_rect.xy+c*i_rect.zw;
 gl_Position=vec4(p.x/u_viewport.x*2.0-1.0,1.0-p.y/u_viewport.y*2.0,0,1);v_uv=mix(i_uv.xy,i_uv.zw,c);}"#;
     const FRAGMENT: &str = r#"#version 330 core
-in vec2 v_uv;out vec4 color;uniform sampler2D u_atlas;
-float plane(ivec2 i,vec2 p){ivec2 s=textureSize(u_atlas,0);i=clamp(i,ivec2(0),s-1);
- vec2 sampleValue=texelFetch(u_atlas,i,0).rg;float angle=(sampleValue.g-0.5)*6.28318530718;
- vec2 gradient=vec2(cos(angle),sin(angle))/24.0;return sampleValue.r+dot(gradient,p-vec2(i));}
-void main(){ivec2 size=textureSize(u_atlas,0);vec2 p=v_uv*vec2(size)-vec2(0.5);ivec2 i=ivec2(floor(p+vec2(0.5)));
+in vec2 v_uv;out vec4 color;uniform sampler2D u_distance;uniform sampler2D u_angle;
+float plane(ivec2 i,vec2 p){ivec2 s=textureSize(u_distance,0);i=clamp(i,ivec2(0),s-1);
+ float distanceValue=texelFetch(u_distance,i,0).r;float angle=(texelFetch(u_angle,i,0).r-0.5)*6.28318530718;
+ vec2 gradient=vec2(cos(angle),sin(angle))/24.0;return distanceValue+dot(gradient,p-vec2(i));}
+void main(){ivec2 size=textureSize(u_distance,0);vec2 p=v_uv*vec2(size)-vec2(0.5);ivec2 i=ivec2(floor(p+vec2(0.5)));
  float d=plane(i,p);float width=max(fwidth(d),1.0/65535.0);
  float coverage=clamp((d-0.5)/width+0.5,0.0,1.0);color=vec4(vec3(0.92),coverage);}"#;
     unsafe {
@@ -1055,9 +1081,8 @@ mod tests {
             glyphs: HashMap::new(),
             built_glyphs: HashSet::new(),
         };
-        let gradients = gradient_pixels(&atlas);
-        assert!((gradients[1][0] - 0.3).abs() < 1.0e-6);
-        assert!((gradients[1][1] - 0.5).abs() < 1.0e-6);
+        let angles = angle_pixels(&atlas);
+        assert_eq!(angles[1], 128);
     }
 
     fn square_segments(offset: f32) -> Vec<Segment> {
