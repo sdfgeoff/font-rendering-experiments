@@ -13,6 +13,7 @@ use cell_axial_renderer::CellAxialRenderer;
 use coverage_pyramid_renderer::CoveragePyramidRenderer;
 use cubic_sdf_renderer::CubicSdfRenderer;
 use curvature_sdf_renderer::CurvatureSdfRenderer;
+use direct_outline_renderer::DirectOutlineRenderer;
 use glow::HasContext as _;
 use glutin::{
     config::{ConfigTemplateBuilder, GlConfig as _},
@@ -89,6 +90,9 @@ fn main() -> Result<()> {
     let started = Instant::now();
     let implicit = ImplicitQuadraticRenderer::new(gl.clone(), &font, &layout)?;
     let implicit_build = started.elapsed();
+    let started = Instant::now();
+    let direct = DirectOutlineRenderer::new(gl.clone(), &font, &layout)?;
+    let direct_build = started.elapsed();
     let started = Instant::now();
     let sdf = SdfRenderer::new(gl.clone(), &font, &layout)?;
     let sdf_build = started.elapsed();
@@ -172,6 +176,9 @@ fn main() -> Result<()> {
         benchmark(&gl, "Implicit quadratics", || {
             implicit.render([WIDTH as f32, HEIGHT as f32])
         }),
+        benchmark(&gl, "Direct outline", || {
+            direct.render([WIDTH as f32, HEIGHT as f32])
+        }),
     ];
 
     println!("Font: {} ({})", font.summary().family, font_path.display());
@@ -232,6 +239,7 @@ fn main() -> Result<()> {
         ("Summed Area Table", sat_build),
         ("Tessellated mesh", mesh_build),
         ("Implicit quadratics", implicit_build),
+        ("Direct outline", direct_build),
         ("SDF atlas", sdf_build),
         ("SDF + SAT atlas", sdf_sat_build),
         ("Packed SDF + SAT", packed_sdf_sat_build),

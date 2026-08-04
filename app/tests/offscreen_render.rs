@@ -11,6 +11,7 @@ use cell_axial_renderer::CellAxialRenderer;
 use coverage_pyramid_renderer::CoveragePyramidRenderer;
 use cubic_sdf_renderer::CubicSdfRenderer;
 use curvature_sdf_renderer::CurvatureSdfRenderer;
+use direct_outline_renderer::DirectOutlineRenderer;
 use fontdue::{Font as CpuFont, FontSettings};
 use glow::{HasContext as _, PixelPackData};
 use glutin::{
@@ -252,6 +253,13 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert_visible_output("implicit quadratics", &implicit_pixels);
     assert_gpu_timer(&gl, || implicit.render([WIDTH as f32, HEIGHT as f32]));
 
+    let direct = DirectOutlineRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let direct_pixels = render_and_read(&gl, || {
+        direct.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("direct outline", &direct_pixels);
+    assert_gpu_timer(&gl, || direct.render([WIDTH as f32, HEIGHT as f32]));
+
     // A missing or partial texture upload produces a dramatically sparse frame.
     let bitmap_covered = covered_pixel_count(&bitmap_pixels);
     let pyramid_covered = covered_pixel_count(&pyramid_pixels);
@@ -267,6 +275,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     let hybrid_covered = covered_pixel_count(&hybrid_pixels);
     let cell_axial_covered = covered_pixel_count(&cell_axial_pixels);
     let implicit_covered = covered_pixel_count(&implicit_pixels);
+    let direct_covered = covered_pixel_count(&direct_pixels);
     let adaptive_covered = covered_pixel_count(&adaptive_pixels);
     let lod_covered = covered_pixel_count(&lod_pixels);
     assert!(
@@ -320,6 +329,10 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert!(
         implicit_covered > bitmap_covered / 3 && implicit_covered < bitmap_covered * 3,
         "implicit-quadratic coverage {implicit_covered} is implausible versus bitmap coverage {bitmap_covered}"
+    );
+    assert!(
+        direct_covered > bitmap_covered / 3 && direct_covered < bitmap_covered * 3,
+        "direct-outline coverage {direct_covered} is implausible versus bitmap coverage {bitmap_covered}"
     );
     assert!(
         adaptive_covered > bitmap_covered / 3 && adaptive_covered < bitmap_covered * 3,
@@ -492,6 +505,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     validate_sdf_sat_transition(&gl, &font);
     validate_tiny_lod(&gl, &font);
     validate_tiny_quality_corpus(&gl);
+    validate_direct_outline(&gl);
     validate_complex_cjk_ttf(&gl);
     validate_rough_decorative_ttf(&gl);
     validate_styled_font_lod(&gl);
@@ -682,6 +696,100 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         maximum_totals[7],
         mae_totals[6],
         maximum_totals[6]
+    );
+}
+
+fn validate_direct_outline(gl: &Arc<glow::Context>) {
+    let mut tiny_total = 0.0;
+    let mut large_total = 0.0;
+    for (name, sample) in [
+        ("DejaVuSans.ttf", 'S'),
+        ("DancingScript[wght].ttf", 'g'),
+        ("RubikDirt-Regular.ttf", 'R'),
+        ("ipag.ttf", '語'),
+    ] {
+        let font = FontData::load(corpus_font(name), 0).unwrap();
+        let glyph_id = font.face().glyph_index(sample).unwrap().0;
+        let bounds = font
+            .face()
+            .glyph_bounding_box(ttf_parser::GlyphId(glyph_id))
+            .unwrap();
+        for glyph_px in [8.0, 192.0] {
+            let glyph = GlyphInstance {
+                glyph_id,
+                x: 120.0,
+                baseline_y: 280.0,
+                px: glyph_px,
+            };
+            let layout = Layout {
+                glyphs: vec![glyph],
+                ..Layout::default()
+            };
+            let supersample = if glyph_px <= 8.0 { 32 } else { 8 };
+            let reference = cpu_supersampled_glyph(&font, &glyph, supersample);
+            let direct = DirectOutlineRenderer::new(gl.clone(), &font, &layout).unwrap();
+            let pixels = render_and_read(gl, || {
+                direct.render([WIDTH as f32, HEIGHT as f32]);
+            });
+            let covered = covered_pixel_count(&pixels);
+            eprintln!("direct outline {name} {sample} {glyph_px}px covered pixels: {covered}");
+            assert!(
+                covered > 0,
+                "direct outline produced no coverage for {name} {sample} at {glyph_px}px"
+            );
+            let scale = glyph_px / f32::from(font.summary().units_per_em);
+            let rect = [
+                glyph.x + f32::from(bounds.x_min) * scale - 2.0,
+                glyph.baseline_y - f32::from(bounds.y_max) * scale - 2.0,
+                glyph.x + f32::from(bounds.x_max) * scale + 2.0,
+                glyph.baseline_y - f32::from(bounds.y_min) * scale + 2.0,
+            ];
+            let mae = alpha_mean_absolute_difference_in_rect(&pixels, &reference, rect);
+            let maximum = alpha_maximum_difference_in_rect(&pixels, &reference, rect);
+            eprintln!(
+                "direct outline {name} {sample} {glyph_px}px CPU-reference MAE/max: {mae:.3}/{maximum}"
+            );
+            assert!(
+                mae.is_finite() && mae < 40.0,
+                "direct outline quality failure for {name} {sample} at {glyph_px}px: {mae:.3}/{maximum}"
+            );
+            if glyph_px <= 8.0 {
+                tiny_total += mae;
+            } else {
+                large_total += mae;
+            }
+        }
+    }
+    eprintln!(
+        "direct outline four-font CPU-reference totals: 8px {tiny_total:.3}, 192px {large_total:.3}"
+    );
+
+    let font = FontData::load(corpus_font("DejaVuSans.ttf"), 0).unwrap();
+    let glyph_id = font.face().glyph_index('O').unwrap().0;
+    let layout = Layout {
+        glyphs: vec![GlyphInstance {
+            glyph_id,
+            x: 70.0,
+            baseline_y: 400.0,
+            px: 300.0,
+        }],
+        ..Layout::default()
+    };
+    let renderer = DirectOutlineRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let pixels = render_and_read(gl, || {
+        renderer.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    let bounds = font
+        .face()
+        .glyph_bounding_box(ttf_parser::GlyphId(glyph_id))
+        .unwrap();
+    let scale = 300.0 / f32::from(font.summary().units_per_em);
+    let center_x = 70.0 + f32::from(bounds.x_min + bounds.x_max) * 0.5 * scale;
+    let center_y = 400.0 - f32::from(bounds.y_min + bounds.y_max) * 0.5 * scale;
+    assert_eq!(
+        alpha_at_screen_point(&pixels, center_x, center_y),
+        0,
+        "direct outline must preserve O's counter"
     );
 }
 

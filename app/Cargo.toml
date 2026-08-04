@@ -14,6 +14,7 @@ cell-axial-renderer = { path = "../approaches/cell-axial" }
 coverage-pyramid-renderer = { path = "../approaches/coverage-pyramid" }
 cubic-sdf-renderer = { path = "../approaches/cubic-sdf" }
 curvature-sdf-renderer = { path = "../approaches/curvature-sdf" }
+direct-outline-renderer = { path = "../approaches/direct-outline" }
 eframe = { version = "0.35", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 egui_glow = "0.35"
 glow.workspace = true

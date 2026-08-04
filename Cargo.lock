@@ -490,6 +490,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "direct-outline-renderer"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "gl-timer",
+ "glow",
+ "text-render-core",
+ "ttf-parser",
+]
+
+[[package]]
 name = "dispatch"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2574,6 +2586,7 @@ dependencies = [
  "coverage-pyramid-renderer",
  "cubic-sdf-renderer",
  "curvature-sdf-renderer",
+ "direct-outline-renderer",
  "eframe",
  "egui_glow",
  "fontdue",
