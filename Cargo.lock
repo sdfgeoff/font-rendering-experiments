@@ -1375,6 +1375,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "lod-renderer"
+version = "0.1.0"
+dependencies = [
+ "adaptive-renderer",
+ "anyhow",
+ "glow",
+ "sdf-renderer",
+ "text-render-core",
+]
+
+[[package]]
 name = "log"
 version = "0.4.33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2436,6 +2447,7 @@ dependencies = [
  "glutin",
  "glutin-winit",
  "hybrid-renderer",
+ "lod-renderer",
  "sdf-renderer",
  "slug-renderer",
  "text-render-core",

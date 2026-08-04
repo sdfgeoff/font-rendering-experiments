@@ -606,6 +606,10 @@ impl SdfRenderer {
             gpu_elapsed: timer.latest(),
         }
     }
+
+    pub fn gpu_bytes(&self) -> usize {
+        self.ledger.gpu_bytes()
+    }
 }
 
 impl Drop for SdfRenderer {

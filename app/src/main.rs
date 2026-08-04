@@ -9,6 +9,7 @@ use anyhow::{Context as _, Result, bail};
 use bitmap_renderer::BitmapRenderer;
 use eframe::{egui, glow, glow::HasContext as _};
 use hybrid_renderer::HybridRenderer;
+use lod_renderer::LodRenderer;
 use sdf_renderer::SdfRenderer;
 use slug_renderer::SlugRenderer;
 use text_render_core::{FontData, FrameMetrics, Layout, LayoutEngine, LayoutOptions, Workload};
@@ -74,7 +75,7 @@ struct LabApp {
     layout: Layout,
     layout_micros: u128,
     scale: f32,
-    visible_renderers: [bool; 5],
+    visible_renderers: [bool; 6],
     font_status: Option<String>,
     bitmap: Arc<Mutex<BitmapRenderer>>,
     bitmap_metrics: Arc<Mutex<FrameMetrics>>,
@@ -86,6 +87,8 @@ struct LabApp {
     hybrid_metrics: Arc<Mutex<FrameMetrics>>,
     adaptive: Arc<Mutex<AdaptiveRenderer>>,
     adaptive_metrics: Arc<Mutex<FrameMetrics>>,
+    lod: Arc<Mutex<LodRenderer>>,
+    lod_metrics: Arc<Mutex<FrameMetrics>>,
 }
 
 impl LabApp {
@@ -117,6 +120,7 @@ impl LabApp {
             &font,
             &layout,
         )?));
+        let lod = Arc::new(Mutex::new(LodRenderer::new(gl.clone(), &font, &layout)?));
         Ok(Self {
             gl,
             gl_summary,
@@ -129,7 +133,7 @@ impl LabApp {
             scale: 1.0,
             // The analytic renderers are valuable comparisons, but pathological
             // outlines can make them too expensive to enable by default.
-            visible_renderers: [true, true, false, false, false],
+            visible_renderers: [true, true, false, false, false, true],
             font_status: None,
             bitmap,
             bitmap_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
@@ -141,6 +145,8 @@ impl LabApp {
             hybrid_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
             adaptive,
             adaptive_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
+            lod,
+            lod_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
         })
     }
 
@@ -179,6 +185,11 @@ impl LabApp {
             .expect("adaptive renderer lock poisoned")
             .prepare(&self.font, &self.layout)
             .expect("validated font should remain renderable");
+        self.lod
+            .lock()
+            .expect("LOD renderer lock poisoned")
+            .prepare(&self.font, &self.layout)
+            .expect("validated font should remain renderable");
     }
 
     fn load_font(&mut self, path: PathBuf) -> Result<()> {
@@ -190,6 +201,7 @@ impl LabApp {
         let slug = SlugRenderer::new(self.gl.clone(), &font, &layout)?;
         let hybrid = HybridRenderer::new(self.gl.clone(), &font, &layout)?;
         let adaptive = AdaptiveRenderer::new(self.gl.clone(), &font, &layout)?;
+        let lod = LodRenderer::new(self.gl.clone(), &font, &layout)?;
         self.font_path = path;
         self.font = font;
         self.layout = layout;
@@ -199,11 +211,13 @@ impl LabApp {
         self.slug = Arc::new(Mutex::new(slug));
         self.hybrid = Arc::new(Mutex::new(hybrid));
         self.adaptive = Arc::new(Mutex::new(adaptive));
+        self.lod = Arc::new(Mutex::new(lod));
         self.bitmap_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.sdf_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.slug_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.hybrid_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.adaptive_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
+        self.lod_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         Ok(())
     }
 }
@@ -271,6 +285,7 @@ impl eframe::App for LabApp {
                 ui.checkbox(&mut self.visible_renderers[2], "Slug bands");
                 ui.checkbox(&mut self.visible_renderers[3], "Cell-seeded");
                 ui.checkbox(&mut self.visible_renderers[4], "Adaptive bands");
+                ui.checkbox(&mut self.visible_renderers[5], "Scale-aware LOD");
                 ui.separator();
                 ui.heading("Current input");
                 ui.label(format!("{} glyph instances", self.layout.glyphs.len()));
@@ -387,6 +402,25 @@ impl eframe::App for LabApp {
                     stats.minimum_axis_bands,
                     stats.maximum_axis_bands
                 ));
+                ui.separator();
+                ui.heading(LodRenderer::info().name);
+                ui.small(LodRenderer::info().description);
+                let stats = self.lod.lock().expect("LOD renderer lock poisoned").stats();
+                let metrics = self
+                    .lod_metrics
+                    .lock()
+                    .expect("LOD metrics lock poisoned")
+                    .clone();
+                ui.label(format!(
+                    "{:.3} ms CPU submit · {} KiB VRAM",
+                    metrics.cpu_submit.as_secs_f64() * 1000.0,
+                    metrics.gpu_bytes / 1024
+                ));
+                ui.label(gpu_time_label(&metrics));
+                ui.label(format!(
+                    "{} SDF · {} analytic instances",
+                    stats.sdf_instances, stats.analytic_instances
+                ));
             });
             columns[1].vertical(|ui| {
                 let visible_count = self
@@ -445,6 +479,16 @@ impl eframe::App for LabApp {
                                 "Adaptive bands",
                                 self.adaptive.clone(),
                                 self.adaptive_metrics.clone(),
+                                |renderer, viewport| renderer.render(viewport),
+                            );
+                            column += 1;
+                        }
+                        if self.visible_renderers[5] {
+                            renderer_panel(
+                                &mut renderers[column],
+                                "Scale-aware LOD",
+                                self.lod.clone(),
+                                self.lod_metrics.clone(),
                                 |renderer, viewport| renderer.render(viewport),
                             );
                         }

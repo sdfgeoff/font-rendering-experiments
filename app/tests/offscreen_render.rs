@@ -16,6 +16,7 @@ use glutin::{
 };
 use glutin_winit::DisplayBuilder;
 use hybrid_renderer::HybridRenderer;
+use lod_renderer::LodRenderer;
 use sdf_renderer::SdfRenderer;
 use slug_renderer::SlugRenderer;
 use text_render_core::{FontData, GlyphInstance, Layout, LayoutEngine, LayoutOptions, Workload};
@@ -120,6 +121,13 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert_visible_output("adaptive bands", &adaptive_pixels);
     assert_gpu_timer(&gl, || adaptive.render([WIDTH as f32, HEIGHT as f32]));
 
+    let lod = LodRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let lod_pixels = render_and_read(&gl, || {
+        lod.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("scale-aware LOD", &lod_pixels);
+    assert_gpu_timer(&gl, || lod.render([WIDTH as f32, HEIGHT as f32]));
+
     let hybrid = HybridRenderer::new(gl.clone(), &font, &layout).unwrap();
     let hybrid_pixels = render_and_read(&gl, || {
         hybrid.render([WIDTH as f32, HEIGHT as f32]);
@@ -133,6 +141,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     let slug_covered = covered_pixel_count(&slug_pixels);
     let hybrid_covered = covered_pixel_count(&hybrid_pixels);
     let adaptive_covered = covered_pixel_count(&adaptive_pixels);
+    let lod_covered = covered_pixel_count(&lod_pixels);
     assert!(
         sdf_covered > bitmap_covered / 3 && sdf_covered < bitmap_covered * 3,
         "SDF coverage {sdf_covered} is implausible versus bitmap coverage {bitmap_covered}"
@@ -148,6 +157,10 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert!(
         adaptive_covered > bitmap_covered / 3 && adaptive_covered < bitmap_covered * 3,
         "adaptive coverage {adaptive_covered} is implausible versus bitmap coverage {bitmap_covered}"
+    );
+    assert!(
+        lod_covered > bitmap_covered / 3 && lod_covered < bitmap_covered * 3,
+        "LOD coverage {lod_covered} is implausible versus bitmap coverage {bitmap_covered}"
     );
     let adaptive_difference = alpha_mean_absolute_difference(&slug_pixels, &adaptive_pixels);
     assert!(
@@ -214,6 +227,48 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     validate_sdf_moderate_zoom(&gl, &font);
     validate_complex_cjk_ttf(&gl);
     validate_rough_decorative_ttf(&gl);
+    validate_styled_font_lod(&gl);
+}
+
+fn validate_styled_font_lod(gl: &Arc<glow::Context>) {
+    for (name, sample) in [
+        ("DejaVuSerif-Italic.ttf", 'S'),
+        ("DancingScript[wght].ttf", 'g'),
+        ("UnifrakturCook-Bold.ttf", 'W'),
+    ] {
+        let font = FontData::load(corpus_font(name), 0).unwrap();
+        let glyph_id = font
+            .face()
+            .glyph_index(sample)
+            .unwrap_or_else(|| panic!("{name} does not map {sample}"))
+            .0;
+        let layout = Layout {
+            glyphs: vec![
+                GlyphInstance {
+                    glyph_id,
+                    x: 40.0,
+                    baseline_y: 180.0,
+                    px: 128.0,
+                },
+                GlyphInstance {
+                    glyph_id,
+                    x: 220.0,
+                    baseline_y: 390.0,
+                    px: 256.0,
+                },
+            ],
+            ..Layout::default()
+        };
+        let lod = LodRenderer::new(gl.clone(), &font, &layout).unwrap();
+        assert_eq!(
+            (lod.stats().sdf_instances, lod.stats().analytic_instances),
+            (1, 1)
+        );
+        let pixels = render_and_read(gl, || {
+            lod.render([WIDTH as f32, HEIGHT as f32]);
+        });
+        assert_visible_output(&format!("{name} scale-aware LOD"), &pixels);
+    }
 }
 
 fn validate_rough_decorative_ttf(gl: &Arc<glow::Context>) {
@@ -241,6 +296,15 @@ fn validate_rough_decorative_ttf(gl: &Arc<glow::Context>) {
     assert!(
         difference < 1.0,
         "rough adaptive coverage differs from fixed Slug by {difference:.2} alpha levels"
+    );
+    let lod = LodRenderer::new(gl.clone(), &font, &layout).unwrap();
+    assert_eq!(lod.stats().analytic_instances, 1);
+    let lod_pixels = render_and_read(gl, || {
+        lod.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert!(
+        alpha_mean_absolute_difference(&adaptive_pixels, &lod_pixels) < 0.01,
+        "rough 256 px LOD must select analytic coverage"
     );
 }
 
@@ -281,6 +345,15 @@ fn validate_sdf_moderate_zoom(gl: &Arc<glow::Context>, font: &FontData) {
     assert!(
         difference < 4.0,
         "192 px continuous-outline SDF differs from analytic coverage by {difference:.2} mean alpha levels"
+    );
+    let lod = LodRenderer::new(gl.clone(), font, &layout).unwrap();
+    assert_eq!(lod.stats().sdf_instances, 1);
+    let lod_pixels = render_and_read(gl, || {
+        lod.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert!(
+        alpha_mean_absolute_difference(&sdf_pixels, &lod_pixels) < 0.01,
+        "192 px LOD must select SDF coverage"
     );
 }
 
@@ -336,6 +409,15 @@ fn validate_complex_cjk_ttf(gl: &Arc<glow::Context>) {
         difference < 1.0,
         "complex CJK adaptive coverage differs by {difference:.2} alpha levels"
     );
+    let lod = LodRenderer::new(gl.clone(), &font, &layout).unwrap();
+    assert_eq!(lod.stats().analytic_instances, 1);
+    let lod_pixels = render_and_read(gl, || {
+        lod.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert!(
+        alpha_mean_absolute_difference(&adaptive_pixels, &lod_pixels) < 0.01,
+        "256 px complex CJK LOD must select analytic coverage"
+    );
 }
 
 fn assert_extreme_scale_agreement(
@@ -386,6 +468,27 @@ fn assert_extreme_scale_agreement(
     assert!(
         difference < 1.0,
         "{glyph_px}px adaptive bands differ by {difference:.2} mean alpha levels"
+    );
+    let lod = LodRenderer::new(gl.clone(), font, &layout).unwrap();
+    let lod_pixels = render_and_read(gl, || {
+        lod.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    let (expected, stats) = if glyph_px <= lod_renderer::ANALYTIC_THRESHOLD_PX {
+        let sdf = SdfRenderer::new(gl.clone(), font, &layout).unwrap();
+        let pixels = render_and_read(gl, || {
+            sdf.render([WIDTH as f32, HEIGHT as f32]);
+        });
+        (pixels, (1, 0))
+    } else {
+        (adaptive_pixels, (0, 1))
+    };
+    assert_eq!(
+        (lod.stats().sdf_instances, lod.stats().analytic_instances),
+        stats
+    );
+    assert!(
+        alpha_mean_absolute_difference(&expected, &lod_pixels) < 0.01,
+        "{glyph_px}px LOD output does not match its selected renderer"
     );
 }
 

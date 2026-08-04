@@ -7,7 +7,7 @@ use std::{
 };
 
 use adaptive_renderer::AdaptiveRenderer;
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use bitmap_renderer::BitmapRenderer;
 use glow::HasContext as _;
 use glutin::{
@@ -18,6 +18,7 @@ use glutin::{
 };
 use glutin_winit::DisplayBuilder;
 use hybrid_renderer::HybridRenderer;
+use lod_renderer::LodRenderer;
 use sdf_renderer::SdfRenderer;
 use slug_renderer::SlugRenderer;
 use text_render_core::{FontData, FrameMetrics, LayoutEngine, LayoutOptions, Workload};
@@ -31,9 +32,13 @@ const WARMUP_FRAMES: usize = 8;
 const SAMPLES: usize = 40;
 
 fn main() -> Result<()> {
-    let font_path = font_path()?;
+    let (font_path, size_ladder) = benchmark_args()?;
     let font = FontData::load(&font_path, 0)?;
-    let workload = Workload::lorem(40, 16.0);
+    let workload = if size_ladder {
+        Workload::size_ladder()
+    } else {
+        Workload::lorem(40, 16.0)
+    };
     let layout = LayoutEngine.layout(
         &font,
         &workload,
@@ -70,6 +75,9 @@ fn main() -> Result<()> {
     let started = Instant::now();
     let adaptive = AdaptiveRenderer::new(gl.clone(), &font, &layout)?;
     let adaptive_build = started.elapsed();
+    let started = Instant::now();
+    let lod = LodRenderer::new(gl.clone(), &font, &layout)?;
+    let lod_build = started.elapsed();
 
     let results = [
         benchmark(&gl, "Bitmap atlas", || {
@@ -87,12 +95,16 @@ fn main() -> Result<()> {
         benchmark(&gl, "Adaptive bands", || {
             adaptive.render([WIDTH as f32, HEIGHT as f32])
         }),
+        benchmark(&gl, "Scale-aware LOD", || {
+            lod.render([WIDTH as f32, HEIGHT as f32])
+        }),
     ];
 
     println!("Font: {} ({})", font.summary().family, font_path.display());
     println!("GPU: {gl_description}");
     println!(
-        "Workload: {} glyph instances, {}×{} pbuffer, {SAMPLES} samples",
+        "Workload: {}, {} glyph instances, {}×{} pbuffer, {SAMPLES} samples",
+        workload.name,
         layout.glyphs.len(),
         WIDTH,
         HEIGHT
@@ -129,6 +141,11 @@ fn main() -> Result<()> {
         stats.minimum_axis_bands,
         stats.maximum_axis_bands,
     );
+    let stats = lod.stats();
+    println!(
+        "Scale-aware LOD: {} SDF / {} analytic instances",
+        stats.sdf_instances, stats.analytic_instances
+    );
     println!();
     println!("| Renderer | One-time build |");
     println!("|---|---:|");
@@ -138,6 +155,7 @@ fn main() -> Result<()> {
         ("Slug bands", slug_build),
         ("Cell-seeded analytic", hybrid_build),
         ("Adaptive bands", adaptive_build),
+        ("Scale-aware LOD", lod_build),
     ] {
         println!("| {name} | {:.3} ms |", millis(elapsed));
     }
@@ -230,20 +248,33 @@ fn create_context() -> Result<(
     Ok((gl, context, surface))
 }
 
-fn font_path() -> Result<PathBuf> {
-    if let Some(path) = std::env::args_os().nth(1) {
-        return Ok(PathBuf::from(path));
+fn benchmark_args() -> Result<(PathBuf, bool)> {
+    let mut font_path = None;
+    let mut size_ladder = false;
+    for argument in std::env::args_os().skip(1) {
+        if argument == "--size-ladder" {
+            size_ladder = true;
+        } else if font_path.is_none() {
+            font_path = Some(PathBuf::from(argument));
+        } else {
+            bail!("usage: benchmark [FONT.ttf] [--size-ladder]");
+        }
     }
-    [
-        "/usr/share/fonts/TTF/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/dejavu/DejaVuSans.ttf",
-        "/System/Library/Fonts/Supplemental/Arial.ttf",
-        "C:\\Windows\\Fonts\\arial.ttf",
-    ]
-    .into_iter()
-    .map(Path::new)
-    .find(|path| path.is_file())
-    .map(Path::to_owned)
-    .context("no test TTF found; pass a font path as the first argument")
+    let path = font_path.or_else(|| {
+        [
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "C:\\Windows\\Fonts\\arial.ttf",
+        ]
+        .into_iter()
+        .map(Path::new)
+        .find(|path| path.is_file())
+        .map(Path::to_owned)
+    });
+    Ok((
+        path.context("no test TTF found; pass a font path as the first argument")?,
+        size_ladder,
+    ))
 }

@@ -472,6 +472,10 @@ impl AdaptiveRenderer {
     pub fn cubic_segment_count(&self) -> usize {
         self.store.outline.cubic_segments
     }
+
+    pub fn gpu_bytes(&self) -> usize {
+        self.ledger.gpu_bytes()
+    }
 }
 
 fn upload_texture(

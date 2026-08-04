@@ -13,6 +13,7 @@ See [test-fonts/](test-fonts/) for the redistributable font corpus, including ro
 3. `approaches/slug`: a paper/reference-guided implementation of Eric Lengyel's Slug algorithm. It selects sorted curves from 16 horizontal and vertical bands, analytically integrates coverage along both pixel axes, and submits one tight instanced quad per visible glyph. The implementation credits and links the public reference shaders in its source. It is resolution-independent for TrueType quadratics; OpenType CFF cubics currently use documented quadratic subdivision.
 4. `approaches/hybrid`: the new cell-seeded analytic coverage method. It adds a compact 4×4 winding/edge grid per unique glyph so interior fragments avoid curve work and boundary fragments inspect only nearby edges while retaining analytic, resolution-independent coverage.
 5. `approaches/adaptive`: Slug-style analytic coverage with 16–64 bands selected per glyph axis. It keeps ordinary outlines compact while bounding the candidate loops of detailed decorative glyphs more effectively.
+6. `approaches/lod`: a scale-aware composition that uses continuous SDF through the validated 192 px range and adaptive original-curve coverage above it. Ordinary layouts take one atlas draw; mixed layouts take two draws.
 
 The comparison shell loads a TTF, builds deterministic size-ladder and large Lorem Ipsum workloads, initializes a `glow` OpenGL context, and reports the GL implementation plus common input metrics.
 
@@ -22,6 +23,7 @@ The comparison shell loads a TTF, builds deterministic size-ladder and large Lor
 cargo run --release -p text-render-lab
 cargo run --release -p text-render-lab -- --font /path/to/font.ttf
 cargo run --release -p text-render-lab --bin benchmark
+cargo run --release -p text-render-lab --bin benchmark -- --size-ladder
 ```
 
 The default font search covers common Linux, macOS, and Windows locations.
