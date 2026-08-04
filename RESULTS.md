@@ -285,6 +285,7 @@ The suite verifies:
 12. Tessellated mesh tests run against an 8-sample pbuffer, preserve `O`, and cover complex CJK and rough decorative outlines. Tiny and magnified edge diagnostics expose MSAA's coverage quantization instead of treating nonempty output as sufficient quality evidence.
 13. Summed Area Table must improve both aggregate cropped MAE and aggregate maximum local error over the coverage pyramid, while preserving holes and rendering complex CJK and rough decorative outlines.
 14. The 8 px corpus test covers six font styles. Coverage pyramid must beat bitmap and SDF on aggregate MAE and maximum error; Summed Area Table must beat SDF on both aggregates.
+15. Implicit-quadratic geometry preserves holes, remains within a bounded magnified edge error, and must beat bitmap and scalar SDF on aggregate 8 px corpus MAE and maximum error.
 
 At 192 px, the continuous-outline SDF differs from Slug by 0.964 mean 8-bit alpha levels within the tested glyph region. At extreme magnification, any finite single-channel SDF eventually exposes its bilinear sampling grid; Slug and CSAC instead continue evaluating the original font-unit curves without rebuilding scale-dependent resources.
 
@@ -334,6 +335,29 @@ On the standard 9,280-instance workload it measured 16.387 ms GPU p50,
 alpha MAE against Slug is 4.305/255. This is retained as a measured negative
 result: local candidate reduction does not recover the cost of solving and
 integrating crossings along both pixel axes.
+
+## Implicit quadratic geometry
+
+The implicit-quadratic experiment leaves atlases behind. A cached triangle mesh
+fills the outline formed by straight chords; one correction triangle per
+TrueType quadratic evaluates `u² - v` in the fragment shader, and narrow line
+strips handle straight-edge antialiasing. Original quadratic geometry is kept
+at every scale, with no closest-point iteration or per-fragment curve list.
+
+| Metric | Implicit quadratics | Tessellated mesh | Adaptive bands | Slug |
+|---|---:|---:|---:|---:|
+| GPU p50 | 2.504 ms | 1.700 ms | 3.613 ms | 10.156 ms |
+| VRAM | 268.9 KiB | 388.0 KiB | 154.5 KiB | 159.5 KiB |
+| Build | 1.395 ms | 1.597 ms | 1.125 ms | 1.308 ms |
+| Draws | 120 | 24 | 1 | 1 |
+
+This is a useful new trade-off rather than a universal winner. Magnified `A`
+edge MAE is 15.744–18.370, beating every sampled-distance and mesh result in
+those cases. Magnified curved `S` edges score 38.201–40.211, worse than the
+other magnification approaches. At 8 px, the six-font aggregate MAE/max is
+49.636/514 versus scalar SDF's 50.481/667 and tessellated mesh's 79.365/636.
+The rough Rubik Dirt case remains poor, showing that overlapping correction
+geometry and heavy boundary detail need a more robust pass organization.
 
 ## Current limitations
 

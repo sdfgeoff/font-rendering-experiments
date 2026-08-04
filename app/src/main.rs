@@ -12,6 +12,7 @@ use cubic_sdf_renderer::CubicSdfRenderer;
 use eframe::{egui, glow, glow::HasContext as _};
 use gradient_sdf_renderer::GradientSdfRenderer;
 use hybrid_renderer::HybridRenderer;
+use implicit_quadratic_renderer::ImplicitQuadraticRenderer;
 use lod_renderer::LodRenderer;
 use mesh_renderer::MeshRenderer;
 use sdf_renderer::SdfRenderer;
@@ -81,7 +82,7 @@ struct LabApp {
     layout: Layout,
     layout_micros: u128,
     scale: f32,
-    visible_renderers: [bool; 11],
+    visible_renderers: [bool; 12],
     font_status: Option<String>,
     bitmap: Arc<Mutex<BitmapRenderer>>,
     bitmap_metrics: Arc<Mutex<FrameMetrics>>,
@@ -89,6 +90,8 @@ struct LabApp {
     pyramid_metrics: Arc<Mutex<FrameMetrics>>,
     mesh: Arc<Mutex<MeshRenderer>>,
     mesh_metrics: Arc<Mutex<FrameMetrics>>,
+    implicit: Arc<Mutex<ImplicitQuadraticRenderer>>,
+    implicit_metrics: Arc<Mutex<FrameMetrics>>,
     summed_area_table: Arc<Mutex<SummedAreaTableRenderer>>,
     sat_metrics: Arc<Mutex<FrameMetrics>>,
     sdf: Arc<Mutex<SdfRenderer>>,
@@ -134,6 +137,11 @@ impl LabApp {
             &layout,
         )?));
         let mesh = Arc::new(Mutex::new(MeshRenderer::new(gl.clone(), &font, &layout)?));
+        let implicit = Arc::new(Mutex::new(ImplicitQuadraticRenderer::new(
+            gl.clone(),
+            &font,
+            &layout,
+        )?));
         let summed_area_table = Arc::new(Mutex::new(SummedAreaTableRenderer::new(
             gl.clone(),
             &font,
@@ -171,7 +179,7 @@ impl LabApp {
             // The analytic renderers are valuable comparisons, but pathological
             // outlines can make them too expensive to enable by default.
             visible_renderers: [
-                true, true, false, false, false, true, false, false, false, false, false,
+                true, true, false, false, false, true, false, false, false, false, false, false,
             ],
             font_status: None,
             bitmap,
@@ -180,6 +188,8 @@ impl LabApp {
             pyramid_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
             mesh,
             mesh_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
+            implicit,
+            implicit_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
             summed_area_table,
             sat_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
             sdf,
@@ -222,6 +232,11 @@ impl LabApp {
         self.mesh
             .lock()
             .expect("mesh renderer lock poisoned")
+            .prepare(&self.font, &self.layout)
+            .expect("validated font should remain renderable");
+        self.implicit
+            .lock()
+            .expect("implicit-quadratic renderer lock poisoned")
             .prepare(&self.font, &self.layout)
             .expect("validated font should remain renderable");
         self.summed_area_table
@@ -273,6 +288,7 @@ impl LabApp {
         let bitmap = BitmapRenderer::new(self.gl.clone(), &font, &layout)?;
         let pyramid = CoveragePyramidRenderer::new(self.gl.clone(), &font, &layout)?;
         let mesh = MeshRenderer::new(self.gl.clone(), &font, &layout)?;
+        let implicit = ImplicitQuadraticRenderer::new(self.gl.clone(), &font, &layout)?;
         let summed_area_table = SummedAreaTableRenderer::new(self.gl.clone(), &font, &layout)?;
         let sdf = SdfRenderer::new(self.gl.clone(), &font, &layout)?;
         let cubic_sdf = CubicSdfRenderer::new(self.gl.clone(), &font, &layout)?;
@@ -288,6 +304,7 @@ impl LabApp {
         self.bitmap = Arc::new(Mutex::new(bitmap));
         self.pyramid = Arc::new(Mutex::new(pyramid));
         self.mesh = Arc::new(Mutex::new(mesh));
+        self.implicit = Arc::new(Mutex::new(implicit));
         self.summed_area_table = Arc::new(Mutex::new(summed_area_table));
         self.sdf = Arc::new(Mutex::new(sdf));
         self.cubic_sdf = Arc::new(Mutex::new(cubic_sdf));
@@ -299,6 +316,7 @@ impl LabApp {
         self.bitmap_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.pyramid_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.mesh_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
+        self.implicit_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.sat_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.sdf_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.cubic_sdf_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
@@ -381,6 +399,7 @@ impl eframe::App for LabApp {
                 ui.checkbox(&mut self.visible_renderers[6], "Gradient SDF");
                 ui.checkbox(&mut self.visible_renderers[7], "Coverage pyramid");
                 ui.checkbox(&mut self.visible_renderers[8], "Tessellated mesh");
+                ui.checkbox(&mut self.visible_renderers[11], "Implicit quadratics");
                 ui.checkbox(&mut self.visible_renderers[9], "Summed Area Table");
                 ui.separator();
                 ui.heading("Current input");
@@ -430,6 +449,18 @@ impl eframe::App for LabApp {
                             MeshRenderer::info().description,
                             self.mesh.clone(),
                             self.mesh_metrics.clone(),
+                            None,
+                            |renderer, viewport| renderer.render(viewport),
+                        );
+                        column += 1;
+                    }
+                    if self.visible_renderers[11] {
+                        renderer_panel(
+                            &mut renderers[column],
+                            "Implicit quadratics",
+                            ImplicitQuadraticRenderer::info().description,
+                            self.implicit.clone(),
+                            self.implicit_metrics.clone(),
                             None,
                             |renderer, viewport| renderer.render(viewport),
                         );

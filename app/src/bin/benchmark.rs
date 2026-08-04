@@ -23,6 +23,7 @@ use glutin::{
 use glutin_winit::DisplayBuilder;
 use gradient_sdf_renderer::GradientSdfRenderer;
 use hybrid_renderer::HybridRenderer;
+use implicit_quadratic_renderer::ImplicitQuadraticRenderer;
 use lod_renderer::LodRenderer;
 use mesh_renderer::MeshRenderer;
 use sdf_renderer::SdfRenderer;
@@ -83,6 +84,9 @@ fn main() -> Result<()> {
     let started = Instant::now();
     let mesh = MeshRenderer::new(gl.clone(), &font, &layout)?;
     let mesh_build = started.elapsed();
+    let started = Instant::now();
+    let implicit = ImplicitQuadraticRenderer::new(gl.clone(), &font, &layout)?;
+    let implicit_build = started.elapsed();
     let started = Instant::now();
     let sdf = SdfRenderer::new(gl.clone(), &font, &layout)?;
     let sdf_build = started.elapsed();
@@ -151,6 +155,9 @@ fn main() -> Result<()> {
         benchmark(&gl, "Tessellated mesh", || {
             mesh.render([WIDTH as f32, HEIGHT as f32])
         }),
+        benchmark(&gl, "Implicit quadratics", || {
+            implicit.render([WIDTH as f32, HEIGHT as f32])
+        }),
     ];
 
     println!("Font: {} ({})", font.summary().family, font_path.display());
@@ -210,6 +217,7 @@ fn main() -> Result<()> {
         ("Coverage pyramid", pyramid_build),
         ("Summed Area Table", sat_build),
         ("Tessellated mesh", mesh_build),
+        ("Implicit quadratics", implicit_build),
         ("SDF atlas", sdf_build),
         ("Cubic SDF", cubic_sdf_build),
         ("Gradient SDF", gradient_sdf_build),

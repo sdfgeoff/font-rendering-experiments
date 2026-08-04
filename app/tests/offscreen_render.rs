@@ -21,6 +21,7 @@ use glutin::{
 use glutin_winit::DisplayBuilder;
 use gradient_sdf_renderer::GradientSdfRenderer;
 use hybrid_renderer::HybridRenderer;
+use implicit_quadratic_renderer::ImplicitQuadraticRenderer;
 use lod_renderer::LodRenderer;
 use mesh_renderer::MeshRenderer;
 use sdf_renderer::SdfRenderer;
@@ -196,6 +197,13 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert_visible_output("cell-axial coverage", &cell_axial_pixels);
     assert_gpu_timer(&gl, || cell_axial.render([WIDTH as f32, HEIGHT as f32]));
 
+    let implicit = ImplicitQuadraticRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let implicit_pixels = render_and_read(&gl, || {
+        implicit.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("implicit quadratics", &implicit_pixels);
+    assert_gpu_timer(&gl, || implicit.render([WIDTH as f32, HEIGHT as f32]));
+
     // A missing or partial texture upload produces a dramatically sparse frame.
     let bitmap_covered = covered_pixel_count(&bitmap_pixels);
     let pyramid_covered = covered_pixel_count(&pyramid_pixels);
@@ -208,6 +216,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     let slug_covered = covered_pixel_count(&slug_pixels);
     let hybrid_covered = covered_pixel_count(&hybrid_pixels);
     let cell_axial_covered = covered_pixel_count(&cell_axial_pixels);
+    let implicit_covered = covered_pixel_count(&implicit_pixels);
     let adaptive_covered = covered_pixel_count(&adaptive_pixels);
     let lod_covered = covered_pixel_count(&lod_pixels);
     assert!(
@@ -251,6 +260,10 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         "cell-axial coverage {cell_axial_covered} is implausible versus bitmap coverage {bitmap_covered}"
     );
     assert!(
+        implicit_covered > bitmap_covered / 3 && implicit_covered < bitmap_covered * 3,
+        "implicit-quadratic coverage {implicit_covered} is implausible versus bitmap coverage {bitmap_covered}"
+    );
+    assert!(
         adaptive_covered > bitmap_covered / 3 && adaptive_covered < bitmap_covered * 3,
         "adaptive coverage {adaptive_covered} is implausible versus bitmap coverage {bitmap_covered}"
     );
@@ -273,6 +286,12 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert!(
         cell_axial_difference < 6.0,
         "cell-axial coverage differs excessively from Slug: {cell_axial_difference:.3}"
+    );
+    let implicit_difference = alpha_mean_absolute_difference(&slug_pixels, &implicit_pixels);
+    eprintln!("implicit quadratics versus Slug whole-frame MAE: {implicit_difference:.3}");
+    assert!(
+        implicit_difference < 6.0,
+        "implicit quadratics differ excessively from Slug: {implicit_difference:.3}"
     );
 
     let face = font.face();
@@ -321,6 +340,16 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         alpha_at_screen_point(&cell_axial_hole_pixels, center_x, center_y),
         0,
         "cell-axial winding must preserve the counter of O"
+    );
+    let implicit_hole_renderer =
+        ImplicitQuadraticRenderer::new(gl.clone(), &font, &hole_layout).unwrap();
+    let implicit_hole_pixels = render_and_read(&gl, || {
+        implicit_hole_renderer.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_eq!(
+        alpha_at_screen_point(&implicit_hole_pixels, center_x, center_y),
+        0,
+        "implicit-quadratic fill must preserve the counter of O"
     );
     let adaptive_hole_renderer = AdaptiveRenderer::new(gl.clone(), &font, &hole_layout).unwrap();
     let adaptive_hole_pixels = render_and_read(&gl, || {
@@ -401,8 +430,8 @@ fn all_renderers_produce_valid_pixels_offscreen() {
 }
 
 fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
-    let mut mae_totals = [0.0_f32; 5];
-    let mut maximum_totals = [0_u16; 5];
+    let mut mae_totals = [0.0_f32; 6];
+    let mut maximum_totals = [0_u16; 6];
     for (name, sample) in [
         ("DejaVuSans.ttf", 'S'),
         ("DejaVuSerif-Italic.ttf", 'S'),
@@ -453,6 +482,10 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         let mesh_pixels = render_and_read(gl, || {
             mesh.render([WIDTH as f32, HEIGHT as f32]);
         });
+        let implicit = ImplicitQuadraticRenderer::new(gl.clone(), &font, &layout).unwrap();
+        let implicit_pixels = render_and_read(gl, || {
+            implicit.render([WIDTH as f32, HEIGHT as f32]);
+        });
         let scale = glyph_px / f32::from(font.summary().units_per_em);
         let rect = [
             glyph_x + f32::from(bounds.x_min) * scale - 2.0,
@@ -471,12 +504,14 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         let pyramid_score = score(&pyramid_pixels);
         let sat_score = score(&sat_pixels);
         let mesh_score = score(&mesh_pixels);
+        let implicit_score = score(&implicit_pixels);
         for (index, score) in [
             bitmap_score,
             sdf_score,
             pyramid_score,
             sat_score,
             mesh_score,
+            implicit_score,
         ]
         .into_iter()
         .enumerate()
@@ -485,7 +520,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
             maximum_totals[index] += u16::from(score.1);
         }
         eprintln!(
-            "8px {name} {sample} MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}",
+            "8px {name} {sample} MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}, implicit {:.3}/{}",
             bitmap_score.0,
             bitmap_score.1,
             sdf_score.0,
@@ -496,6 +531,8 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
             sat_score.1,
             mesh_score.0,
             mesh_score.1,
+            implicit_score.0,
+            implicit_score.1,
         );
         assert!(
             [
@@ -503,7 +540,8 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
                 sdf_score.0,
                 pyramid_score.0,
                 sat_score.0,
-                mesh_score.0
+                mesh_score.0,
+                implicit_score.0
             ]
             .iter()
             .all(|value| value.is_finite()),
@@ -511,7 +549,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         );
     }
     eprintln!(
-        "8px corpus totals MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}",
+        "8px corpus totals MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}, implicit {:.3}/{}",
         mae_totals[0],
         maximum_totals[0],
         mae_totals[1],
@@ -522,6 +560,8 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         maximum_totals[3],
         mae_totals[4],
         maximum_totals[4],
+        mae_totals[5],
+        maximum_totals[5],
     );
     assert!(
         mae_totals[2] < mae_totals[0]
@@ -533,6 +573,13 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
     assert!(
         mae_totals[3] < mae_totals[1] && maximum_totals[3] < maximum_totals[1],
         "Summed Area Table must beat SDF aggregate MAE/max across the tiny font corpus"
+    );
+    assert!(
+        mae_totals[5] < mae_totals[0]
+            && mae_totals[5] < mae_totals[1]
+            && maximum_totals[5] < maximum_totals[0]
+            && maximum_totals[5] < maximum_totals[1],
+        "implicit quadratics must beat bitmap and SDF aggregate MAE/max across the tiny font corpus"
     );
 }
 
@@ -581,6 +628,10 @@ fn validate_gradient_sdf_zoom(gl: &Arc<glow::Context>, font: &FontData) {
             let mesh_pixels = render_and_read(gl, || {
                 mesh.render([WIDTH as f32, HEIGHT as f32]);
             });
+            let implicit = ImplicitQuadraticRenderer::new(gl.clone(), font, &layout).unwrap();
+            let implicit_pixels = render_and_read(gl, || {
+                implicit.render([WIDTH as f32, HEIGHT as f32]);
+            });
             let scalar_error = alpha_edge_mean_absolute_difference(&sdf_pixels, &analytic_pixels);
             let gradient_error =
                 alpha_edge_mean_absolute_difference(&gradient_pixels, &analytic_pixels);
@@ -588,8 +639,10 @@ fn validate_gradient_sdf_zoom(gl: &Arc<glow::Context>, font: &FontData) {
             let curvature_error =
                 alpha_edge_mean_absolute_difference(&curvature_pixels, &analytic_pixels);
             let mesh_error = alpha_edge_mean_absolute_difference(&mesh_pixels, &analytic_pixels);
+            let implicit_error =
+                alpha_edge_mean_absolute_difference(&implicit_pixels, &analytic_pixels);
             eprintln!(
-                "{sample} {glyph_px}px edge MAE: scalar {scalar_error:.3}, cubic {cubic_error:.3}, gradient {gradient_error:.3}, curvature {curvature_error:.3}, mesh {mesh_error:.3}"
+                "{sample} {glyph_px}px edge MAE: scalar {scalar_error:.3}, cubic {cubic_error:.3}, gradient {gradient_error:.3}, curvature {curvature_error:.3}, mesh {mesh_error:.3}, implicit {implicit_error:.3}"
             );
             assert!(
                 gradient_error < scalar_error,
@@ -605,6 +658,10 @@ fn validate_gradient_sdf_zoom(gl: &Arc<glow::Context>, font: &FontData) {
                     "analytic-fringe mesh regressed {sample} at {glyph_px}px: edge MAE {mesh_error:.3}"
                 );
             }
+            assert!(
+                implicit_error < 42.0,
+                "implicit quadratics regressed {sample} at {glyph_px}px: edge MAE {implicit_error:.3}"
+            );
         }
     }
 }
@@ -655,6 +712,10 @@ fn validate_tiny_lod(gl: &Arc<glow::Context>, font: &FontData) {
         let mesh_pixels = render_and_read(gl, || {
             mesh.render([WIDTH as f32, HEIGHT as f32]);
         });
+        let implicit = ImplicitQuadraticRenderer::new(gl.clone(), font, &layout).unwrap();
+        let implicit_pixels = render_and_read(gl, || {
+            implicit.render([WIDTH as f32, HEIGHT as f32]);
+        });
         let summed_area_table = SummedAreaTableRenderer::new(gl.clone(), font, &layout).unwrap();
         let sat_pixels = render_and_read(gl, || {
             summed_area_table.render([WIDTH as f32, HEIGHT as f32]);
@@ -702,6 +763,10 @@ fn validate_tiny_lod(gl: &Arc<glow::Context>, font: &FontData) {
         let mesh_error =
             alpha_mean_absolute_difference_in_rect(&mesh_pixels, &analytic_pixels, rect);
         let mesh_max = alpha_maximum_difference_in_rect(&mesh_pixels, &analytic_pixels, rect);
+        let implicit_error =
+            alpha_mean_absolute_difference_in_rect(&implicit_pixels, &analytic_pixels, rect);
+        let implicit_max =
+            alpha_maximum_difference_in_rect(&implicit_pixels, &analytic_pixels, rect);
         let sat_error = alpha_mean_absolute_difference_in_rect(&sat_pixels, &analytic_pixels, rect);
         let sat_max = alpha_maximum_difference_in_rect(&sat_pixels, &analytic_pixels, rect);
         sat_total += sat_error;
@@ -710,7 +775,7 @@ fn validate_tiny_lod(gl: &Arc<glow::Context>, font: &FontData) {
         sdf_max_total += u16::from(sdf_max);
         pyramid_max_total += u16::from(pyramid_max);
         eprintln!(
-            "tiny S {glyph_px}px cropped MAE/max: bitmap {bitmap_error:.3}/{bitmap_max}, SDF {sdf_error:.3}/{sdf_max}, pyramid {pyramid_error:.3}/{pyramid_max}, summed_area_table {sat_error:.3}/{sat_max}, mesh {mesh_error:.3}/{mesh_max}"
+            "tiny S {glyph_px}px cropped MAE/max: bitmap {bitmap_error:.3}/{bitmap_max}, SDF {sdf_error:.3}/{sdf_max}, pyramid {pyramid_error:.3}/{pyramid_max}, summed_area_table {sat_error:.3}/{sat_max}, mesh {mesh_error:.3}/{mesh_max}, implicit {implicit_error:.3}/{implicit_max}"
         );
         assert!(
             alpha_maximum_difference_in_rect(&lod_pixels, &analytic_pixels, rect) == 0,

@@ -1233,6 +1233,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "implicit-quadratic-renderer"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "gl-timer",
+ "glow",
+ "lyon_path",
+ "lyon_tessellation",
+ "text-render-core",
+ "ttf-parser",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2552,6 +2566,7 @@ dependencies = [
  "glutin-winit",
  "gradient-sdf-renderer",
  "hybrid-renderer",
+ "implicit-quadratic-renderer",
  "lod-renderer",
  "mesh-renderer",
  "sdf-renderer",
