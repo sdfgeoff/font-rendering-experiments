@@ -2160,9 +2160,9 @@ dependencies = [
 name = "sdf-renderer"
 version = "0.1.0"
 dependencies = [
+ "analytic-outline",
  "anyhow",
  "bytemuck",
- "fontdue",
  "gl-timer",
  "glow",
  "text-render-core",

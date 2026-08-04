@@ -184,7 +184,48 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     for glyph_px in [4.0, 4096.0] {
         assert_extreme_scale_agreement(&gl, &font, glyph_id, bounds, glyph_px);
     }
+    validate_sdf_moderate_zoom(&gl, &font);
     validate_complex_cjk_ttf(&gl);
+}
+
+fn validate_sdf_moderate_zoom(gl: &Arc<glow::Context>, font: &FontData) {
+    let glyph_id = font.face().glyph_index('S').unwrap().0;
+    let bounds = font
+        .face()
+        .glyph_bounding_box(ttf_parser::GlyphId(glyph_id))
+        .unwrap();
+    let glyph_px = 192.0;
+    let glyph_x = 120.0;
+    let baseline_y = 350.0;
+    let layout = Layout {
+        glyphs: vec![GlyphInstance {
+            glyph_id,
+            x: glyph_x,
+            baseline_y,
+            px: glyph_px,
+        }],
+        ..Layout::default()
+    };
+    let sdf = SdfRenderer::new(gl.clone(), font, &layout).unwrap();
+    let sdf_pixels = render_and_read(gl, || {
+        sdf.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    let slug = SlugRenderer::new(gl.clone(), font, &layout).unwrap();
+    let slug_pixels = render_and_read(gl, || {
+        slug.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    let scale = glyph_px / f32::from(font.summary().units_per_em);
+    let rect = [
+        glyph_x + f32::from(bounds.x_min) * scale - 3.0,
+        baseline_y - f32::from(bounds.y_max) * scale - 3.0,
+        glyph_x + f32::from(bounds.x_max) * scale + 3.0,
+        baseline_y - f32::from(bounds.y_min) * scale + 3.0,
+    ];
+    let difference = alpha_mean_absolute_difference_in_rect(&sdf_pixels, &slug_pixels, rect);
+    assert!(
+        difference < 4.0,
+        "192 px continuous-outline SDF differs from analytic coverage by {difference:.2} mean alpha levels"
+    );
 }
 
 fn validate_complex_cjk_ttf(gl: &Arc<glow::Context>) {
@@ -336,6 +377,24 @@ fn alpha_mean_absolute_difference(left: &[u8], right: &[u8]) -> f32 {
         .map(|(left, right)| (f32::from(left[3]) - f32::from(right[3])).abs())
         .sum::<f32>()
         / (left.len() / 4) as f32
+}
+
+fn alpha_mean_absolute_difference_in_rect(left: &[u8], right: &[u8], rect: [f32; 4]) -> f32 {
+    let min_x = rect[0].floor().max(0.0) as usize;
+    let min_y = rect[1].floor().max(0.0) as usize;
+    let max_x = rect[2].ceil().min(WIDTH as f32) as usize;
+    let max_y = rect[3].ceil().min(HEIGHT as f32) as usize;
+    let mut difference = 0.0;
+    let mut count = 0;
+    for y in min_y..max_y {
+        for x in min_x..max_x {
+            difference += (f32::from(alpha_at_screen_point(left, x as f32, y as f32))
+                - f32::from(alpha_at_screen_point(right, x as f32, y as f32)))
+            .abs();
+            count += 1;
+        }
+    }
+    difference / count as f32
 }
 
 fn corpus_font(name: &str) -> PathBuf {

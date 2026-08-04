@@ -9,7 +9,7 @@ See [test-fonts/](test-fonts/) for the redistributable font corpus, including ro
 ## Implemented approaches
 
 1. `approaches/bitmap`: a conventional 48 px grayscale alpha atlas. It uses one `R8` texture, a compact 32-byte instance per visible glyph, and one instanced draw. It is intentionally resolution-dependent and exposes blur at large scales as a baseline.
-2. `approaches/sdf`: a 64 px single-channel signed-distance atlas built with an exact Euclidean distance transform and shaded with `fwidth`-based screen-space antialiasing. Its padded fields cost more atlas memory but preserve edges over a wider scale range.
+2. `approaches/sdf`: a 96 px single-channel `R16F` atlas whose texels measure signed distance directly to the continuous TTF line/quadratic outline. It uses a 12 px band and `fwidth`-based screen-space antialiasing. This avoids the thresholded-raster grid and 8-bit distance quantization of the original baseline.
 3. `approaches/slug`: a paper/reference-guided implementation of Eric Lengyel's Slug algorithm. It selects sorted curves from 16 horizontal and vertical bands, analytically integrates coverage along both pixel axes, and submits one tight instanced quad per visible glyph. The implementation credits and links the public reference shaders in its source. It is resolution-independent for TrueType quadratics; OpenType CFF cubics currently use documented quadratic subdivision.
 4. `approaches/hybrid`: the new cell-seeded analytic coverage method. It adds a compact 4×4 winding/edge grid per unique glyph so interior fragments avoid curve work and boundary fragments inspect only nearby edges while retaining analytic, resolution-independent coverage.
 

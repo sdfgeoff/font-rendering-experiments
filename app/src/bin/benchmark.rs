@@ -3,7 +3,7 @@ use std::{
     num::NonZeroU32,
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context as _, Result};
@@ -54,10 +54,18 @@ fn main() -> Result<()> {
         )
     };
 
+    let started = Instant::now();
     let bitmap = BitmapRenderer::new(gl.clone(), &font, &layout)?;
+    let bitmap_build = started.elapsed();
+    let started = Instant::now();
     let sdf = SdfRenderer::new(gl.clone(), &font, &layout)?;
+    let sdf_build = started.elapsed();
+    let started = Instant::now();
     let slug = SlugRenderer::new(gl.clone(), &font, &layout)?;
+    let slug_build = started.elapsed();
+    let started = Instant::now();
     let hybrid = HybridRenderer::new(gl.clone(), &font, &layout)?;
+    let hybrid_build = started.elapsed();
 
     let results = [
         benchmark(&gl, "Bitmap atlas", || {
@@ -103,6 +111,17 @@ fn main() -> Result<()> {
         "Cell acceleration: {} segments, {} cells, {} local indices, {:.1} average / {} max candidates",
         stats.segments, stats.cells, stats.indices, stats.average_candidates, stats.max_candidates
     );
+    println!();
+    println!("| Renderer | One-time build |");
+    println!("|---|---:|");
+    for (name, elapsed) in [
+        ("Bitmap atlas", bitmap_build),
+        ("SDF atlas", sdf_build),
+        ("Slug bands", slug_build),
+        ("Cell-seeded analytic", hybrid_build),
+    ] {
+        println!("| {name} | {:.3} ms |", millis(elapsed));
+    }
     Ok(())
 }
 

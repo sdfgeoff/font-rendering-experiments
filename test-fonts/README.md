@@ -47,6 +47,10 @@ high-frequency decorative outlines. Rubik Dirt makes candidate lists roughly
 43 times larger on average than DejaVu Sans. It is now the primary adversarial
 font for experimenting with adaptive grids or hierarchical acceleration.
 
+The corrected continuous-outline SDF remains a `0.230 ms` frame on this rough
+font. Its one-time atlas build is `210.220 ms` in release mode; it is cached and
+not repeated by rendering or by layout changes that reuse the same glyph set.
+
 ## Sources and licenses
 
 1. `DejaVuSans.ttf` and `DejaVuSerif-Italic.ttf` are unmodified DejaVu Fonts

@@ -1,45 +1,47 @@
 //! Single-channel signed-distance-field atlas baseline.
 //!
-//! TTF glyphs are rasterized at a fixed design size, converted with an exact
-//! Euclidean distance transform, and shaded using screen-space derivatives.
+//! Distances are measured directly against continuous TTF line and quadratic
+//! outlines, stored in a single-channel floating-point atlas, and shaded using
+//! screen-space derivatives.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
     time::Instant,
 };
 
+use analytic_outline::{OutlineStore, Segment};
 use anyhow::{Result, bail};
 use bytemuck::{Pod, Zeroable};
-use fontdue::{Font, FontSettings, Metrics};
 use gl_timer::GpuTimer;
 use glow::{HasContext, PixelUnpackData};
 use text_render_core::{
     FontData, FrameMetrics, Layout, RendererInfo, ResourceKind, ResourceLedger,
 };
 
-const DESIGN_PX: f32 = 64.0;
-const SPREAD: usize = 8;
+const DESIGN_PX: f32 = 96.0;
+const SPREAD: usize = 12;
 const ATLAS_WIDTH: usize = 1024;
-const INF: f32 = 1.0e20;
 
 #[derive(Clone, Copy)]
 struct AtlasGlyph {
-    metrics: Metrics,
+    /// Screen-oriented design-pixel rectangle: left, top, width, height.
+    design_rect: [f32; 4],
     uv: [f32; 4],
 }
 
 struct Atlas {
-    pixels: Vec<u8>,
+    pixels: Vec<f32>,
     width: usize,
     height: usize,
     glyphs: HashMap<u16, AtlasGlyph>,
+    built_glyphs: HashSet<u16>,
 }
 
 struct FieldGlyph {
     id: u16,
-    metrics: Metrics,
-    pixels: Vec<u8>,
+    design_rect: [f32; 4],
+    pixels: Vec<f32>,
     width: usize,
     height: usize,
     x: usize,
@@ -48,19 +50,31 @@ struct FieldGlyph {
 
 impl Atlas {
     fn build(font_data: &FontData, glyph_ids: impl IntoIterator<Item = u16>) -> Result<Self> {
-        let font = Font::from_bytes(font_data.bytes(), FontSettings::default())
-            .map_err(|error| anyhow::anyhow!(error))?;
         let mut unique: Vec<u16> = glyph_ids.into_iter().collect();
         unique.sort_unstable();
         unique.dedup();
+        let built_glyphs = unique.iter().copied().collect();
+        let outlines = OutlineStore::build(font_data, unique.iter().copied());
         let mut fields = Vec::with_capacity(unique.len());
         let mut x = 1;
         let mut y = 1;
         let mut row_height = 0;
         for id in unique {
-            let (metrics, coverage) = font.rasterize_indexed(id, DESIGN_PX);
-            let width = metrics.width + SPREAD * 2;
-            let height = metrics.height + SPREAD * 2;
+            let Some(glyph) = outlines.glyphs.get(&id) else {
+                continue;
+            };
+            if glyph.segment_count == 0 {
+                continue;
+            }
+            let segments =
+                &outlines.segments[glyph.segment_start..glyph.segment_start + glyph.segment_count];
+            let field = make_outline_sdf(
+                segments,
+                glyph.bounds,
+                f32::from(font_data.summary().units_per_em),
+            );
+            let width = field.width;
+            let height = field.height;
             if width + 2 > ATLAS_WIDTH {
                 bail!("glyph {id} is wider than the SDF atlas");
             }
@@ -69,11 +83,10 @@ impl Atlas {
                 y += row_height + 2;
                 row_height = 0;
             }
-            let pixels = make_sdf(&coverage, metrics.width, metrics.height, SPREAD);
             fields.push(FieldGlyph {
                 id,
-                metrics,
-                pixels,
+                design_rect: field.design_rect,
+                pixels: field.pixels,
                 width,
                 height,
                 x,
@@ -83,7 +96,7 @@ impl Atlas {
             row_height = row_height.max(height);
         }
         let height = (y + row_height + 1).max(2).next_power_of_two();
-        let mut pixels = vec![0; ATLAS_WIDTH * height];
+        let mut pixels = vec![0.0; ATLAS_WIDTH * height];
         let mut glyphs = HashMap::with_capacity(fields.len());
         for field in fields {
             for row in 0..field.height {
@@ -95,7 +108,7 @@ impl Atlas {
             glyphs.insert(
                 field.id,
                 AtlasGlyph {
-                    metrics: field.metrics,
+                    design_rect: field.design_rect,
                     uv: [
                         field.x as f32 / ATLAS_WIDTH as f32,
                         field.y as f32 / height as f32,
@@ -110,94 +123,318 @@ impl Atlas {
             width: ATLAS_WIDTH,
             height,
             glyphs,
+            built_glyphs,
         })
     }
 }
 
-fn make_sdf(coverage: &[u8], source_width: usize, source_height: usize, pad: usize) -> Vec<u8> {
-    let width = source_width + pad * 2;
-    let height = source_height + pad * 2;
-    let mut inside = vec![false; width * height];
-    for y in 0..source_height {
-        for x in 0..source_width {
-            inside[(y + pad) * width + x + pad] = coverage[y * source_width + x] >= 128;
-        }
-    }
-    let distance_to_inside = distance_transform(&inside, width, height, true);
-    let distance_to_outside = distance_transform(&inside, width, height, false);
-    let scale = 127.0 / pad.max(1) as f32;
-    inside
-        .iter()
-        .enumerate()
-        .map(|(index, _)| {
-            let signed = distance_to_outside[index].sqrt() - distance_to_inside[index].sqrt();
-            (128.0 + signed * scale).clamp(0.0, 255.0).round() as u8
-        })
-        .collect()
+struct OutlineField {
+    pixels: Vec<f32>,
+    width: usize,
+    height: usize,
+    design_rect: [f32; 4],
 }
 
-fn distance_transform(mask: &[bool], width: usize, height: usize, feature: bool) -> Vec<f32> {
-    let mut intermediate = vec![0.0; width * height];
-    let mut input = vec![0.0; width.max(height)];
-    let mut output = vec![0.0; width.max(height)];
-    for x in 0..width {
-        for y in 0..height {
-            input[y] = if mask[y * width + x] == feature {
-                0.0
-            } else {
-                INF
-            };
-        }
-        edt_1d(&input[..height], &mut output[..height]);
-        for y in 0..height {
-            intermediate[y * width + x] = output[y];
-        }
-    }
-    let mut result = vec![0.0; width * height];
-    for y in 0..height {
-        input[..width].copy_from_slice(&intermediate[y * width..(y + 1) * width]);
-        edt_1d(&input[..width], &mut output[..width]);
-        result[y * width..(y + 1) * width].copy_from_slice(&output[..width]);
-    }
-    result
+#[derive(Clone, Copy)]
+struct DesignSegment {
+    p0: [f64; 2],
+    p1: [f64; 2],
+    p2: [f64; 2],
+    bounds: [f64; 4],
+    quadratic: bool,
 }
 
-// Felzenszwalb and Huttenlocher's linear-time squared distance transform.
-fn edt_1d(input: &[f32], output: &mut [f32]) {
-    let length = input.len();
-    if length == 0 {
-        return;
-    }
-    let mut sites = vec![0usize; length];
-    let mut boundaries = vec![0.0f32; length + 1];
-    let mut k = 0usize;
-    sites[0] = 0;
-    boundaries[0] = -INF;
-    boundaries[1] = INF;
-    for q in 1..length {
-        let mut intersection;
-        loop {
-            let site = sites[k];
-            intersection = ((input[q] + (q * q) as f32) - (input[site] + (site * site) as f32))
-                / (2.0 * (q - site) as f32);
-            if intersection > boundaries[k] || k == 0 {
-                break;
+struct DistanceGrid {
+    left: f64,
+    bottom: f64,
+    cell_size: f64,
+    columns: usize,
+    rows: usize,
+    bins: Vec<Vec<usize>>,
+}
+
+impl DistanceGrid {
+    fn build(
+        segments: &[DesignSegment],
+        left: f64,
+        bottom: f64,
+        width: usize,
+        height: usize,
+    ) -> Self {
+        let cell_size = SPREAD as f64;
+        let columns = width.div_ceil(SPREAD).max(1);
+        let rows = height.div_ceil(SPREAD).max(1);
+        let mut bins = vec![Vec::new(); columns * rows];
+        for (index, segment) in segments.iter().enumerate() {
+            let min_x = (((segment.bounds[0] - SPREAD as f64 - left) / cell_size).floor() as isize)
+                .clamp(0, columns as isize - 1) as usize;
+            let max_x = (((segment.bounds[2] + SPREAD as f64 - left) / cell_size).floor() as isize)
+                .clamp(0, columns as isize - 1) as usize;
+            let min_y = (((segment.bounds[1] - SPREAD as f64 - bottom) / cell_size).floor()
+                as isize)
+                .clamp(0, rows as isize - 1) as usize;
+            let max_y = (((segment.bounds[3] + SPREAD as f64 - bottom) / cell_size).floor()
+                as isize)
+                .clamp(0, rows as isize - 1) as usize;
+            for row in min_y..=max_y {
+                for column in min_x..=max_x {
+                    bins[row * columns + column].push(index);
+                }
             }
-            k -= 1;
         }
-        k += 1;
-        sites[k] = q;
-        boundaries[k] = intersection;
-        boundaries[k + 1] = INF;
-    }
-    k = 0;
-    for (q, value) in output.iter_mut().enumerate().take(length) {
-        while boundaries[k + 1] < q as f32 {
-            k += 1;
+        Self {
+            left,
+            bottom,
+            cell_size,
+            columns,
+            rows,
+            bins,
         }
-        let delta = q as f32 - sites[k] as f32;
-        *value = delta * delta + input[sites[k]];
     }
+
+    fn candidates(&self, point: [f64; 2]) -> &[usize] {
+        let column = (((point[0] - self.left) / self.cell_size).floor() as isize)
+            .clamp(0, self.columns as isize - 1) as usize;
+        let row = (((point[1] - self.bottom) / self.cell_size).floor() as isize)
+            .clamp(0, self.rows as isize - 1) as usize;
+        &self.bins[row * self.columns + column]
+    }
+}
+
+fn make_outline_sdf(segments: &[Segment], bounds: [f32; 4], units_per_em: f32) -> OutlineField {
+    let design_scale = DESIGN_PX / units_per_em;
+    let left = (bounds[0] * design_scale).floor() - SPREAD as f32;
+    let bottom = (bounds[1] * design_scale).floor() - SPREAD as f32;
+    let right = ((bounds[0] + bounds[2]) * design_scale).ceil() + SPREAD as f32;
+    let top = ((bounds[1] + bounds[3]) * design_scale).ceil() + SPREAD as f32;
+    let width = (right - left) as usize;
+    let height = (top - bottom) as usize;
+    let design_segments: Vec<DesignSegment> = segments
+        .iter()
+        .map(|segment| {
+            let p0 = scale_point(segment.p0(), design_scale);
+            let p1 = scale_point(segment.control(), design_scale);
+            let p2 = scale_point(segment.p2(), design_scale);
+            DesignSegment {
+                p0,
+                p1,
+                p2,
+                bounds: [
+                    p0[0].min(p1[0]).min(p2[0]),
+                    p0[1].min(p1[1]).min(p2[1]),
+                    p0[0].max(p1[0]).max(p2[0]),
+                    p0[1].max(p1[1]).max(p2[1]),
+                ],
+                quadratic: segment.is_quadratic(),
+            }
+        })
+        .collect();
+    let grid = DistanceGrid::build(
+        &design_segments,
+        f64::from(left),
+        f64::from(bottom),
+        width,
+        height,
+    );
+    let mut pixels = Vec::with_capacity(width * height);
+    for y in 0..height {
+        let sample_y = top as f64 - y as f64 - 0.5;
+        let events = horizontal_crossing_events(sample_y, &design_segments);
+        let mut winding: i32 = events.iter().map(|event| event.1).sum();
+        let mut event_index = 0;
+        for x in 0..width {
+            let point = [left as f64 + x as f64 + 0.5, sample_y];
+            while event_index < events.len() && events[event_index].0 <= point[0] {
+                winding -= events[event_index].1;
+                event_index += 1;
+            }
+            let distance = unsigned_distance(point, grid.candidates(point), &design_segments)
+                .min(SPREAD as f64);
+            let signed_distance = if winding == 0 { -distance } else { distance };
+            pixels.push((0.5 + signed_distance as f32 / (2.0 * SPREAD as f32)).clamp(0.0, 1.0));
+        }
+    }
+    OutlineField {
+        pixels,
+        width,
+        height,
+        design_rect: [left, -top, width as f32, height as f32],
+    }
+}
+
+fn scale_point(point: [f32; 2], scale: f32) -> [f64; 2] {
+    [
+        f64::from(point[0]) * f64::from(scale),
+        f64::from(point[1]) * f64::from(scale),
+    ]
+}
+
+#[cfg(test)]
+fn signed_distance(point: [f64; 2], segments: &[DesignSegment]) -> f64 {
+    let mut winding = 0_i32;
+    let mut distance = f64::INFINITY;
+    for segment in segments {
+        distance = distance.min(if segment.quadratic {
+            quadratic_distance(point, segment.p0, segment.p1, segment.p2)
+        } else {
+            line_distance(point, segment.p0, segment.p2)
+        });
+        add_horizontal_crossings(point, *segment, &mut winding);
+    }
+    if winding == 0 { -distance } else { distance }
+}
+
+fn unsigned_distance(point: [f64; 2], candidates: &[usize], segments: &[DesignSegment]) -> f64 {
+    candidates.iter().fold(SPREAD as f64, |distance, index| {
+        let segment = segments[*index];
+        distance.min(if segment.quadratic {
+            quadratic_distance(point, segment.p0, segment.p1, segment.p2)
+        } else {
+            line_distance(point, segment.p0, segment.p2)
+        })
+    })
+}
+
+fn horizontal_crossing_events(y: f64, segments: &[DesignSegment]) -> Vec<(f64, i32)> {
+    let mut events = Vec::new();
+    for segment in segments {
+        let a = segment.p0[1] - 2.0 * segment.p1[1] + segment.p2[1];
+        let b = 2.0 * (segment.p1[1] - segment.p0[1]);
+        let c = segment.p0[1] - y;
+        for t in quadratic_real_roots(a, b, c).into_iter().flatten() {
+            if (0.0..1.0).contains(&t) {
+                let u = 1.0 - t;
+                let x = u * u * segment.p0[0] + 2.0 * u * t * segment.p1[0] + t * t * segment.p2[0];
+                let derivative = 2.0 * (a * t + segment.p1[1] - segment.p0[1]);
+                if derivative.abs() > 1.0e-12 {
+                    events.push((x, if derivative > 0.0 { 1 } else { -1 }));
+                }
+            }
+        }
+    }
+    events.sort_by(|left, right| left.0.total_cmp(&right.0));
+    events
+}
+
+fn line_distance(point: [f64; 2], p0: [f64; 2], p1: [f64; 2]) -> f64 {
+    let edge = sub(p1, p0);
+    let denominator = dot(edge, edge);
+    let t = if denominator > 1.0e-20 {
+        (dot(sub(point, p0), edge) / denominator).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    length(sub(point, add(p0, mul(edge, t))))
+}
+
+fn quadratic_distance(point: [f64; 2], p0: [f64; 2], p1: [f64; 2], p2: [f64; 2]) -> f64 {
+    let a = add(sub(p0, mul(p1, 2.0)), p2);
+    let b = mul(sub(p1, p0), 2.0);
+    let c = sub(p0, point);
+    let roots = cubic_real_roots(
+        2.0 * dot(a, a),
+        3.0 * dot(a, b),
+        dot(b, b) + 2.0 * dot(a, c),
+        dot(b, c),
+    );
+    let mut best = length(sub(point, p0)).min(length(sub(point, p2)));
+    for t in roots.into_iter().flatten() {
+        if (0.0..=1.0).contains(&t) {
+            best = best.min(length(sub(point, add(add(mul(a, t * t), mul(b, t)), p0))));
+        }
+    }
+    best
+}
+
+#[cfg(test)]
+fn add_horizontal_crossings(point: [f64; 2], segment: DesignSegment, winding: &mut i32) {
+    let a = segment.p0[1] - 2.0 * segment.p1[1] + segment.p2[1];
+    let b = 2.0 * (segment.p1[1] - segment.p0[1]);
+    let c = segment.p0[1] - point[1];
+    for t in quadratic_real_roots(a, b, c).into_iter().flatten() {
+        if (0.0..1.0).contains(&t) {
+            let u = 1.0 - t;
+            let x = u * u * segment.p0[0] + 2.0 * u * t * segment.p1[0] + t * t * segment.p2[0];
+            let derivative = 2.0 * (a * t + segment.p1[1] - segment.p0[1]);
+            if x > point[0] && derivative.abs() > 1.0e-12 {
+                *winding += if derivative > 0.0 { 1 } else { -1 };
+            }
+        }
+    }
+}
+
+fn quadratic_real_roots(a: f64, b: f64, c: f64) -> [Option<f64>; 2] {
+    if a.abs() < 1.0e-14 {
+        return if b.abs() < 1.0e-14 {
+            [None, None]
+        } else {
+            [Some(-c / b), None]
+        };
+    }
+    let discriminant = b * b - 4.0 * a * c;
+    if discriminant < 0.0 {
+        return [None, None];
+    }
+    let root = discriminant.sqrt();
+    [
+        Some((-b - root) / (2.0 * a)),
+        (discriminant > 1.0e-14).then_some((-b + root) / (2.0 * a)),
+    ]
+}
+
+fn cubic_real_roots(a: f64, b: f64, c: f64, d: f64) -> [Option<f64>; 3] {
+    if a.abs() < 1.0e-14 {
+        let roots = quadratic_real_roots(b, c, d);
+        return [roots[0], roots[1], None];
+    }
+    let b = b / a;
+    let c = c / a;
+    let d = d / a;
+    let p = c - b * b / 3.0;
+    let q = 2.0 * b * b * b / 27.0 - b * c / 3.0 + d;
+    let discriminant = q * q / 4.0 + p * p * p / 27.0;
+    if discriminant > 1.0e-14 {
+        let root = discriminant.sqrt();
+        return [
+            Some((-q / 2.0 + root).cbrt() + (-q / 2.0 - root).cbrt() - b / 3.0),
+            None,
+            None,
+        ];
+    }
+    if discriminant >= -1.0e-14 {
+        let u = (-q / 2.0).cbrt();
+        return [Some(2.0 * u - b / 3.0), Some(-u - b / 3.0), None];
+    }
+    let radius = 2.0 * (-p / 3.0).sqrt();
+    let angle = ((3.0 * q / (2.0 * p)) * (-3.0 / p).sqrt())
+        .clamp(-1.0, 1.0)
+        .acos()
+        / 3.0;
+    [
+        Some(radius * angle.cos() - b / 3.0),
+        Some(radius * (angle - 2.0 * std::f64::consts::PI / 3.0).cos() - b / 3.0),
+        Some(radius * (angle - 4.0 * std::f64::consts::PI / 3.0).cos() - b / 3.0),
+    ]
+}
+
+fn add(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
+    [a[0] + b[0], a[1] + b[1]]
+}
+
+fn sub(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
+    [a[0] - b[0], a[1] - b[1]]
+}
+
+fn mul(point: [f64; 2], scalar: f64) -> [f64; 2] {
+    [point[0] * scalar, point[1] * scalar]
+}
+
+fn dot(a: [f64; 2], b: [f64; 2]) -> f64 {
+    a[0] * b[0] + a[1] * b[1]
+}
+
+fn length(point: [f64; 2]) -> f64 {
+    dot(point, point).sqrt()
 }
 
 #[repr(C)]
@@ -243,7 +480,7 @@ impl SdfRenderer {
                 gl.vertex_attrib_divisor(location, 1);
             }
             gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-            gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+            gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
             gl.tex_parameter_i32(
                 glow::TEXTURE_2D,
                 glow::TEXTURE_MIN_FILTER,
@@ -277,7 +514,7 @@ impl SdfRenderer {
     pub fn info() -> RendererInfo {
         RendererInfo {
             name: "SDF atlas",
-            description: "64 px single-channel distance fields with derivative AA",
+            description: "96 px continuous-outline R16F distance fields with derivative AA",
             resolution_independent: false,
         }
     }
@@ -287,9 +524,15 @@ impl SdfRenderer {
         if layout
             .glyphs
             .iter()
-            .any(|glyph| !self.atlas.glyphs.contains_key(&glyph.glyph_id))
+            .any(|glyph| !self.atlas.built_glyphs.contains(&glyph.glyph_id))
         {
-            self.atlas = Atlas::build(font, layout.glyphs.iter().map(|glyph| glyph.glyph_id))?;
+            let glyph_ids = self
+                .atlas
+                .built_glyphs
+                .iter()
+                .copied()
+                .chain(layout.glyphs.iter().map(|glyph| glyph.glyph_id));
+            self.atlas = Atlas::build(font, glyph_ids)?;
             unsafe {
                 self.gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
                 upload_atlas(&self.gl, &self.atlas);
@@ -300,19 +543,15 @@ impl SdfRenderer {
             let Some(atlas_glyph) = self.atlas.glyphs.get(&glyph.glyph_id) else {
                 continue;
             };
-            if atlas_glyph.metrics.width == 0 || atlas_glyph.metrics.height == 0 {
-                continue;
-            }
             let scale = glyph.px / DESIGN_PX;
-            let padded_width = (atlas_glyph.metrics.width + SPREAD * 2) as f32 * scale;
-            let padded_height = (atlas_glyph.metrics.height + SPREAD * 2) as f32 * scale;
-            let x = glyph.x + (atlas_glyph.metrics.xmin - SPREAD as i32) as f32 * scale;
-            let y = glyph.baseline_y
-                - (atlas_glyph.metrics.ymin + atlas_glyph.metrics.height as i32 + SPREAD as i32)
-                    as f32
-                    * scale;
+            let design_rect = atlas_glyph.design_rect;
             self.instances.push(Instance {
-                rect: [x, y, padded_width, padded_height],
+                rect: [
+                    glyph.x + design_rect[0] * scale,
+                    glyph.baseline_y + design_rect[1] * scale,
+                    design_rect[2] * scale,
+                    design_rect[3] * scale,
+                ],
                 uv: atlas_glyph.uv,
             });
         }
@@ -326,8 +565,8 @@ impl SdfRenderer {
         }
         self.ledger.set(
             ResourceKind::Texture,
-            "SDF R8 atlas",
-            self.atlas.pixels.len(),
+            "continuous-outline SDF R16F atlas",
+            self.atlas.pixels.len() * size_of::<u16>(),
         );
         self.ledger.set(
             ResourceKind::VertexBuffer,
@@ -385,13 +624,13 @@ unsafe fn upload_atlas(gl: &glow::Context, atlas: &Atlas) {
         gl.tex_image_2d(
             glow::TEXTURE_2D,
             0,
-            glow::R8 as i32,
+            glow::R16F as i32,
             atlas.width as i32,
             atlas.height as i32,
             0,
             glow::RED,
-            glow::UNSIGNED_BYTE,
-            PixelUnpackData::Slice(Some(&atlas.pixels)),
+            glow::FLOAT,
+            PixelUnpackData::Slice(Some(bytemuck::cast_slice(&atlas.pixels))),
         );
     }
 }
@@ -407,7 +646,7 @@ void main(){vec2 c=C[gl_VertexID];vec2 p=i_rect.xy+c*i_rect.zw;
 gl_Position=vec4(p.x/u_viewport.x*2.0-1.0,1.0-p.y/u_viewport.y*2.0,0,1);v_uv=mix(i_uv.xy,i_uv.zw,c);}"#;
     const FRAGMENT: &str = r#"#version 330 core
 in vec2 v_uv;out vec4 color;uniform sampler2D u_atlas;
-void main(){float d=texture(u_atlas,v_uv).r;float width=max(fwidth(d),1.0/255.0);
+void main(){float d=texture(u_atlas,v_uv).r;float width=max(fwidth(d),1.0/65535.0);
 float coverage=clamp((d-0.5)/width+0.5,0.0,1.0);color=vec4(vec3(0.92),coverage);}"#;
     unsafe {
         let program = gl.create_program().map_err(anyhow::Error::msg)?;
@@ -442,30 +681,90 @@ mod tests {
     use super::*;
 
     #[test]
-    fn signed_field_is_inside_positive() {
-        let coverage = [0, 0, 0, 0, 255, 0, 0, 0, 0];
-        let sdf = make_sdf(&coverage, 3, 3, 2);
-        assert!(sdf[3 * 7 + 3] > 128);
-        assert!(sdf[0] < 128);
+    fn continuous_field_is_inside_positive() {
+        let segments = square_segments(0.0);
+        let field = make_outline_sdf(&segments, [0.0, 0.0, 10.0, 10.0], DESIGN_PX);
+        let center_x = 17;
+        let center_y = 16;
+        assert!(field.pixels[center_y * field.width + center_x] > 0.5);
+        assert!(field.pixels[0] < 0.5);
     }
 
     #[test]
-    fn squared_distance_transform_is_exact() {
-        let mask = [false, false, true, false, false];
-        let distances = distance_transform(&mask, 5, 1, true);
-        assert_eq!(distances, [4.0, 1.0, 0.0, 1.0, 4.0]);
-    }
-
-    #[test]
-    fn field_populates_the_complete_padded_extent() {
-        let coverage = vec![255; 4 * 4];
-        let sdf = make_sdf(&coverage, 4, 4, 3);
-        assert_eq!(sdf.len(), 10 * 10);
-        assert!(sdf[0] < 128, "outer padding must remain outside");
-        assert!(sdf[5 * 10 + 5] > 128, "glyph interior must be inside");
-        assert!(
-            sdf.iter().any(|value| *value > 0 && *value < 255),
-            "the field must contain a distance gradient"
+    fn quadratic_distance_is_zero_on_curve() {
+        let segment = DesignSegment {
+            p0: [0.0, 0.0],
+            p1: [5.0, 10.0],
+            p2: [10.0, 0.0],
+            bounds: [0.0, 0.0, 10.0, 10.0],
+            quadratic: true,
+        };
+        let t = 0.37;
+        let point = add(
+            add(
+                mul(segment.p0, (1.0 - t) * (1.0 - t)),
+                mul(segment.p1, 2.0 * (1.0 - t) * t),
+            ),
+            mul(segment.p2, t * t),
         );
+        assert!(quadratic_distance(point, segment.p0, segment.p1, segment.p2) < 1.0e-8);
+    }
+
+    #[test]
+    fn subpixel_outline_position_changes_distance() {
+        let base = design_square(0.0);
+        let shifted = design_square(0.25);
+        let point = [10.4, 5.0];
+        let base_distance = signed_distance(point, &base);
+        let shifted_distance = signed_distance(point, &shifted);
+        assert!((base_distance + 0.4).abs() < 1.0e-9);
+        assert!((shifted_distance + 0.15).abs() < 1.0e-9);
+        assert_ne!(base_distance, shifted_distance);
+    }
+
+    #[test]
+    fn empty_glyph_is_still_marked_as_built() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../test-fonts/DejaVuSans.ttf");
+        let font = FontData::load(path, 0).unwrap();
+        let space = font.face().glyph_index(' ').unwrap().0;
+        let atlas = Atlas::build(&font, [space]).unwrap();
+        assert!(atlas.built_glyphs.contains(&space));
+        assert!(!atlas.glyphs.contains_key(&space));
+    }
+
+    fn square_segments(offset: f32) -> Vec<Segment> {
+        let points = [
+            [offset, 0.0],
+            [10.0 + offset, 0.0],
+            [10.0 + offset, 10.0],
+            [offset, 10.0],
+        ];
+        (0..4)
+            .map(|index| Segment::line(points[index], points[(index + 1) % 4]))
+            .collect()
+    }
+
+    fn design_square(offset: f64) -> Vec<DesignSegment> {
+        square_segments(offset as f32)
+            .iter()
+            .map(|segment| {
+                let p0 = scale_point(segment.p0(), 1.0);
+                let p1 = scale_point(segment.control(), 1.0);
+                let p2 = scale_point(segment.p2(), 1.0);
+                DesignSegment {
+                    p0,
+                    p1,
+                    p2,
+                    bounds: [
+                        p0[0].min(p1[0]).min(p2[0]),
+                        p0[1].min(p1[1]).min(p2[1]),
+                        p0[0].max(p1[0]).max(p2[0]),
+                        p0[1].max(p1[1]).max(p2[1]),
+                    ],
+                    quadratic: false,
+                }
+            })
+            .collect()
     }
 }

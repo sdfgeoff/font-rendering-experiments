@@ -378,6 +378,7 @@ impl SlugRenderer {
                 .blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
             self.gl
                 .draw_arrays_instanced(glow::TRIANGLES, 0, 6, self.instances.len() as i32);
+            self.gl.active_texture(glow::TEXTURE0);
         }
         timer.end();
         FrameMetrics {
