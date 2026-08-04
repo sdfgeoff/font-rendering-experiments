@@ -1,6 +1,6 @@
 # GPU Text Rendering Lab
 
-An experimental Rust/`glow` laboratory for comparing GPU text rendering methods from a common TTF input and identical workloads. The project compares a bitmap baseline, SDF, a Slug band implementation, and a new hybrid analytic method.
+An experimental Rust/`glow` laboratory for comparing GPU text rendering methods from a common TTF input and identical workloads. The project compares bitmap and SDF atlases with three analytic curve renderers.
 
 See [RESULTS.md](RESULTS.md) for the algorithm, reproducible benchmark, quality evidence, and current trade-offs.
 
@@ -12,6 +12,7 @@ See [test-fonts/](test-fonts/) for the redistributable font corpus, including ro
 2. `approaches/sdf`: a 96 px single-channel `R16F` atlas whose texels measure signed distance directly to the continuous TTF line/quadratic outline. It uses a 12 px band and `fwidth`-based screen-space antialiasing. This avoids the thresholded-raster grid and 8-bit distance quantization of the original baseline.
 3. `approaches/slug`: a paper/reference-guided implementation of Eric Lengyel's Slug algorithm. It selects sorted curves from 16 horizontal and vertical bands, analytically integrates coverage along both pixel axes, and submits one tight instanced quad per visible glyph. The implementation credits and links the public reference shaders in its source. It is resolution-independent for TrueType quadratics; OpenType CFF cubics currently use documented quadratic subdivision.
 4. `approaches/hybrid`: the new cell-seeded analytic coverage method. It adds a compact 4×4 winding/edge grid per unique glyph so interior fragments avoid curve work and boundary fragments inspect only nearby edges while retaining analytic, resolution-independent coverage.
+5. `approaches/adaptive`: Slug-style analytic coverage with 16–64 bands selected per glyph axis. It keeps ordinary outlines compact while bounding the candidate loops of detailed decorative glyphs more effectively.
 
 The comparison shell loads a TTF, builds deterministic size-ladder and large Lorem Ipsum workloads, initializes a `glow` OpenGL context, and reports the GL implementation plus common input metrics.
 
@@ -25,7 +26,7 @@ cargo run --release -p text-render-lab --bin benchmark
 
 The default font search covers common Linux, macOS, and Windows locations.
 
-The application shows every enabled approach side-by-side. Controls select the size-ladder or large Lorem workload, scale the complete workload from 0.25× through 4×, and hide individual renderers for closer inspection. Drop a `.ttf` file onto the window to rebuild every renderer from that font.
+The application shows enabled approaches side-by-side. Bitmap and SDF start enabled; the more expensive analytic renderers are opt-in. Controls select the size-ladder or large Lorem workload, scale the complete workload from 0.25× through 4×, and toggle individual renderers. Drop a `.ttf` file onto the window to rebuild every renderer from that font.
 
 ## Measurement contract
 

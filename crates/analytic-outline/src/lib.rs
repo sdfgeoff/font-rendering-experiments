@@ -1,6 +1,6 @@
 //! Shared, renderer-independent encoding of font outlines as lines and quadratics.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use bytemuck::{Pod, Zeroable};
 use text_render_core::FontData;
@@ -69,6 +69,8 @@ pub struct GlyphOutline {
 pub struct OutlineStore {
     pub segments: Vec<Segment>,
     pub glyphs: HashMap<u16, GlyphOutline>,
+    /// Every glyph requested when this store was built, including blank glyphs.
+    pub built_glyphs: HashSet<u16>,
     pub cubic_segments: usize,
 }
 
@@ -81,6 +83,7 @@ impl OutlineStore {
         let mut segments = Vec::new();
         let mut glyphs = HashMap::with_capacity(unique.len());
         let mut cubic_segments = 0;
+        let built_glyphs = unique.iter().copied().collect();
         for id in unique {
             let start = segments.len();
             let mut collector = OutlineCollector::default();
@@ -107,6 +110,7 @@ impl OutlineStore {
         Self {
             segments,
             glyphs,
+            built_glyphs,
             cubic_segments,
         }
     }
@@ -221,5 +225,21 @@ mod tests {
         let id = face.glyph_index('Å').unwrap().0;
         let store = OutlineStore::build(&font, [id]);
         assert!(store.glyphs[&id].segment_count > 10);
+    }
+
+    #[test]
+    fn blank_glyph_is_remembered_as_built() {
+        let path = [
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ]
+        .into_iter()
+        .find(|path| std::path::Path::new(path).is_file());
+        let Some(path) = path else { return };
+        let font = FontData::load(path, 0).unwrap();
+        let id = font.face().glyph_index(' ').unwrap().0;
+        let store = OutlineStore::build(&font, [id]);
+        assert!(store.built_glyphs.contains(&id));
+        assert!(!store.glyphs.contains_key(&id));
     }
 }

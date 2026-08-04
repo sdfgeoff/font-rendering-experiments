@@ -5,6 +5,7 @@ use std::{
     sync::Arc,
 };
 
+use adaptive_renderer::AdaptiveRenderer;
 use bitmap_renderer::BitmapRenderer;
 use glow::{HasContext as _, PixelPackData};
 use glutin::{
@@ -112,6 +113,13 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert_visible_output("Slug bands", &slug_pixels);
     assert_gpu_timer(&gl, || slug.render([WIDTH as f32, HEIGHT as f32]));
 
+    let adaptive = AdaptiveRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let adaptive_pixels = render_and_read(&gl, || {
+        adaptive.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("adaptive bands", &adaptive_pixels);
+    assert_gpu_timer(&gl, || adaptive.render([WIDTH as f32, HEIGHT as f32]));
+
     let hybrid = HybridRenderer::new(gl.clone(), &font, &layout).unwrap();
     let hybrid_pixels = render_and_read(&gl, || {
         hybrid.render([WIDTH as f32, HEIGHT as f32]);
@@ -124,6 +132,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     let sdf_covered = covered_pixel_count(&sdf_pixels);
     let slug_covered = covered_pixel_count(&slug_pixels);
     let hybrid_covered = covered_pixel_count(&hybrid_pixels);
+    let adaptive_covered = covered_pixel_count(&adaptive_pixels);
     assert!(
         sdf_covered > bitmap_covered / 3 && sdf_covered < bitmap_covered * 3,
         "SDF coverage {sdf_covered} is implausible versus bitmap coverage {bitmap_covered}"
@@ -135,6 +144,15 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert!(
         hybrid_covered > bitmap_covered / 3 && hybrid_covered < bitmap_covered * 3,
         "hybrid coverage {hybrid_covered} is implausible versus bitmap coverage {bitmap_covered}"
+    );
+    assert!(
+        adaptive_covered > bitmap_covered / 3 && adaptive_covered < bitmap_covered * 3,
+        "adaptive coverage {adaptive_covered} is implausible versus bitmap coverage {bitmap_covered}"
+    );
+    let adaptive_difference = alpha_mean_absolute_difference(&slug_pixels, &adaptive_pixels);
+    assert!(
+        adaptive_difference < 1.0,
+        "adaptive bands changed Slug coverage by {adaptive_difference:.2} alpha levels on average"
     );
     let analytic_difference = alpha_mean_absolute_difference(&slug_pixels, &hybrid_pixels);
     assert!(
@@ -180,12 +198,50 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         0,
         "cell-seeded winding must preserve the counter of O"
     );
+    let adaptive_hole_renderer = AdaptiveRenderer::new(gl.clone(), &font, &hole_layout).unwrap();
+    let adaptive_hole_pixels = render_and_read(&gl, || {
+        adaptive_hole_renderer.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_eq!(
+        alpha_at_screen_point(&adaptive_hole_pixels, center_x, center_y),
+        0,
+        "adaptive bands must preserve the counter of O"
+    );
 
     for glyph_px in [4.0, 4096.0] {
         assert_extreme_scale_agreement(&gl, &font, glyph_id, bounds, glyph_px);
     }
     validate_sdf_moderate_zoom(&gl, &font);
     validate_complex_cjk_ttf(&gl);
+    validate_rough_decorative_ttf(&gl);
+}
+
+fn validate_rough_decorative_ttf(gl: &Arc<glow::Context>) {
+    let font = FontData::load(corpus_font("RubikDirt-Regular.ttf"), 0).unwrap();
+    let glyph_id = font.face().glyph_index('R').unwrap().0;
+    let layout = Layout {
+        glyphs: vec![GlyphInstance {
+            glyph_id,
+            x: 100.0,
+            baseline_y: 350.0,
+            px: 256.0,
+        }],
+        ..Layout::default()
+    };
+    let slug = SlugRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let slug_pixels = render_and_read(gl, || {
+        slug.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    let adaptive = AdaptiveRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let adaptive_pixels = render_and_read(gl, || {
+        adaptive.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("rough decorative adaptive bands", &adaptive_pixels);
+    let difference = alpha_mean_absolute_difference(&slug_pixels, &adaptive_pixels);
+    assert!(
+        difference < 1.0,
+        "rough adaptive coverage differs from fixed Slug by {difference:.2} alpha levels"
+    );
 }
 
 fn validate_sdf_moderate_zoom(gl: &Arc<glow::Context>, font: &FontData) {
@@ -270,6 +326,16 @@ fn validate_complex_cjk_ttf(gl: &Arc<glow::Context>) {
         difference < 3.0,
         "complex CJK analytic coverage differs by {difference:.2} alpha levels"
     );
+    let adaptive = AdaptiveRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let adaptive_pixels = render_and_read(gl, || {
+        adaptive.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("complex CJK adaptive bands", &adaptive_pixels);
+    let difference = alpha_mean_absolute_difference(&slug_pixels, &adaptive_pixels);
+    assert!(
+        difference < 1.0,
+        "complex CJK adaptive coverage differs by {difference:.2} alpha levels"
+    );
 }
 
 fn assert_extreme_scale_agreement(
@@ -311,6 +377,15 @@ fn assert_extreme_scale_agreement(
     assert!(
         difference < 1.0,
         "{glyph_px}px cell acceleration differs by {difference:.2} mean alpha levels"
+    );
+    let adaptive = AdaptiveRenderer::new(gl.clone(), font, &layout).unwrap();
+    let adaptive_pixels = render_and_read(gl, || {
+        adaptive.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    let difference = alpha_mean_absolute_difference(&slug_pixels, &adaptive_pixels);
+    assert!(
+        difference < 1.0,
+        "{glyph_px}px adaptive bands differ by {difference:.2} mean alpha levels"
     );
 }
 

@@ -1,0 +1,14 @@
+[package]
+name = "adaptive-renderer"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+analytic-outline = { path = "../../crates/analytic-outline" }
+anyhow.workspace = true
+bytemuck.workspace = true
+glow.workspace = true
+gl-timer = { path = "../../crates/gl-timer" }
+text-render-core = { path = "../../crates/text-render-core" }

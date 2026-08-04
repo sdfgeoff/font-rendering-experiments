@@ -4,6 +4,7 @@ use std::{
     time::Instant,
 };
 
+use adaptive_renderer::AdaptiveRenderer;
 use anyhow::{Context as _, Result, bail};
 use bitmap_renderer::BitmapRenderer;
 use eframe::{egui, glow, glow::HasContext as _};
@@ -73,7 +74,7 @@ struct LabApp {
     layout: Layout,
     layout_micros: u128,
     scale: f32,
-    visible_renderers: [bool; 4],
+    visible_renderers: [bool; 5],
     font_status: Option<String>,
     bitmap: Arc<Mutex<BitmapRenderer>>,
     bitmap_metrics: Arc<Mutex<FrameMetrics>>,
@@ -83,6 +84,8 @@ struct LabApp {
     slug_metrics: Arc<Mutex<FrameMetrics>>,
     hybrid: Arc<Mutex<HybridRenderer>>,
     hybrid_metrics: Arc<Mutex<FrameMetrics>>,
+    adaptive: Arc<Mutex<AdaptiveRenderer>>,
+    adaptive_metrics: Arc<Mutex<FrameMetrics>>,
 }
 
 impl LabApp {
@@ -109,6 +112,11 @@ impl LabApp {
         let sdf = Arc::new(Mutex::new(SdfRenderer::new(gl.clone(), &font, &layout)?));
         let slug = Arc::new(Mutex::new(SlugRenderer::new(gl.clone(), &font, &layout)?));
         let hybrid = Arc::new(Mutex::new(HybridRenderer::new(gl.clone(), &font, &layout)?));
+        let adaptive = Arc::new(Mutex::new(AdaptiveRenderer::new(
+            gl.clone(),
+            &font,
+            &layout,
+        )?));
         Ok(Self {
             gl,
             gl_summary,
@@ -119,7 +127,9 @@ impl LabApp {
             layout,
             layout_micros,
             scale: 1.0,
-            visible_renderers: [true; 4],
+            // The analytic renderers are valuable comparisons, but pathological
+            // outlines can make them too expensive to enable by default.
+            visible_renderers: [true, true, false, false, false],
             font_status: None,
             bitmap,
             bitmap_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
@@ -129,6 +139,8 @@ impl LabApp {
             slug_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
             hybrid,
             hybrid_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
+            adaptive,
+            adaptive_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
         })
     }
 
@@ -162,6 +174,11 @@ impl LabApp {
             .expect("hybrid renderer lock poisoned")
             .prepare(&self.font, &self.layout)
             .expect("validated font should remain renderable");
+        self.adaptive
+            .lock()
+            .expect("adaptive renderer lock poisoned")
+            .prepare(&self.font, &self.layout)
+            .expect("validated font should remain renderable");
     }
 
     fn load_font(&mut self, path: PathBuf) -> Result<()> {
@@ -172,6 +189,7 @@ impl LabApp {
         let sdf = SdfRenderer::new(self.gl.clone(), &font, &layout)?;
         let slug = SlugRenderer::new(self.gl.clone(), &font, &layout)?;
         let hybrid = HybridRenderer::new(self.gl.clone(), &font, &layout)?;
+        let adaptive = AdaptiveRenderer::new(self.gl.clone(), &font, &layout)?;
         self.font_path = path;
         self.font = font;
         self.layout = layout;
@@ -180,10 +198,12 @@ impl LabApp {
         self.sdf = Arc::new(Mutex::new(sdf));
         self.slug = Arc::new(Mutex::new(slug));
         self.hybrid = Arc::new(Mutex::new(hybrid));
+        self.adaptive = Arc::new(Mutex::new(adaptive));
         self.bitmap_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.sdf_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.slug_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.hybrid_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
+        self.adaptive_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         Ok(())
     }
 }
@@ -250,6 +270,7 @@ impl eframe::App for LabApp {
                 ui.checkbox(&mut self.visible_renderers[1], "SDF");
                 ui.checkbox(&mut self.visible_renderers[2], "Slug bands");
                 ui.checkbox(&mut self.visible_renderers[3], "Cell-seeded");
+                ui.checkbox(&mut self.visible_renderers[4], "Adaptive bands");
                 ui.separator();
                 ui.heading("Current input");
                 ui.label(format!("{} glyph instances", self.layout.glyphs.len()));
@@ -336,6 +357,36 @@ impl eframe::App for LabApp {
                     "{:.1} avg / {} max local curves",
                     stats.average_candidates, stats.max_candidates
                 ));
+                ui.separator();
+                ui.heading(AdaptiveRenderer::info().name);
+                ui.small(AdaptiveRenderer::info().description);
+                let stats = self
+                    .adaptive
+                    .lock()
+                    .expect("adaptive renderer lock poisoned")
+                    .acceleration_stats();
+                let metrics = self
+                    .adaptive_metrics
+                    .lock()
+                    .expect("adaptive metrics lock poisoned")
+                    .clone();
+                ui.label(format!(
+                    "{:.3} ms CPU submit · {} KiB VRAM",
+                    metrics.cpu_submit.as_secs_f64() * 1000.0,
+                    metrics.gpu_bytes / 1024
+                ));
+                ui.label(gpu_time_label(&metrics));
+                ui.label(format!(
+                    "{} quads · {} draw · {} triangles",
+                    metrics.glyphs, metrics.draw_calls, metrics.triangles
+                ));
+                ui.label(format!(
+                    "{:.1} avg / {} max curves · {}–{} bands",
+                    stats.average_band_curves,
+                    stats.maximum_band_curves,
+                    stats.minimum_axis_bands,
+                    stats.maximum_axis_bands
+                ));
             });
             columns[1].vertical(|ui| {
                 let visible_count = self
@@ -384,6 +435,16 @@ impl eframe::App for LabApp {
                                 "Cell-seeded analytic",
                                 self.hybrid.clone(),
                                 self.hybrid_metrics.clone(),
+                                |renderer, viewport| renderer.render(viewport),
+                            );
+                            column += 1;
+                        }
+                        if self.visible_renderers[4] {
+                            renderer_panel(
+                                &mut renderers[column],
+                                "Adaptive bands",
+                                self.adaptive.clone(),
+                                self.adaptive_metrics.clone(),
                                 |renderer, viewport| renderer.render(viewport),
                             );
                         }

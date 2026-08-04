@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use adaptive_renderer::AdaptiveRenderer;
 use anyhow::{Context as _, Result};
 use bitmap_renderer::BitmapRenderer;
 use glow::HasContext as _;
@@ -66,6 +67,9 @@ fn main() -> Result<()> {
     let started = Instant::now();
     let hybrid = HybridRenderer::new(gl.clone(), &font, &layout)?;
     let hybrid_build = started.elapsed();
+    let started = Instant::now();
+    let adaptive = AdaptiveRenderer::new(gl.clone(), &font, &layout)?;
+    let adaptive_build = started.elapsed();
 
     let results = [
         benchmark(&gl, "Bitmap atlas", || {
@@ -79,6 +83,9 @@ fn main() -> Result<()> {
         }),
         benchmark(&gl, "Cell-seeded analytic", || {
             hybrid.render([WIDTH as f32, HEIGHT as f32])
+        }),
+        benchmark(&gl, "Adaptive bands", || {
+            adaptive.render([WIDTH as f32, HEIGHT as f32])
         }),
     ];
 
@@ -111,6 +118,17 @@ fn main() -> Result<()> {
         "Cell acceleration: {} segments, {} cells, {} local indices, {:.1} average / {} max candidates",
         stats.segments, stats.cells, stats.indices, stats.average_candidates, stats.max_candidates
     );
+    let stats = adaptive.acceleration_stats();
+    println!(
+        "Adaptive bands: {} segments, {} bands, {} indices, {:.1} average / {} max curves, {}–{} bands per axis",
+        stats.segments,
+        stats.bands,
+        stats.indices,
+        stats.average_band_curves,
+        stats.maximum_band_curves,
+        stats.minimum_axis_bands,
+        stats.maximum_axis_bands,
+    );
     println!();
     println!("| Renderer | One-time build |");
     println!("|---|---:|");
@@ -119,6 +137,7 @@ fn main() -> Result<()> {
         ("SDF atlas", sdf_build),
         ("Slug bands", slug_build),
         ("Cell-seeded analytic", hybrid_build),
+        ("Adaptive bands", adaptive_build),
     ] {
         println!("| {name} | {:.3} ms |", millis(elapsed));
     }

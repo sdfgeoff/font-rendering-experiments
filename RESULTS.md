@@ -8,6 +8,7 @@ Results captured on 2026-08-04. They are a point-in-time comparison on one GPU, 
 2. **SDF atlas:** 96 px continuous-outline signed distances, one `R16F` atlas with a 12 px band, derivative antialiasing, and 32-byte instances. Distances use analytic closest points on the original TTF lines and quadratics rather than an EDT of thresholded raster coverage.
 3. **Slug bands:** a paper/reference-guided implementation of Eric Lengyel's Slug coverage algorithm. Sixteen horizontal and vertical bands select sorted quadratic curves for early exit; the shader analytically integrates two axial coverage estimates. Unique-glyph metadata keeps repeated instances at 16 bytes. See the [JCGT paper](https://jcgt.org/published/0006/02/02/) and [public reference shaders](https://github.com/EricLengyel/Slug).
 4. **Cell-seeded analytic coverage (CSAC):** the new method. A 4×4 object-space grid stores a winding seed and nearby edge list. The vertex shader fetches unique-glyph metadata, so repeated instances are 16 bytes. Boundary fragments solve only local curves; interior/exterior winding starts from the cell seed.
+5. **Adaptive bands:** Slug-style analytic coverage with independently selected 16–64 band counts per glyph axis and local `u16` indices. It targets at most 32 curves per band until reaching the cap.
 
 ## Large-text benchmark
 
@@ -30,19 +31,21 @@ Configuration:
 
 | Renderer | GPU p50 | GPU p95 | CPU submit p50 | VRAM | Draws | Triangles |
 |---|---:|---:|---:|---:|---:|---:|
-| Bitmap atlas | 0.159 ms | 0.181 ms | 0.001 ms | 309.0 KiB | 1 | 15,680 |
-| SDF atlas | 0.233 ms | 0.238 ms | 0.001 ms | 757.0 KiB | 1 | 15,680 |
-| **Slug bands** | **3.680 ms** | **3.739 ms** | **0.004 ms** | **159.5 KiB** | **1** | **15,680** |
-| Cell-seeded analytic | 5.643 ms | 5.731 ms | 0.007 ms | 163.5 KiB | 1 | 15,680 |
+| Bitmap atlas | 0.165 ms | 0.199 ms | 0.001 ms | 309.0 KiB | 1 | 15,680 |
+| SDF atlas | 0.191 ms | 0.193 ms | 0.001 ms | 757.0 KiB | 1 | 15,680 |
+| Slug bands | 3.659 ms | 3.713 ms | 0.004 ms | 159.5 KiB | 1 | 15,680 |
+| Cell-seeded analytic | 5.654 ms | 5.718 ms | 0.006 ms | 163.5 KiB | 1 | 15,680 |
+| **Adaptive bands** | **3.623 ms** | **3.706 ms** | **0.004 ms** | **154.5 KiB** | **1** | **15,680** |
 
 One-time renderer construction is measured separately from frame submission:
 
 | Renderer | One-time build |
 |---|---:|
-| Bitmap atlas | 28.570 ms |
-| SDF atlas | 38.578 ms |
-| Slug bands | 1.717 ms |
-| Cell-seeded analytic | 1.163 ms |
+| Bitmap atlas | 30.665 ms |
+| SDF atlas | 37.406 ms |
+| Slug bands | 1.346 ms |
+| Cell-seeded analytic | 0.749 ms |
+| Adaptive bands | 0.803 ms |
 
 The continuous SDF builder uses scanline winding and spatially binned distance
 candidates. It does not run during `render()`, and layout changes containing
@@ -54,10 +57,10 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 ## Interpretation
 
 1. Bitmap and SDF remain much faster for ordinary 16 px text because their fragment shaders perform one filtered lookup. SDF is still tied to a finite sampling grid, but its samples now encode the continuous outline accurately.
-2. Slug is the strongest scale-independent result here. Its banded coverage is 35% below the bitmap baseline's accounted VRAM, though its fragment work is much slower at 16 px.
+2. Adaptive bands are the strongest scale-independent result here. On the ordinary font they match fixed Slug's quality and speed while using slightly less VRAM; their advantage is larger on detailed outlines.
 3. CSAC did not beat Slug: it is 53% slower at p50 and uses 2.5% more VRAM. Reducing the candidate list is not enough to offset exact closest-point cubic solving and cell-seed transport.
 4. This negative result is useful: for original-curve rendering, Slug's axial coverage integral is a better primitive than exact signed distance on this GPU and workload. CSAC remains included so the failed trade-off can be inspected and reproduced.
-5. Repeated instances are 16 bytes in both analytic renderers. Their acceleration data is stored once per unique glyph, so the analytic VRAM advantage grows with repeated text.
+5. Repeated instances are 16 bytes in all three analytic renderers. Their acceleration data is stored once per unique glyph, so the analytic VRAM advantage grows with repeated text.
 
 ## Quality and scalability evidence
 
@@ -67,10 +70,10 @@ The suite verifies:
 
 1. Every renderer produces substantial coverage, opaque interiors, and partially covered antialiased edge pixels.
 2. SDF output has coverage comparable to the bitmap baseline, guarding against truncated atlas generation or upload. Its unit tests prove subpixel outline changes affect the stored distance, which a thresholded bitmap source could lose.
-3. Slug and CSAC preserve the transparent counter of a 300 px “O”.
-4. CSAC alpha coverage stays within three mean 8-bit alpha levels of Slug for the mixed size ladder.
-5. Targeted 4 px and 4,096 px curve boundaries retain antialiasing; CSAC stays within one mean alpha level of Slug.
-6. Bitmap, SDF, Slug, and CSAC all render a complex Japanese `語` glyph from IPA Gothic TTF. The analytic output comparison remains within three mean alpha levels.
+3. Slug, CSAC, and adaptive bands preserve the transparent counter of a 300 px “O”.
+4. CSAC alpha coverage stays within three mean 8-bit alpha levels of Slug; adaptive bands stay within one level.
+5. Targeted 4 px and 4,096 px curve boundaries retain antialiasing; both newer analytic methods stay within one mean alpha level of Slug.
+6. All five renderers handle a complex Japanese `語` glyph from IPA Gothic TTF. The analytic output comparisons remain within three mean alpha levels.
 7. Compound TrueType outlines are exercised with `Å`, and exact line/quadratic contour closure is unit-tested.
 
 At 192 px, the continuous-outline SDF differs from Slug by 0.964 mean 8-bit alpha levels within the tested glyph region. At extreme magnification, any finite single-channel SDF eventually exposes its bilinear sampling grid; Slug and CSAC instead continue evaluating the original font-unit curves without rebuilding scale-dependent resources.
@@ -86,7 +89,11 @@ candidates, with a maximum of 1,111. CSAC GPU p50 rises from 5.645 ms to
 This means the current grid reduces typical outline work but does not place a
 useful upper bound on highly detailed glyphs. An adaptive subdivision or
 hierarchy would be required before treating CSAC as robust for arbitrary
-artistic fonts.
+artistic fonts. Adaptive bands address that failure mode: on Rubik Dirt they
+reduce GPU p50 from fixed Slug's 63.347 ms to 28.057 ms and CSAC's 162.057 ms,
+while using 1,032.5 KiB. The remaining 28 ms cost confirms that direct analytic
+coverage is still unsuitable as the default renderer for this pathological
+9,280-instance workload; the atlas methods remain near 0.2 ms.
 
 ## Current limitations
 

@@ -311,9 +311,16 @@ impl SlugRenderer {
         if layout
             .glyphs
             .iter()
-            .any(|glyph| !self.store.glyphs.contains_key(&glyph.glyph_id))
+            .any(|glyph| !self.store.outline.built_glyphs.contains(&glyph.glyph_id))
         {
-            self.store = BandStore::build(font, layout.glyphs.iter().map(|glyph| glyph.glyph_id));
+            let ids = self
+                .store
+                .outline
+                .built_glyphs
+                .iter()
+                .copied()
+                .chain(layout.glyphs.iter().map(|glyph| glyph.glyph_id));
+            self.store = BandStore::build(font, ids);
             self.upload_store();
         }
         let units_per_em = f32::from(font.summary().units_per_em);
