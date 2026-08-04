@@ -1,0 +1,389 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="An illustrated explanation of Cell-Seeded Analytic Coverage (CSAC) GPU text rendering.">
+  <title>CSAC — Cell-Seeded Analytic Coverage</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --ink: #f5f1e8;
+      --muted: #aca99f;
+      --paper: #121413;
+      --panel: #1a1d1b;
+      --line: #343934;
+      --acid: #c7ff4a;
+      --cyan: #62e8ff;
+      --coral: #ff826e;
+      --violet: #b9a2ff;
+      --max: 1180px;
+    }
+
+    * { box-sizing: border-box; }
+
+    html { scroll-behavior: smooth; }
+
+    body {
+      margin: 0;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at 8% 5%, rgba(199,255,74,.08), transparent 30rem),
+        radial-gradient(circle at 95% 28%, rgba(98,232,255,.07), transparent 34rem),
+        var(--paper);
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      line-height: 1.6;
+    }
+
+    a { color: inherit; }
+
+    .shell { width: min(calc(100% - 36px), var(--max)); margin: 0 auto; }
+
+    .eyebrow, .label, .metric dt, .step-no {
+      font: 700 .73rem/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      letter-spacing: .13em;
+      text-transform: uppercase;
+    }
+
+    header {
+      min-height: min(92vh, 980px);
+      display: grid;
+      align-items: center;
+      padding: 68px 0 48px;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .hero-grid { display: grid; grid-template-columns: 1.05fr .95fr; gap: clamp(36px, 7vw, 92px); align-items: center; }
+    .eyebrow { color: var(--acid); margin-bottom: 24px; }
+    h1, h2, h3, p { margin-top: 0; }
+    h1 { font-size: clamp(3.5rem, 9vw, 8.4rem); line-height: .83; letter-spacing: -.075em; margin-bottom: 30px; }
+    h1 span { display: block; color: var(--muted); font-size: .24em; letter-spacing: .06em; line-height: 1.5; }
+    .lede { max-width: 610px; font-size: clamp(1.05rem, 2vw, 1.35rem); color: #d4d1c8; }
+    .hero-note { display: flex; gap: 13px; align-items: flex-start; margin-top: 34px; color: var(--muted); font-size: .9rem; }
+    .hero-note::before { content: ""; width: 31px; height: 2px; margin-top: .72em; flex: 0 0 auto; background: var(--acid); }
+
+    .glyph-stage {
+      position: relative;
+      aspect-ratio: 1;
+      max-width: 520px;
+      margin-inline: auto;
+      border: 1px solid var(--line);
+      background: linear-gradient(145deg, #1b1f1c, #101211);
+      box-shadow: 20px 24px 0 rgba(0,0,0,.22);
+    }
+
+    .glyph-stage svg { width: 100%; height: 100%; display: block; }
+    .stage-key { position: absolute; right: 17px; bottom: 14px; font: 600 .68rem/1.5 ui-monospace, monospace; color: var(--muted); text-align: right; }
+
+    main section { padding: clamp(76px, 10vw, 132px) 0; border-bottom: 1px solid var(--line); }
+    .section-head { display: grid; grid-template-columns: 160px 1fr; gap: 34px; margin-bottom: 58px; }
+    .label { color: var(--cyan); padding-top: 12px; }
+    h2 { max-width: 820px; font-size: clamp(2.25rem, 5vw, 4.5rem); line-height: 1.02; letter-spacing: -.05em; }
+    h3 { font-size: 1.25rem; line-height: 1.25; }
+    .muted { color: var(--muted); }
+
+    .thesis {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 1px;
+      background: var(--line);
+      border: 1px solid var(--line);
+    }
+    .thesis > div { background: var(--panel); padding: clamp(28px, 5vw, 58px); }
+    .thesis .question { font-size: clamp(1.55rem, 3vw, 2.55rem); line-height: 1.2; letter-spacing: -.03em; }
+    .thesis strong { color: var(--acid); }
+
+    .pipeline { display: grid; grid-template-columns: repeat(5, 1fr); gap: 14px; counter-reset: pipeline; }
+    .step {
+      min-height: 250px;
+      padding: 22px;
+      border: 1px solid var(--line);
+      background: rgba(26,29,27,.72);
+      position: relative;
+    }
+    .step::after { content: "→"; position: absolute; right: -15px; top: 46px; z-index: 2; color: var(--acid); font-size: 1.2rem; }
+    .step:last-child::after { display: none; }
+    .step-no { display: block; margin-bottom: 52px; color: var(--acid); }
+    .step p { margin-bottom: 0; color: var(--muted); font-size: .92rem; }
+
+    .build-grid { display: grid; grid-template-columns: minmax(290px, .85fr) 1.15fr; gap: clamp(34px, 7vw, 90px); align-items: center; }
+    .diagram-card { border: 1px solid var(--line); padding: 22px; background: var(--panel); }
+    .diagram-card svg { width: 100%; height: auto; display: block; }
+
+    .numbered { list-style: none; padding: 0; margin: 0; counter-reset: item; }
+    .numbered li { counter-increment: item; position: relative; padding: 0 0 28px 54px; border-left: 1px solid var(--line); }
+    .numbered li:last-child { padding-bottom: 0; }
+    .numbered li::before {
+      content: counter(item, decimal-leading-zero);
+      position: absolute; left: -17px; top: -3px;
+      width: 34px; height: 34px; display: grid; place-items: center;
+      color: var(--paper); background: var(--cyan); border-radius: 50%;
+      font: 800 .72rem/1 ui-monospace, monospace;
+    }
+    .numbered p { color: var(--muted); margin-bottom: 0; }
+
+    .data-strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; margin-top: 58px; border: 1px solid var(--line); background: var(--line); }
+    .data-strip article { min-height: 174px; padding: 24px; background: #151816; }
+    .data-strip code { display: inline-block; color: var(--cyan); margin-bottom: 28px; }
+    .data-strip p { color: var(--muted); font-size: .88rem; margin: 0; }
+
+    .fragment-layout { display: grid; grid-template-columns: 1fr 1fr; gap: clamp(34px, 6vw, 72px); align-items: start; }
+    .code {
+      margin: 0;
+      padding: clamp(24px, 4vw, 40px);
+      overflow-x: auto;
+      color: #d8d6cf;
+      background: #0b0d0c;
+      border: 1px solid var(--line);
+      font: 500 .84rem/1.85 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      tab-size: 2;
+    }
+    .code .c { color: #777d77; }
+    .code .k { color: var(--violet); }
+    .code .v { color: var(--cyan); }
+    .code .n { color: var(--acid); }
+
+    .formula { margin-top: 24px; padding: 25px; border-left: 3px solid var(--coral); background: rgba(255,130,110,.06); }
+    .formula code { font-size: clamp(.9rem, 2vw, 1.15rem); color: #ffd1c9; }
+
+    .compare { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+    .compare article { border: 1px solid var(--line); padding: clamp(28px, 4vw, 44px); background: var(--panel); }
+    .compare article:first-child { border-top: 3px solid var(--acid); }
+    .compare article:last-child { border-top: 3px solid var(--violet); }
+    .metric-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 25px; margin: 38px 0 0; }
+    .metric { margin: 0; }
+    .metric dt { color: var(--muted); }
+    .metric dd { margin: 7px 0 0; font-size: clamp(1.45rem, 3vw, 2.3rem); font-weight: 750; letter-spacing: -.04em; }
+
+    .verdict { display: grid; grid-template-columns: 1fr 1fr; gap: 34px; align-items: end; }
+    .verdict h2 { margin-bottom: 0; }
+    .verdict-copy { font-size: 1.08rem; color: #d0cdc5; }
+    .verdict-copy strong { color: var(--acid); }
+
+    footer { padding: 42px 0 64px; color: var(--muted); font-size: .82rem; }
+    footer .shell { display: flex; justify-content: space-between; gap: 28px; }
+
+    @media (max-width: 900px) {
+      header { min-height: auto; }
+      .hero-grid, .build-grid, .fragment-layout, .verdict { grid-template-columns: 1fr; }
+      .glyph-stage { width: min(100%, 480px); }
+      .pipeline { grid-template-columns: 1fr 1fr; }
+      .step::after { display: none; }
+      .section-head { grid-template-columns: 1fr; gap: 8px; }
+      .label { padding-top: 0; }
+    }
+
+    @media (max-width: 620px) {
+      .shell { width: min(calc(100% - 24px), var(--max)); }
+      h1 { font-size: clamp(3.2rem, 20vw, 5.5rem); }
+      .thesis, .compare, .data-strip, .pipeline { grid-template-columns: 1fr; }
+      .hero-note { display: none; }
+      main section { padding: 66px 0; }
+      footer .shell { display: block; }
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      .glyph-stage .probe { animation: probe 4s ease-in-out infinite alternate; }
+      @keyframes probe { from { transform: translate(-18px, 12px); } to { transform: translate(18px, -12px); } }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="shell hero-grid">
+      <div>
+        <div class="eyebrow">GPU text rendering / experimental method</div>
+        <h1>CSAC<span>Cell-Seeded Analytic Coverage</span></h1>
+        <p class="lede">Keep the font’s original curves. Divide each glyph into a tiny grid. Start every fragment with a known winding number, then inspect only the nearby edges.</p>
+        <div class="hero-note">A resolution-independent experiment implemented in Rust, glow, and GLSL 330.</div>
+      </div>
+      <figure class="glyph-stage" aria-label="A glyph outline divided into a four by four acceleration grid">
+        <svg viewBox="0 0 500 500" role="img" aria-labelledby="hero-diagram-title">
+          <title id="hero-diagram-title">Quadratic glyph outline overlaid with a four by four cell grid</title>
+          <defs>
+            <path id="glyph" d="M110 402 L209 88 Q223 51 259 51 Q295 51 307 90 L397 402 L320 402 L300 325 L206 325 L185 402 Z M224 257 L283 257 L255 142 Z" fill-rule="evenodd"/>
+            <clipPath id="glyph-clip"><use href="#glyph"/></clipPath>
+          </defs>
+          <g opacity=".28" stroke="#697169" stroke-width="1">
+            <path d="M45 45H455M45 147.5H455M45 250H455M45 352.5H455M45 455H455"/>
+            <path d="M45 45V455M147.5 45V455M250 45V455M352.5 45V455M455 45V455"/>
+          </g>
+          <rect x="250" y="147.5" width="102.5" height="102.5" fill="#c7ff4a" opacity=".1" stroke="#c7ff4a" stroke-width="2"/>
+          <use href="#glyph" fill="#f5f1e8" opacity=".07" stroke="#62e8ff" stroke-width="5"/>
+          <g clip-path="url(#glyph-clip)" fill="#62e8ff" opacity=".09"><rect x="45" y="45" width="410" height="410"/></g>
+          <g fill="#ff826e">
+            <circle cx="250" cy="198.75" r="6"/>
+            <circle cx="301" cy="214" r="5" class="probe"/>
+          </g>
+          <path d="M250 198.75 L301 214" stroke="#ff826e" stroke-width="2" stroke-dasharray="5 5"/>
+          <g fill="#aca99f" font-family="monospace" font-size="13">
+            <text x="260" y="188">seed: winding 1</text>
+            <text x="311" y="218">fragment</text>
+          </g>
+        </svg>
+        <figcaption class="stage-key">4 × 4 cells<br>original quadratic outline</figcaption>
+      </figure>
+    </div>
+  </header>
+
+  <main>
+    <section>
+      <div class="shell">
+        <div class="section-head">
+          <div class="label">01 / The idea</div>
+          <h2>Replace a global question with a local one.</h2>
+        </div>
+        <div class="thesis">
+          <div>
+            <p class="question">Traditional analytic rendering asks every fragment: <strong>“Which side of every curve am I on?”</strong></p>
+          </div>
+          <div>
+            <p class="question">CSAC starts from a known cell-center answer and asks: <strong>“What changed on the short path to me?”</strong></p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="shell">
+        <div class="section-head">
+          <div class="label">02 / Overview</div>
+          <h2>Five operations from TTF outline to antialiased pixel.</h2>
+        </div>
+        <div class="pipeline">
+          <article class="step"><span class="step-no">01 Parse</span><h3>Extract curves</h3><p>Read TrueType contours as lines and quadratic Béziers in font units.</p></article>
+          <article class="step"><span class="step-no">02 Partition</span><h3>Build 4×4 cells</h3><p>Lay a fixed object-space grid over each unique glyph’s bounds.</p></article>
+          <article class="step"><span class="step-no">03 Seed</span><h3>Classify centers</h3><p>Compute the non-zero winding number once at each cell center.</p></article>
+          <article class="step"><span class="step-no">04 Cull</span><h3>List local edges</h3><p>Attach only nearby curve indices to each expanded cell.</p></article>
+          <article class="step"><span class="step-no">05 Shade</span><h3>Resolve fragments</h3><p>Transport winding, solve local distance, and convert it to coverage.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="shell">
+        <div class="section-head">
+          <div class="label">03 / CPU build</div>
+          <h2>Expensive classification happens once per unique glyph.</h2>
+        </div>
+        <div class="build-grid">
+          <div class="diagram-card">
+            <svg viewBox="0 0 480 480" role="img" aria-labelledby="cell-title">
+              <title id="cell-title">A selected cell with its winding seed, expanded candidate area, and nearby curves</title>
+              <rect x="40" y="40" width="400" height="400" fill="#101211" stroke="#343934"/>
+              <g stroke="#4a504a" stroke-width="1"><path d="M140 40V440M240 40V440M340 40V440M40 140H440M40 240H440M40 340H440"/></g>
+              <rect x="224" y="224" width="132" height="132" fill="#c7ff4a" opacity=".05" stroke="#c7ff4a" stroke-dasharray="7 5"/>
+              <rect x="240" y="240" width="100" height="100" fill="#c7ff4a" opacity=".12" stroke="#c7ff4a" stroke-width="2"/>
+              <path d="M85 374 Q202 95 276 278 T420 103" fill="none" stroke="#62e8ff" stroke-width="7"/>
+              <path d="M61 297 Q190 410 381 360" fill="none" stroke="#ff826e" stroke-width="5"/>
+              <circle cx="290" cy="290" r="7" fill="#c7ff4a"/>
+              <text x="305" y="284" fill="#f5f1e8" font-family="monospace" font-size="13">center seed = 1</text>
+              <text x="231" y="218" fill="#c7ff4a" font-family="monospace" font-size="12">expanded candidate bounds</text>
+            </svg>
+          </div>
+          <ol class="numbered">
+            <li><h3>Preserve the outline</h3><p>Segments remain in font units. Lines use their endpoints; quadratics retain both endpoints and their control point.</p></li>
+            <li><h3>Cast one reference ray per center</h3><p>A conventional non-zero winding test marks the center as inside or outside. This becomes the cell’s reusable seed.</p></li>
+            <li><h3>Build a conservative edge list</h3><p>A curve enters the list when its control bounds overlap the cell plus a neighboring-cell margin. The margin protects antialiasing and center-to-fragment paths.</p></li>
+            <li><h3>Upload immutable acceleration data</h3><p>The GPU receives cells and curve indices once. Repeated text refers back to unique-glyph metadata.</p></li>
+          </ol>
+        </div>
+
+        <div class="data-strip" aria-label="GPU data structures">
+          <article><code>segments RGBA32F</code><p>Two texels per line or quadratic: start, control, end, and segment kind.</p></article>
+          <article><code>cells RGBA32F</code><p>Winding seed, index-list start, index count, and one reserved component.</p></article>
+          <article><code>indices RGBA32F</code><p>Packed references into the shared unique-segment texture.</p></article>
+          <article><code>instance 16 bytes</code><p>Screen origin, font-to-pixel scale, and unique-glyph metadata index.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="shell">
+        <div class="section-head">
+          <div class="label">04 / GPU fragment</div>
+          <h2>A fragment starts classified, then corrects locally.</h2>
+        </div>
+        <div class="fragment-layout">
+          <pre class="code" aria-label="CSAC fragment shader pseudocode"><span class="c">// Object-space position comes from the glyph quad.</span>
+cell = grid.cell_at(<span class="v">glyph_point</span>)
+winding = cell.<span class="v">seed_winding</span>
+distance = <span class="n">infinity</span>
+
+<span class="k">for</span> edge <span class="k">in</span> cell.local_edges:
+  <span class="c">// Did this edge cross the short seed→pixel path?</span>
+  winding += crossing_delta(
+    cell.center, <span class="v">glyph_point</span>, edge)
+
+  <span class="c">// Exact line or quadratic closest point.</span>
+  distance = min(distance,
+    analytic_distance(<span class="v">glyph_point</span>, edge))
+
+sign = winding != <span class="n">0</span> ? <span class="n">+1</span> : <span class="n">-1</span>
+signed_pixels = sign × distance × glyph_scale
+coverage = clamp(signed_pixels + <span class="n">0.5</span>, <span class="n">0</span>, <span class="n">1</span>)</pre>
+          <div>
+            <ol class="numbered">
+              <li><h3>Select</h3><p>Normalize the fragment’s font-space coordinate into the glyph bounds and choose one of 16 cells.</p></li>
+              <li><h3>Transport winding</h3><p>Intersect local curves with the segment from cell center to fragment. Each oriented crossing adjusts the seed winding.</p></li>
+              <li><h3>Measure distance</h3><p>Lines use a projected closest point. Quadratics solve the cubic stationary-point equation and test valid roots.</p></li>
+              <li><h3>Antialias</h3><p>Multiply font-space distance by scale, apply the inside/outside sign, then map the one-pixel transition to alpha.</p></li>
+            </ol>
+            <div class="formula"><code>α = saturate(sign(winding) · d<sub>edge</sub> · scale + ½)</code></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="shell">
+        <div class="section-head">
+          <div class="label">05 / What it buys</div>
+          <h2>Small repeated instances and bounded local work.</h2>
+        </div>
+        <div class="compare">
+          <article>
+            <div class="eyebrow">CSAC strengths</div>
+            <h3>Original curves at every scale</h3>
+            <p class="muted">No raster atlas is rebuilt when text grows from 4 px to 4,096 px. Holes use non-zero winding, and repeated glyphs add only one 16-byte instance.</p>
+            <dl class="metric-grid">
+              <div class="metric"><dt>Average candidates</dt><dd>5.7</dd></div>
+              <div class="metric"><dt>Maximum candidates</dt><dd>14</dd></div>
+              <div class="metric"><dt>Unique segments</dt><dd>404</dd></div>
+              <div class="metric"><dt>Cell grid</dt><dd>4 × 4</dd></div>
+            </dl>
+          </article>
+          <article>
+            <div class="eyebrow" style="color: var(--violet)">Measured cost</div>
+            <h3>Exact distance is the bottleneck</h3>
+            <p class="muted">The local list is short, but every quadratic closest-point query can require a cubic solve. On the tested GPU, that arithmetic costs more than Slug’s axial crossing integral.</p>
+            <dl class="metric-grid">
+              <div class="metric"><dt>GPU p50</dt><dd>5.587 ms</dd></div>
+              <div class="metric"><dt>VRAM</dt><dd>163.5 KiB</dd></div>
+              <div class="metric"><dt>vs Slug time</dt><dd>+53%</dd></div>
+              <div class="metric"><dt>Instance</dt><dd>16 B</dd></div>
+            </dl>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="shell verdict">
+        <h2>The useful result is the boundary of the idea.</h2>
+        <div class="verdict-copy">
+          <p><strong>CSAC proves that cell-seeded winding is viable:</strong> it preserves holes, antialiases tiny and larger-than-screen curves, and sharply limits the edge set.</p>
+          <p>It also reveals the wrong primitive for speed. Exact signed distance to quadratics dominates runtime. A successor should keep compact unique-glyph metadata and local classification while replacing cubic closest-point solving with a cheaper coverage estimate.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="shell">
+      <span>Text Rendering Lab · Rust + glow + GLSL 330</span>
+      <span>Measured on AMD Renoir · windowless OpenGL pbuffer</span>
+    </div>
+  </footer>
+</body>
+</html>
