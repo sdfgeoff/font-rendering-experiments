@@ -16,6 +16,7 @@ See [test-fonts/](test-fonts/) for the redistributable font corpus, including ro
 6. `approaches/lod`: a three-tier composition that uses adaptive original-curve coverage through 10 px, continuous SDF above 10 px through 192 px, and analytic coverage again above 192 px. It favors tiny-text appearance and extreme-scale accuracy while retaining SDF speed for ordinary text.
 7. `approaches/gradient-sdf`: a new `R16F` distance plus `R8` gradient-direction atlas. Its shader reconstructs a local Taylor plane from the closest source-curve point, improving magnified curves and corners without analytic fragment loops.
 8. `approaches/curvature-sdf`: an experimental second-order reconstruction using neighboring gradient directions. It is retained as a measured negative result rather than exposed in the interactive comparison: feature-boundary noise increases error and five direction fetches cost more than the first-order method.
+9. `approaches/coverage-pyramid`: a non-distance-field 192 px `R8` alpha atlas with guarded glyphs and a complete mip pyramid. A slightly sharpened trilinear lookup preserves pre-integrated area coverage at tiny sizes with bitmap-like speed, at the cost of more VRAM and finite magnification resolution.
 
 The comparison shell loads a TTF, builds deterministic size-ladder and large Lorem Ipsum workloads, initializes a `glow` OpenGL context, and reports the GL implementation plus common input metrics.
 

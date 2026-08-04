@@ -12,6 +12,7 @@ Results captured on 2026-08-04. They are a point-in-time comparison on one GPU, 
 6. **Scale-aware LOD:** uses adaptive analytic coverage at or below 10 px, continuous SDF above 10 px through 192 px, and analytic coverage again above 192 px. Tiny and extreme instances share one analytic store/draw; empty paths are skipped.
 7. **Gradient-corrected SDF:** stores continuous signed distance in `R16F` and analytic closest-curve gradient direction in `R8`. The nearest samples reconstruct a local first-order Taylor plane, replacing scalar bilinear interpolation without adding draws.
 8. **Curvature-corrected SDF experiment:** estimates a second-order distance term from four neighboring gradient directions. It uses the same atlas storage, but nearest-feature discontinuities make the finite-difference curvature noisy.
+9. **Coverage pyramid:** a non-distance-field 192 px `R8` coverage atlas with a full mip chain and 32 texel glyph guards. Hardware derivative LOD and a -1 level bias provide fast prefiltered minification in one lookup.
 
 ## Large-text benchmark
 
@@ -35,6 +36,7 @@ Configuration:
 | Renderer | GPU p50 | GPU p95 | CPU submit p50 | VRAM | Draws | Triangles |
 |---|---:|---:|---:|---:|---:|---:|
 | Bitmap atlas | 0.152 ms | 0.214 ms | 0.001 ms | 309.0 KiB | 1 | 15,680 |
+| Coverage pyramid | 0.168 ms | 0.196 ms | 0.001 ms | 1,610.3 KiB | 1 | 15,680 |
 | SDF atlas | 0.205 ms | 0.242 ms | 0.001 ms | 757.0 KiB | 1 | 15,680 |
 | Gradient SDF | 0.288 ms | 0.322 ms | 0.002 ms | 1,013.0 KiB | 1 | 15,680 |
 | Curvature SDF | 0.357 ms | 0.412 ms | 0.002 ms | 1,013.0 KiB | 1 | 15,680 |
@@ -48,6 +50,7 @@ One-time renderer construction is measured separately from frame submission:
 | Renderer | One-time build |
 |---|---:|
 | Bitmap atlas | 30.485 ms |
+| Coverage pyramid | 24.683 ms |
 | SDF atlas | 37.997 ms |
 | Gradient SDF | 43.373 ms |
 | Curvature SDF | 42.618 ms |
@@ -73,6 +76,7 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 6. Scale-aware LOD is the best balanced visual/runtime result: it matches SDF speed for ordinary text, accepts analytic cost where tiny SDF artifacts are most visible, and returns to original curves when extreme scaling exposes finite sampling.
 7. Gradient SDF is a useful single-representation middle ground. It improves localized magnification error with a 20% ordinary-workload GPU cost and 34% more total accounted VRAM than scalar SDF.
 8. Curvature reconstruction is not a useful extension: it is 29% slower than gradient SDF in the same run and increases edge error in all six magnification cases. A neighboring texel can refer to a different closest curve, so its direction difference is not a stable curvature estimate.
+9. The coverage pyramid establishes a different useful frontier for small text: its 0.105 ms tiny-workload p50 is close to bitmap and faster than SDF, while its aggregate localized error and worst-pixel error beat both. Its 1.6 MiB ordinary atlas is the trade-off, and it is not intended for extreme magnification.
 
 ## Gradient reconstruction result
 
@@ -109,6 +113,7 @@ analytic coverage.
 | Renderer | GPU p50 | GPU p95 | VRAM | Draws |
 |---|---:|---:|---:|---:|
 | Bitmap atlas | 0.095 ms | 0.106 ms | 309.0 KiB | 1 |
+| **Coverage pyramid** | **0.105 ms** | **0.120 ms** | **1,610.3 KiB** | **1** |
 | SDF atlas | 0.121 ms | 0.148 ms | 757.0 KiB | 1 |
 | Adaptive bands | 2.808 ms | 2.872 ms | 154.5 KiB | 1 |
 | **Scale-aware LOD** | **2.796 ms** | **2.830 ms** | **158.5 KiB** | **1** |
@@ -119,6 +124,24 @@ noticeable even when a whole-frame mean-alpha score is small. The headless
 regression therefore checks cropped glyph pixels and maximum local error,
 rather than allowing the empty framebuffer to dilute the result.
 
+The tiny quality test now reports both mean absolute alpha error and maximum
+local alpha error inside a cropped glyph region; this better reflects visible
+stroke defects than a whole-frame average. Against adaptive analytic coverage,
+the `S` results are:
+
+| Size | Bitmap MAE/max | SDF MAE/max | Coverage pyramid MAE/max |
+|---:|---:|---:|---:|
+| 4 px | 7.500 / 195 | 5.732 / 195 | **2.286 / 37** |
+| 6 px | 5.988 / 159 | **2.150 / 44** | 3.287 / 64 |
+| 8 px | 10.889 / 149 | 4.394 / 110 | **4.293 / 81** |
+| 10 px | 9.192 / 135 | 4.662 / 76 | **4.246 / 65** |
+
+Across all four sizes, the pyramid's summed MAE is 14.112 versus SDF's 16.938,
+and its summed worst-pixel error is 247 versus 425. SDF wins the 6 px case,
+so this is not a blanket replacement; it does support the visual observation
+that a localized metric is necessary and that prefiltered coverage is a
+promising fast small-text representation.
+
 ## Mixed-scale benchmark
 
 `cargo run --release -p text-render-lab --bin benchmark -- --size-ladder`
@@ -128,6 +151,7 @@ tiny analytic tier, 220 to SDF, and 88 to the large analytic tier.
 | Renderer | GPU p50 | GPU p95 | VRAM | Draws |
 |---|---:|---:|---:|---:|
 | SDF atlas | 0.064 ms | 0.077 ms | 1,036.2 KiB | 1 |
+| Coverage pyramid | 0.036 ms | 0.044 ms | 2,742.9 KiB | 1 |
 | Gradient SDF | 0.070 ms | 0.083 ms | 1,548.2 KiB | 1 |
 | Adaptive bands | 0.785 ms | 0.799 ms | 66.1 KiB | 1 |
 | **Scale-aware LOD** | **0.316 ms** | **0.330 ms** | **1,093.1 KiB** | **2** |
@@ -152,6 +176,7 @@ The suite verifies:
 8. The same routing checks cover Rubik Dirt, IPA Gothic, serif italic, script, and blackletter fonts.
 9. Compound TrueType outlines are exercised with `Å`, and exact line/quadratic contour closure is unit-tested.
 10. Gradient SDF preserves the counter of `O` and must beat scalar SDF's localized edge error for sharp and curved glyphs at 192, 384, and 768 px.
+11. Coverage-pyramid tests use cropped MAE and maximum local error at 4, 6, 8, and 10 px, require aggregate improvement over bitmap and SDF, preserve `O`, and render complex CJK and rough decorative outlines.
 
 At 192 px, the continuous-outline SDF differs from Slug by 0.964 mean 8-bit alpha levels within the tested glyph region. At extreme magnification, any finite single-channel SDF eventually exposes its bilinear sampling grid; Slug and CSAC instead continue evaluating the original font-unit curves without rebuilding scale-dependent resources.
 

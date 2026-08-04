@@ -9,6 +9,7 @@ use std::{
 use adaptive_renderer::AdaptiveRenderer;
 use anyhow::{Context as _, Result, bail};
 use bitmap_renderer::BitmapRenderer;
+use coverage_pyramid_renderer::CoveragePyramidRenderer;
 use curvature_sdf_renderer::CurvatureSdfRenderer;
 use glow::HasContext as _;
 use glutin::{
@@ -70,6 +71,9 @@ fn main() -> Result<()> {
     let bitmap = BitmapRenderer::new(gl.clone(), &font, &layout)?;
     let bitmap_build = started.elapsed();
     let started = Instant::now();
+    let pyramid = CoveragePyramidRenderer::new(gl.clone(), &font, &layout)?;
+    let pyramid_build = started.elapsed();
+    let started = Instant::now();
     let sdf = SdfRenderer::new(gl.clone(), &font, &layout)?;
     let sdf_build = started.elapsed();
     let started = Instant::now();
@@ -94,6 +98,9 @@ fn main() -> Result<()> {
     let results = [
         benchmark(&gl, "Bitmap atlas", || {
             bitmap.render([WIDTH as f32, HEIGHT as f32])
+        }),
+        benchmark(&gl, "Coverage pyramid", || {
+            pyramid.render([WIDTH as f32, HEIGHT as f32])
         }),
         benchmark(&gl, "SDF atlas", || {
             sdf.render([WIDTH as f32, HEIGHT as f32])
@@ -169,6 +176,7 @@ fn main() -> Result<()> {
     println!("|---|---:|");
     for (name, elapsed) in [
         ("Bitmap atlas", bitmap_build),
+        ("Coverage pyramid", pyramid_build),
         ("SDF atlas", sdf_build),
         ("Gradient SDF", gradient_sdf_build),
         ("Curvature SDF", curvature_sdf_build),

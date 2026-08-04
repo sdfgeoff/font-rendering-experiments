@@ -7,6 +7,7 @@ use std::{
 
 use adaptive_renderer::AdaptiveRenderer;
 use bitmap_renderer::BitmapRenderer;
+use coverage_pyramid_renderer::CoveragePyramidRenderer;
 use curvature_sdf_renderer::CurvatureSdfRenderer;
 use glow::{HasContext as _, PixelPackData};
 use glutin::{
@@ -102,6 +103,13 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert_visible_output("bitmap", &bitmap_pixels);
     assert_gpu_timer(&gl, || bitmap.render([WIDTH as f32, HEIGHT as f32]));
 
+    let pyramid = CoveragePyramidRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let pyramid_pixels = render_and_read(&gl, || {
+        pyramid.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("coverage pyramid", &pyramid_pixels);
+    assert_gpu_timer(&gl, || pyramid.render([WIDTH as f32, HEIGHT as f32]));
+
     let sdf = SdfRenderer::new(gl.clone(), &font, &layout).unwrap();
     let sdf_pixels = render_and_read(&gl, || {
         sdf.render([WIDTH as f32, HEIGHT as f32]);
@@ -153,6 +161,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
 
     // A missing or partial texture upload produces a dramatically sparse frame.
     let bitmap_covered = covered_pixel_count(&bitmap_pixels);
+    let pyramid_covered = covered_pixel_count(&pyramid_pixels);
     let sdf_covered = covered_pixel_count(&sdf_pixels);
     let gradient_sdf_covered = covered_pixel_count(&gradient_sdf_pixels);
     let curvature_sdf_covered = covered_pixel_count(&curvature_sdf_pixels);
@@ -163,6 +172,10 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert!(
         sdf_covered > bitmap_covered / 3 && sdf_covered < bitmap_covered * 3,
         "SDF coverage {sdf_covered} is implausible versus bitmap coverage {bitmap_covered}"
+    );
+    assert!(
+        pyramid_covered > bitmap_covered / 3 && pyramid_covered < bitmap_covered * 3,
+        "coverage pyramid coverage {pyramid_covered} is implausible versus bitmap coverage {bitmap_covered}"
     );
     assert!(
         gradient_sdf_covered > bitmap_covered / 3 && gradient_sdf_covered < bitmap_covered * 3,
@@ -255,6 +268,16 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         0,
         "gradient SDF must preserve the counter of O"
     );
+    let pyramid_hole_renderer =
+        CoveragePyramidRenderer::new(gl.clone(), &font, &hole_layout).unwrap();
+    let pyramid_hole_pixels = render_and_read(&gl, || {
+        pyramid_hole_renderer.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_eq!(
+        alpha_at_screen_point(&pyramid_hole_pixels, center_x, center_y),
+        0,
+        "coverage pyramid must preserve the counter of O"
+    );
     let curvature_hole_renderer =
         CurvatureSdfRenderer::new(gl.clone(), &font, &hole_layout).unwrap();
     let curvature_hole_pixels = render_and_read(&gl, || {
@@ -336,6 +359,12 @@ fn validate_tiny_lod(gl: &Arc<glow::Context>, font: &FontData) {
         .face()
         .glyph_bounding_box(ttf_parser::GlyphId(glyph_id))
         .unwrap();
+    let mut bitmap_total = 0.0;
+    let mut sdf_total = 0.0;
+    let mut pyramid_total = 0.0;
+    let mut bitmap_max_total = 0_u16;
+    let mut sdf_max_total = 0_u16;
+    let mut pyramid_max_total = 0_u16;
     for glyph_px in [4.0, 6.0, 8.0, 10.0] {
         let glyph_x = 120.0;
         let baseline_y = 180.0;
@@ -351,6 +380,18 @@ fn validate_tiny_lod(gl: &Arc<glow::Context>, font: &FontData) {
         let analytic = AdaptiveRenderer::new(gl.clone(), font, &layout).unwrap();
         let analytic_pixels = render_and_read(gl, || {
             analytic.render([WIDTH as f32, HEIGHT as f32]);
+        });
+        let bitmap = BitmapRenderer::new(gl.clone(), font, &layout).unwrap();
+        let bitmap_pixels = render_and_read(gl, || {
+            bitmap.render([WIDTH as f32, HEIGHT as f32]);
+        });
+        let sdf = SdfRenderer::new(gl.clone(), font, &layout).unwrap();
+        let sdf_pixels = render_and_read(gl, || {
+            sdf.render([WIDTH as f32, HEIGHT as f32]);
+        });
+        let pyramid = CoveragePyramidRenderer::new(gl.clone(), font, &layout).unwrap();
+        let pyramid_pixels = render_and_read(gl, || {
+            pyramid.render([WIDTH as f32, HEIGHT as f32]);
         });
         let lod = LodRenderer::new(gl.clone(), font, &layout).unwrap();
         let lod_pixels = render_and_read(gl, || {
@@ -381,11 +422,36 @@ fn validate_tiny_lod(gl: &Arc<glow::Context>, font: &FontData) {
             glyph_x + f32::from(bounds.x_max) * scale + 2.0,
             baseline_y - f32::from(bounds.y_min) * scale + 2.0,
         ];
+        let bitmap_error =
+            alpha_mean_absolute_difference_in_rect(&bitmap_pixels, &analytic_pixels, rect);
+        let sdf_error = alpha_mean_absolute_difference_in_rect(&sdf_pixels, &analytic_pixels, rect);
+        let pyramid_error =
+            alpha_mean_absolute_difference_in_rect(&pyramid_pixels, &analytic_pixels, rect);
+        bitmap_total += bitmap_error;
+        sdf_total += sdf_error;
+        pyramid_total += pyramid_error;
+        let bitmap_max = alpha_maximum_difference_in_rect(&bitmap_pixels, &analytic_pixels, rect);
+        let sdf_max = alpha_maximum_difference_in_rect(&sdf_pixels, &analytic_pixels, rect);
+        let pyramid_max = alpha_maximum_difference_in_rect(&pyramid_pixels, &analytic_pixels, rect);
+        bitmap_max_total += u16::from(bitmap_max);
+        sdf_max_total += u16::from(sdf_max);
+        pyramid_max_total += u16::from(pyramid_max);
+        eprintln!(
+            "tiny S {glyph_px}px cropped MAE/max: bitmap {bitmap_error:.3}/{bitmap_max}, SDF {sdf_error:.3}/{sdf_max}, pyramid {pyramid_error:.3}/{pyramid_max}"
+        );
         assert!(
             alpha_maximum_difference_in_rect(&lod_pixels, &analytic_pixels, rect) == 0,
             "{glyph_px}px cropped LOD output must exactly match analytic coverage"
         );
     }
+    assert!(
+        pyramid_total < bitmap_total && pyramid_total < sdf_total,
+        "coverage pyramid aggregate tiny MAE {pyramid_total:.3} must beat bitmap {bitmap_total:.3} and SDF {sdf_total:.3}"
+    );
+    assert!(
+        pyramid_max_total < bitmap_max_total && pyramid_max_total < sdf_max_total,
+        "coverage pyramid aggregate maximum error {pyramid_max_total} must beat bitmap {bitmap_max_total} and SDF {sdf_max_total}"
+    );
 }
 
 fn validate_styled_font_lod(gl: &Arc<glow::Context>) {
@@ -468,6 +534,11 @@ fn validate_rough_decorative_ttf(gl: &Arc<glow::Context>) {
         alpha_mean_absolute_difference(&adaptive_pixels, &lod_pixels) < 0.01,
         "rough 256 px LOD must select analytic coverage"
     );
+    let pyramid = CoveragePyramidRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let pyramid_pixels = render_and_read(gl, || {
+        pyramid.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("rough decorative coverage pyramid", &pyramid_pixels);
 }
 
 fn validate_sdf_moderate_zoom(gl: &Arc<glow::Context>, font: &FontData) {
@@ -546,6 +617,11 @@ fn validate_complex_cjk_ttf(gl: &Arc<glow::Context>) {
         sdf.render([WIDTH as f32, HEIGHT as f32]);
     });
     assert_visible_output("complex CJK SDF", &sdf_pixels);
+    let pyramid = CoveragePyramidRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let pyramid_pixels = render_and_read(gl, || {
+        pyramid.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("complex CJK coverage pyramid", &pyramid_pixels);
     let slug = SlugRenderer::new(gl.clone(), &font, &layout).unwrap();
     let slug_pixels = render_and_read(gl, || {
         slug.render([WIDTH as f32, HEIGHT as f32]);

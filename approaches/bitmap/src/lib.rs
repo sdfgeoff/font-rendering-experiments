@@ -18,8 +18,11 @@ use text_render_core::{
     FontData, FrameMetrics, Layout, RendererInfo, ResourceKind, ResourceLedger,
 };
 
-const DESIGN_PX: f32 = 48.0;
-const ATLAS_WIDTH: usize = 1024;
+const BITMAP_DESIGN_PX: f32 = 48.0;
+const BITMAP_ATLAS_WIDTH: usize = 1024;
+const PYRAMID_DESIGN_PX: f32 = 192.0;
+const PYRAMID_ATLAS_WIDTH: usize = 2048;
+const PYRAMID_PADDING: usize = 32;
 
 #[derive(Clone, Copy, Debug)]
 struct AtlasGlyph {
@@ -35,38 +38,44 @@ struct Atlas {
 }
 
 impl Atlas {
-    fn build(font_data: &FontData, glyph_ids: impl IntoIterator<Item = u16>) -> Result<Self> {
+    fn build(
+        font_data: &FontData,
+        glyph_ids: impl IntoIterator<Item = u16>,
+        design_px: f32,
+        atlas_width: usize,
+        padding: usize,
+    ) -> Result<Self> {
         let font = Font::from_bytes(font_data.bytes(), FontSettings::default())
             .map_err(|error| anyhow::anyhow!(error))?;
         let mut unique: Vec<u16> = glyph_ids.into_iter().collect();
         unique.sort_unstable();
         unique.dedup();
         let mut rasterized = Vec::with_capacity(unique.len());
-        let mut x = 1usize;
-        let mut y = 1usize;
+        let mut x = padding;
+        let mut y = padding;
         let mut row_height = 0usize;
 
         for id in unique {
-            let (metrics, bitmap) = font.rasterize_indexed(id, DESIGN_PX);
-            if metrics.width + 2 > ATLAS_WIDTH {
+            let (metrics, bitmap) = font.rasterize_indexed(id, design_px);
+            if metrics.width + padding * 2 > atlas_width {
                 bail!("glyph {id} is wider than the bitmap atlas");
             }
-            if x + metrics.width + 1 > ATLAS_WIDTH {
-                x = 1;
-                y += row_height + 2;
+            if x + metrics.width + padding > atlas_width {
+                x = padding;
+                y += row_height + padding * 2;
                 row_height = 0;
             }
             rasterized.push((id, metrics, bitmap, x, y));
-            x += metrics.width + 2;
+            x += metrics.width + padding * 2;
             row_height = row_height.max(metrics.height);
         }
-        let height = (y + row_height + 1).max(2).next_power_of_two();
-        let mut pixels = vec![0; ATLAS_WIDTH * height];
+        let height = (y + row_height + padding).max(2).next_power_of_two();
+        let mut pixels = vec![0; atlas_width * height];
         let mut glyphs = HashMap::with_capacity(rasterized.len());
         for (id, metrics, bitmap, glyph_x, glyph_y) in rasterized {
             for row in 0..metrics.height {
                 let source = row * metrics.width;
-                let destination = (glyph_y + row) * ATLAS_WIDTH + glyph_x;
+                let destination = (glyph_y + row) * atlas_width + glyph_x;
                 pixels[destination..destination + metrics.width]
                     .copy_from_slice(&bitmap[source..source + metrics.width]);
             }
@@ -75,9 +84,9 @@ impl Atlas {
                 AtlasGlyph {
                     metrics,
                     uv: [
-                        glyph_x as f32 / ATLAS_WIDTH as f32,
+                        glyph_x as f32 / atlas_width as f32,
                         glyph_y as f32 / height as f32,
-                        (glyph_x + metrics.width) as f32 / ATLAS_WIDTH as f32,
+                        (glyph_x + metrics.width) as f32 / atlas_width as f32,
                         (glyph_y + metrics.height) as f32 / height as f32,
                     ],
                 },
@@ -85,7 +94,7 @@ impl Atlas {
         }
         Ok(Self {
             pixels,
-            width: ATLAS_WIDTH,
+            width: atlas_width,
             height,
             glyphs,
         })
@@ -110,13 +119,47 @@ pub struct BitmapRenderer {
     ledger: ResourceLedger,
     prepare_micros: u128,
     timer: Mutex<GpuTimer>,
+    design_px: f32,
+    atlas_width: usize,
+    padding: usize,
+    mipmapped: bool,
 }
 
 impl BitmapRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
-        let atlas = Atlas::build(font, layout.glyphs.iter().map(|glyph| glyph.glyph_id))?;
+        Self::new_variant(
+            gl,
+            font,
+            layout,
+            BITMAP_DESIGN_PX,
+            BITMAP_ATLAS_WIDTH,
+            1,
+            false,
+        )
+    }
+
+    fn new_variant(
+        gl: Arc<glow::Context>,
+        font: &FontData,
+        layout: &Layout,
+        design_px: f32,
+        atlas_width: usize,
+        padding: usize,
+        mipmapped: bool,
+    ) -> Result<Self> {
+        let atlas = Atlas::build(
+            font,
+            layout.glyphs.iter().map(|glyph| glyph.glyph_id),
+            design_px,
+            atlas_width,
+            padding,
+        )?;
         let (program, vao, instance_buffer, texture) = unsafe {
-            let program = create_program(&gl)?;
+            let program = if mipmapped {
+                create_pyramid_program(&gl)?
+            } else {
+                create_program(&gl)?
+            };
             let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
             let instance_buffer = gl.create_buffer().map_err(anyhow::Error::msg)?;
             let texture = gl.create_texture().map_err(anyhow::Error::msg)?;
@@ -139,14 +182,18 @@ impl BitmapRenderer {
             gl.tex_parameter_i32(
                 glow::TEXTURE_2D,
                 glow::TEXTURE_MIN_FILTER,
-                glow::LINEAR as i32,
+                if mipmapped {
+                    glow::LINEAR_MIPMAP_LINEAR as i32
+                } else {
+                    glow::LINEAR as i32
+                },
             );
             gl.tex_parameter_i32(
                 glow::TEXTURE_2D,
                 glow::TEXTURE_MAG_FILTER,
                 glow::LINEAR as i32,
             );
-            upload_atlas(&gl, &atlas);
+            upload_atlas(&gl, &atlas, mipmapped);
             (program, vao, instance_buffer, texture)
         };
         let timer = Mutex::new(GpuTimer::new(gl.clone()));
@@ -161,6 +208,10 @@ impl BitmapRenderer {
             ledger: ResourceLedger::default(),
             prepare_micros: 0,
             timer,
+            design_px,
+            atlas_width,
+            padding,
+            mipmapped,
         };
         renderer.prepare(font, layout)?;
         Ok(renderer)
@@ -181,10 +232,16 @@ impl BitmapRenderer {
             .iter()
             .any(|glyph| !self.atlas.glyphs.contains_key(&glyph.glyph_id))
         {
-            self.atlas = Atlas::build(font, layout.glyphs.iter().map(|glyph| glyph.glyph_id))?;
+            self.atlas = Atlas::build(
+                font,
+                layout.glyphs.iter().map(|glyph| glyph.glyph_id),
+                self.design_px,
+                self.atlas_width,
+                self.padding,
+            )?;
             unsafe {
                 self.gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
-                upload_atlas(&self.gl, &self.atlas);
+                upload_atlas(&self.gl, &self.atlas, self.mipmapped);
             }
         }
         self.instances.clear();
@@ -196,7 +253,7 @@ impl BitmapRenderer {
             if atlas_glyph.metrics.width == 0 || atlas_glyph.metrics.height == 0 {
                 continue;
             }
-            let scale = glyph.px / DESIGN_PX;
+            let scale = glyph.px / self.design_px;
             let width = atlas_glyph.metrics.width as f32 * scale;
             let height = atlas_glyph.metrics.height as f32 * scale;
             let x = glyph.x + atlas_glyph.metrics.xmin as f32 * scale;
@@ -219,7 +276,11 @@ impl BitmapRenderer {
         self.ledger.set(
             ResourceKind::Texture,
             "bitmap alpha atlas",
-            self.atlas.pixels.len(),
+            if self.mipmapped {
+                mip_byte_len(self.atlas.width, self.atlas.height)
+            } else {
+                self.atlas.pixels.len()
+            },
         );
         self.ledger.set(
             ResourceKind::VertexBuffer,
@@ -265,6 +326,46 @@ impl BitmapRenderer {
     }
 }
 
+pub struct CoveragePyramidRenderer {
+    inner: BitmapRenderer,
+}
+
+impl CoveragePyramidRenderer {
+    pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Ok(Self {
+            inner: BitmapRenderer::new_variant(
+                gl,
+                font,
+                layout,
+                PYRAMID_DESIGN_PX,
+                PYRAMID_ATLAS_WIDTH,
+                PYRAMID_PADDING,
+                true,
+            )?,
+        })
+    }
+
+    pub fn info() -> RendererInfo {
+        RendererInfo {
+            name: "Coverage pyramid",
+            description: "192 px alpha pyramid; trilinear prefiltered minification",
+            resolution_independent: false,
+        }
+    }
+
+    pub fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        self.inner.prepare(font, layout)
+    }
+
+    pub fn render(&self, viewport_points: [f32; 2]) -> FrameMetrics {
+        self.inner.render(viewport_points)
+    }
+
+    pub fn gpu_bytes(&self) -> usize {
+        self.inner.gpu_bytes()
+    }
+}
+
 impl Drop for BitmapRenderer {
     fn drop(&mut self) {
         unsafe {
@@ -276,7 +377,19 @@ impl Drop for BitmapRenderer {
     }
 }
 
-unsafe fn upload_atlas(gl: &glow::Context, atlas: &Atlas) {
+fn mip_byte_len(mut width: usize, mut height: usize) -> usize {
+    let mut bytes = 0;
+    loop {
+        bytes += width * height;
+        if width == 1 && height == 1 {
+            return bytes;
+        }
+        width = (width / 2).max(1);
+        height = (height / 2).max(1);
+    }
+}
+
+unsafe fn upload_atlas(gl: &glow::Context, atlas: &Atlas, mipmapped: bool) {
     unsafe {
         gl.tex_image_2d(
             glow::TEXTURE_2D,
@@ -289,6 +402,9 @@ unsafe fn upload_atlas(gl: &glow::Context, atlas: &Atlas) {
             glow::UNSIGNED_BYTE,
             PixelUnpackData::Slice(Some(&atlas.pixels)),
         );
+        if mipmapped {
+            gl.generate_mipmap(glow::TEXTURE_2D);
+        }
     }
 }
 
@@ -341,6 +457,55 @@ void main() {
     }
 }
 
+unsafe fn create_pyramid_program(gl: &glow::Context) -> Result<glow::Program> {
+    const VERTEX: &str = r#"#version 330 core
+layout(location=0) in vec4 i_rect;
+layout(location=1) in vec4 i_uv;
+uniform vec2 u_viewport;
+out vec2 v_uv;
+const vec2 CORNERS[6] = vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
+void main() {
+    vec2 corner = CORNERS[gl_VertexID];
+    vec2 p = i_rect.xy + corner * i_rect.zw;
+    gl_Position = vec4(p.x / u_viewport.x * 2.0 - 1.0, 1.0 - p.y / u_viewport.y * 2.0, 0.0, 1.0);
+    v_uv = mix(i_uv.xy, i_uv.zw, corner);
+}"#;
+    const FRAGMENT: &str = r#"#version 330 core
+in vec2 v_uv;
+out vec4 color;
+uniform sampler2D u_atlas;
+void main() {
+    float coverage = texture(u_atlas, v_uv, -1.0).r;
+    color = vec4(vec3(0.92), coverage);
+}"#;
+    unsafe {
+        let program = gl.create_program().map_err(anyhow::Error::msg)?;
+        for (kind, source) in [
+            (glow::VERTEX_SHADER, VERTEX),
+            (glow::FRAGMENT_SHADER, FRAGMENT),
+        ] {
+            let shader = gl.create_shader(kind).map_err(anyhow::Error::msg)?;
+            gl.shader_source(shader, source);
+            gl.compile_shader(shader);
+            if !gl.get_shader_compile_status(shader) {
+                let log = gl.get_shader_info_log(shader);
+                gl.delete_shader(shader);
+                gl.delete_program(program);
+                bail!("coverage-pyramid shader compilation failed: {log}");
+            }
+            gl.attach_shader(program, shader);
+            gl.delete_shader(shader);
+        }
+        gl.link_program(program);
+        if !gl.get_program_link_status(program) {
+            let log = gl.get_program_info_log(program);
+            gl.delete_program(program);
+            bail!("coverage-pyramid shader link failed: {log}");
+        }
+        Ok(program)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -355,7 +520,7 @@ mod tests {
         .find(|path| std::path::Path::new(path).is_file());
         let Some(path) = path else { return };
         let font = FontData::load(path, 0).unwrap();
-        let atlas = Atlas::build(&font, [36, 36, 37]).unwrap();
+        let atlas = Atlas::build(&font, [36, 36, 37], BITMAP_DESIGN_PX, 1024, 1).unwrap();
         assert_eq!(atlas.glyphs.len(), 2);
         assert!(atlas.height.is_power_of_two());
         assert_eq!(atlas.pixels.len(), atlas.width * atlas.height);
