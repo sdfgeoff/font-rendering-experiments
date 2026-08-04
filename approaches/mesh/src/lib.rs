@@ -1,0 +1,414 @@
+//! Atlas-free tessellated outline rendering.
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Instant,
+};
+
+use anyhow::{Result, bail};
+use gl_timer::GpuTimer;
+use glow::HasContext as _;
+use lyon_path::{Path, math::point};
+use lyon_tessellation::{BuffersBuilder, FillOptions, FillTessellator, FillVertex, VertexBuffers};
+use text_render_core::{
+    FontData, FrameMetrics, Layout, RendererInfo, ResourceKind, ResourceLedger,
+};
+use ttf_parser::OutlineBuilder;
+
+const TESSELLATION_TOLERANCE: f32 = 0.25;
+
+enum PathCommand {
+    Move(f32, f32),
+    Line(f32, f32),
+    Quadratic(f32, f32, f32, f32),
+    Cubic(f32, f32, f32, f32, f32, f32),
+    Close,
+}
+
+#[derive(Default)]
+struct CommandCollector {
+    commands: Vec<PathCommand>,
+}
+
+impl OutlineBuilder for CommandCollector {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.commands.push(PathCommand::Move(x, y));
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.commands.push(PathCommand::Line(x, y));
+    }
+
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        self.commands.push(PathCommand::Quadratic(x1, y1, x, y));
+    }
+
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        self.commands.push(PathCommand::Cubic(x1, y1, x2, y2, x, y));
+    }
+
+    fn close(&mut self) {
+        self.commands.push(PathCommand::Close);
+    }
+}
+
+struct GlyphMesh {
+    vertices: Vec<[f32; 2]>,
+    indices: Vec<u32>,
+}
+
+#[derive(Clone, Copy)]
+struct MeshRange {
+    vertex_start: i32,
+    index_start: i32,
+    index_count: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Instance {
+    transform: [f32; 4],
+}
+
+struct MeshDraw {
+    range: MeshRange,
+    instance_start: usize,
+    instance_count: usize,
+}
+
+fn tessellate_glyph(font: &FontData, glyph_id: u16) -> Result<GlyphMesh> {
+    let mut collector = CommandCollector::default();
+    if font
+        .face()
+        .outline_glyph(ttf_parser::GlyphId(glyph_id), &mut collector)
+        .is_none()
+    {
+        return Ok(GlyphMesh {
+            vertices: Vec::new(),
+            indices: Vec::new(),
+        });
+    }
+    let mut builder = Path::builder();
+    for command in collector.commands {
+        match command {
+            PathCommand::Move(x, y) => {
+                builder.begin(point(x, y));
+            }
+            PathCommand::Line(x, y) => {
+                builder.line_to(point(x, y));
+            }
+            PathCommand::Quadratic(x1, y1, x, y) => {
+                builder.quadratic_bezier_to(point(x1, y1), point(x, y));
+            }
+            PathCommand::Cubic(x1, y1, x2, y2, x, y) => {
+                builder.cubic_bezier_to(point(x1, y1), point(x2, y2), point(x, y));
+            }
+            PathCommand::Close => builder.close(),
+        }
+    }
+    let path = builder.build();
+    let mut geometry: VertexBuffers<[f32; 2], u32> = VertexBuffers::new();
+    FillTessellator::new()
+        .tessellate_path(
+            &path,
+            &FillOptions::default().with_tolerance(TESSELLATION_TOLERANCE),
+            &mut BuffersBuilder::new(&mut geometry, |vertex: FillVertex<'_>| {
+                [vertex.position().x, vertex.position().y]
+            }),
+        )
+        .map_err(|error| anyhow::anyhow!("could not tessellate glyph {glyph_id}: {error:?}"))?;
+    Ok(GlyphMesh {
+        vertices: geometry.vertices,
+        indices: geometry.indices,
+    })
+}
+
+pub struct MeshRenderer {
+    gl: Arc<glow::Context>,
+    program: glow::Program,
+    vao: glow::VertexArray,
+    vertex_buffer: glow::Buffer,
+    index_buffer: glow::Buffer,
+    instance_buffer: glow::Buffer,
+    meshes: HashMap<u16, GlyphMesh>,
+    ranges: HashMap<u16, MeshRange>,
+    vertices: Vec<[f32; 2]>,
+    indices: Vec<u32>,
+    instances: Vec<Instance>,
+    draws: Vec<MeshDraw>,
+    rendered_glyphs: usize,
+    ledger: ResourceLedger,
+    prepare_micros: u128,
+    timer: Mutex<GpuTimer>,
+}
+
+impl MeshRenderer {
+    pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        let (program, vao, vertex_buffer, index_buffer, instance_buffer) = unsafe {
+            let program = create_program(&gl)?;
+            let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
+            let vertex_buffer = gl.create_buffer().map_err(anyhow::Error::msg)?;
+            let index_buffer = gl.create_buffer().map_err(anyhow::Error::msg)?;
+            let instance_buffer = gl.create_buffer().map_err(anyhow::Error::msg)?;
+            gl.bind_vertex_array(Some(vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(vertex_buffer));
+            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(index_buffer));
+            gl.enable_vertex_attrib_array(0);
+            gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 8, 0);
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(instance_buffer));
+            gl.enable_vertex_attrib_array(1);
+            gl.vertex_attrib_pointer_f32(1, 4, glow::FLOAT, false, 16, 0);
+            gl.vertex_attrib_divisor(1, 1);
+            (program, vao, vertex_buffer, index_buffer, instance_buffer)
+        };
+        let timer = Mutex::new(GpuTimer::new(gl.clone()));
+        let mut renderer = Self {
+            gl,
+            program,
+            vao,
+            vertex_buffer,
+            index_buffer,
+            instance_buffer,
+            meshes: HashMap::new(),
+            ranges: HashMap::new(),
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            instances: Vec::new(),
+            draws: Vec::new(),
+            rendered_glyphs: 0,
+            ledger: ResourceLedger::default(),
+            prepare_micros: 0,
+            timer,
+        };
+        renderer.prepare(font, layout)?;
+        Ok(renderer)
+    }
+
+    pub fn info() -> RendererInfo {
+        RendererInfo {
+            name: "Tessellated mesh",
+            description: "Atlas-free cached outline tessellation; one indexed draw",
+            resolution_independent: false,
+        }
+    }
+
+    pub fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        let started = Instant::now();
+        let mut meshes_changed = false;
+        for glyph in &layout.glyphs {
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                self.meshes.entry(glyph.glyph_id)
+            {
+                entry.insert(tessellate_glyph(font, glyph.glyph_id)?);
+                meshes_changed = true;
+            }
+        }
+        if meshes_changed {
+            self.rebuild_mesh_buffers()?;
+        }
+        self.instances.clear();
+        self.draws.clear();
+        self.rendered_glyphs = 0;
+        let units_per_em = f32::from(font.summary().units_per_em);
+        let mut glyph_ids: Vec<u16> = layout.glyphs.iter().map(|glyph| glyph.glyph_id).collect();
+        glyph_ids.sort_unstable();
+        glyph_ids.dedup();
+        for glyph_id in glyph_ids {
+            let range = self.ranges[&glyph_id];
+            if range.index_count == 0 {
+                continue;
+            }
+            let instance_start = self.instances.len();
+            for glyph in layout
+                .glyphs
+                .iter()
+                .filter(|glyph| glyph.glyph_id == glyph_id)
+            {
+                self.instances.push(Instance {
+                    transform: [glyph.x, glyph.baseline_y, glyph.px / units_per_em, 0.0],
+                });
+                self.rendered_glyphs += 1;
+            }
+            self.draws.push(MeshDraw {
+                range,
+                instance_start,
+                instance_count: self.instances.len() - instance_start,
+            });
+        }
+        unsafe {
+            self.gl
+                .bind_buffer(glow::ARRAY_BUFFER, Some(self.instance_buffer));
+            self.gl.buffer_data_u8_slice(
+                glow::ARRAY_BUFFER,
+                bytemuck::cast_slice(&self.instances),
+                glow::DYNAMIC_DRAW,
+            );
+        }
+        self.ledger.set(
+            ResourceKind::VertexBuffer,
+            "mesh instances",
+            self.instances.len() * size_of::<Instance>(),
+        );
+        self.prepare_micros = started.elapsed().as_micros();
+        Ok(())
+    }
+
+    fn rebuild_mesh_buffers(&mut self) -> Result<()> {
+        self.vertices.clear();
+        self.indices.clear();
+        self.ranges.clear();
+        let mut glyph_ids: Vec<u16> = self.meshes.keys().copied().collect();
+        glyph_ids.sort_unstable();
+        for glyph_id in glyph_ids {
+            let mesh = &self.meshes[&glyph_id];
+            let vertex_start = i32::try_from(self.vertices.len())?;
+            let index_start = i32::try_from(self.indices.len())?;
+            self.vertices.extend_from_slice(&mesh.vertices);
+            self.indices.extend_from_slice(&mesh.indices);
+            self.ranges.insert(
+                glyph_id,
+                MeshRange {
+                    vertex_start,
+                    index_start,
+                    index_count: i32::try_from(mesh.indices.len())?,
+                },
+            );
+        }
+        unsafe {
+            self.gl
+                .bind_buffer(glow::ARRAY_BUFFER, Some(self.vertex_buffer));
+            self.gl.buffer_data_u8_slice(
+                glow::ARRAY_BUFFER,
+                bytemuck::cast_slice(&self.vertices),
+                glow::STATIC_DRAW,
+            );
+            self.gl
+                .bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(self.index_buffer));
+            self.gl.buffer_data_u8_slice(
+                glow::ELEMENT_ARRAY_BUFFER,
+                bytemuck::cast_slice(&self.indices),
+                glow::STATIC_DRAW,
+            );
+        }
+        self.ledger.set(
+            ResourceKind::VertexBuffer,
+            "mesh vertices",
+            self.vertices.len() * size_of::<[f32; 2]>(),
+        );
+        self.ledger.set(
+            ResourceKind::IndexBuffer,
+            "mesh indices",
+            self.indices.len() * size_of::<u32>(),
+        );
+        Ok(())
+    }
+
+    pub fn render(&self, viewport_points: [f32; 2]) -> FrameMetrics {
+        let started = Instant::now();
+        let mut timer = self.timer.lock().expect("GPU timer lock poisoned");
+        timer.begin();
+        unsafe {
+            self.gl.use_program(Some(self.program));
+            self.gl.bind_vertex_array(Some(self.vao));
+            if let Some(location) = self.gl.get_uniform_location(self.program, "u_viewport") {
+                self.gl
+                    .uniform_2_f32(Some(&location), viewport_points[0], viewport_points[1]);
+            }
+            self.gl.enable(glow::MULTISAMPLE);
+            self.gl.enable(glow::BLEND);
+            self.gl
+                .blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+            self.gl
+                .bind_buffer(glow::ARRAY_BUFFER, Some(self.instance_buffer));
+            for draw in &self.draws {
+                self.gl.vertex_attrib_pointer_f32(
+                    1,
+                    4,
+                    glow::FLOAT,
+                    false,
+                    16,
+                    i32::try_from(draw.instance_start * size_of::<Instance>()).unwrap(),
+                );
+                self.gl.draw_elements_instanced_base_vertex(
+                    glow::TRIANGLES,
+                    draw.range.index_count,
+                    glow::UNSIGNED_INT,
+                    draw.range.index_start * size_of::<u32>() as i32,
+                    draw.instance_count as i32,
+                    draw.range.vertex_start,
+                );
+            }
+        }
+        timer.end();
+        FrameMetrics {
+            cpu_prepare: std::time::Duration::from_micros(self.prepare_micros as u64),
+            cpu_submit: started.elapsed(),
+            glyphs: self.rendered_glyphs,
+            draw_calls: u32::try_from(self.draws.len()).unwrap(),
+            triangles: self
+                .draws
+                .iter()
+                .map(|draw| draw.range.index_count as usize / 3 * draw.instance_count)
+                .sum(),
+            gpu_bytes: self.ledger.gpu_bytes(),
+            gpu_elapsed: timer.latest(),
+        }
+    }
+
+    pub fn gpu_bytes(&self) -> usize {
+        self.ledger.gpu_bytes()
+    }
+}
+
+impl Drop for MeshRenderer {
+    fn drop(&mut self) {
+        unsafe {
+            self.gl.delete_program(self.program);
+            self.gl.delete_vertex_array(self.vao);
+            self.gl.delete_buffer(self.vertex_buffer);
+            self.gl.delete_buffer(self.index_buffer);
+            self.gl.delete_buffer(self.instance_buffer);
+        }
+    }
+}
+
+unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
+    const VERTEX: &str = r#"#version 330 core
+layout(location=0) in vec2 i_position;
+layout(location=1) in vec4 i_transform;
+uniform vec2 u_viewport;
+void main() {
+    vec2 p=vec2(i_transform.x+i_position.x*i_transform.z,i_transform.y-i_position.y*i_transform.z);
+    gl_Position=vec4(p.x/u_viewport.x*2.0-1.0,1.0-p.y/u_viewport.y*2.0,0,1);
+}"#;
+    const FRAGMENT: &str = r#"#version 330 core
+out vec4 color;
+void main() { color=vec4(vec3(0.92),1.0); }"#;
+    unsafe {
+        let program = gl.create_program().map_err(anyhow::Error::msg)?;
+        for (kind, source) in [
+            (glow::VERTEX_SHADER, VERTEX),
+            (glow::FRAGMENT_SHADER, FRAGMENT),
+        ] {
+            let shader = gl.create_shader(kind).map_err(anyhow::Error::msg)?;
+            gl.shader_source(shader, source);
+            gl.compile_shader(shader);
+            if !gl.get_shader_compile_status(shader) {
+                let log = gl.get_shader_info_log(shader);
+                gl.delete_shader(shader);
+                gl.delete_program(program);
+                bail!("mesh shader compilation failed: {log}");
+            }
+            gl.attach_shader(program, shader);
+            gl.delete_shader(shader);
+        }
+        gl.link_program(program);
+        if !gl.get_program_link_status(program) {
+            let log = gl.get_program_info_log(program);
+            gl.delete_program(program);
+            bail!("mesh shader link failed: {log}");
+        }
+        Ok(program)
+    }
+}

@@ -13,6 +13,7 @@ Results captured on 2026-08-04. They are a point-in-time comparison on one GPU, 
 7. **Gradient-corrected SDF:** stores continuous signed distance in `R16F` and analytic closest-curve gradient direction in `R8`. The nearest samples reconstruct a local first-order Taylor plane, replacing scalar bilinear interpolation without adding draws.
 8. **Curvature-corrected SDF experiment:** estimates a second-order distance term from four neighboring gradient directions. It uses the same atlas storage, but nearest-feature discontinuities make the finite-difference curvature noisy.
 9. **Coverage pyramid:** a non-distance-field 192 px `R8` coverage atlas with a full mip chain and 32 texel glyph guards. Hardware derivative LOD and a -1 level bias provide fast prefiltered minification in one lookup.
+10. **Tessellated vector mesh:** converts original outlines to cached fill triangles at 0.25 font-unit tolerance. Repeated glyphs are compact transform instances grouped into one indexed instanced draw per unique glyph; edges use 8-sample hardware coverage rather than a texture or distance field.
 
 ## Large-text benchmark
 
@@ -40,6 +41,7 @@ Configuration:
 | SDF atlas | 0.205 ms | 0.242 ms | 0.001 ms | 757.0 KiB | 1 | 15,680 |
 | Gradient SDF | 0.288 ms | 0.322 ms | 0.002 ms | 1,013.0 KiB | 1 | 15,680 |
 | Curvature SDF | 0.357 ms | 0.412 ms | 0.002 ms | 1,013.0 KiB | 1 | 15,680 |
+| Tessellated mesh | 0.967 ms | 1.038 ms | 0.002 ms | 177.2 KiB | 24 | 958,240 |
 | Slug bands | 3.671 ms | 3.755 ms | 0.010 ms | 159.5 KiB | 1 | 15,680 |
 | Cell-seeded analytic | 5.656 ms | 5.723 ms | 0.009 ms | 163.5 KiB | 1 | 15,680 |
 | Adaptive bands | 3.643 ms | 3.711 ms | 0.005 ms | 154.5 KiB | 1 | 15,680 |
@@ -54,6 +56,7 @@ One-time renderer construction is measured separately from frame submission:
 | SDF atlas | 37.997 ms |
 | Gradient SDF | 43.373 ms |
 | Curvature SDF | 42.618 ms |
+| Tessellated mesh | 1.177 ms |
 | Slug bands | 1.454 ms |
 | Cell-seeded analytic | 0.808 ms |
 | Adaptive bands | 0.740 ms |
@@ -77,6 +80,7 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 7. Gradient SDF is a useful single-representation middle ground. It improves localized magnification error with a 20% ordinary-workload GPU cost and 34% more total accounted VRAM than scalar SDF.
 8. Curvature reconstruction is not a useful extension: it is 29% slower than gradient SDF in the same run and increases edge error in all six magnification cases. A neighboring texel can refer to a different closest curve, so its direction difference is not a stable curvature estimate.
 9. The coverage pyramid establishes a different useful frontier for small text: its 0.105 ms tiny-workload p50 is close to bitmap and faster than SDF, while its aggregate localized error and worst-pixel error beat both. Its 1.6 MiB ordinary atlas is the trade-off, and it is not intended for extreme magnification.
+10. The tessellated mesh establishes an atlas-free, low-build-cost frontier. Unique geometry plus 16-byte transforms needs only 177.2 KiB for the ordinary workload and builds in 1.177 ms, but 958,240 submitted triangles cost 0.967 ms. Eight-sample MSAA quantizes edge alpha more coarsely than the analytic shaders, especially below 10 px.
 
 ## Gradient reconstruction result
 
@@ -152,6 +156,7 @@ tiny analytic tier, 220 to SDF, and 88 to the large analytic tier.
 |---|---:|---:|---:|---:|
 | SDF atlas | 0.064 ms | 0.077 ms | 1,036.2 KiB | 1 |
 | Coverage pyramid | 0.036 ms | 0.044 ms | 2,742.9 KiB | 1 |
+| Tessellated mesh | 0.083 ms | 0.104 ms | 103.0 KiB | 37 |
 | Gradient SDF | 0.070 ms | 0.083 ms | 1,548.2 KiB | 1 |
 | Adaptive bands | 0.785 ms | 0.799 ms | 66.1 KiB | 1 |
 | **Scale-aware LOD** | **0.316 ms** | **0.330 ms** | **1,093.1 KiB** | **2** |
@@ -159,6 +164,11 @@ tiny analytic tier, 220 to SDF, and 88 to the large analytic tier.
 The SDF-only row is fastest but remains finite-resolution at 256 px and 1,024
 px. LOD is 2.5× faster than analytic-only rendering for this mixed workload,
 while its >192 px instances are evaluated from original curves.
+
+The mesh row is a distinct alternative for sparse, varied-size text: it is
+close to SDF GPU time here, uses one tenth of SDF's memory, and constructs in
+1.263 ms rather than roughly 75 ms. Dense repeated paragraphs reverse that
+trade-off because every instance still executes its glyph triangles.
 
 ## Quality and scalability evidence
 
@@ -177,6 +187,7 @@ The suite verifies:
 9. Compound TrueType outlines are exercised with `Å`, and exact line/quadratic contour closure is unit-tested.
 10. Gradient SDF preserves the counter of `O` and must beat scalar SDF's localized edge error for sharp and curved glyphs at 192, 384, and 768 px.
 11. Coverage-pyramid tests use cropped MAE and maximum local error at 4, 6, 8, and 10 px, require aggregate improvement over bitmap and SDF, preserve `O`, and render complex CJK and rough decorative outlines.
+12. Tessellated mesh tests run against an 8-sample pbuffer, preserve `O`, and cover complex CJK and rough decorative outlines. Tiny and magnified edge diagnostics expose MSAA's coverage quantization instead of treating nonempty output as sufficient quality evidence.
 
 At 192 px, the continuous-outline SDF differs from Slug by 0.964 mean 8-bit alpha levels within the tested glyph region. At extreme magnification, any finite single-channel SDF eventually exposes its bilinear sampling grid; Slug and CSAC instead continue evaluating the original font-unit curves without rebuilding scale-dependent resources.
 

@@ -17,6 +17,7 @@ See [test-fonts/](test-fonts/) for the redistributable font corpus, including ro
 7. `approaches/gradient-sdf`: a new `R16F` distance plus `R8` gradient-direction atlas. Its shader reconstructs a local Taylor plane from the closest source-curve point, improving magnified curves and corners without analytic fragment loops.
 8. `approaches/curvature-sdf`: an experimental second-order reconstruction using neighboring gradient directions. It is retained as a measured negative result rather than exposed in the interactive comparison: feature-boundary noise increases error and five direction fetches cost more than the first-order method.
 9. `approaches/coverage-pyramid`: a non-distance-field 192 px `R8` alpha atlas with guarded glyphs and a complete mip pyramid. A slightly sharpened trilinear lookup preserves pre-integrated area coverage at tiny sizes with bitmap-like speed, at the cost of more VRAM and finite magnification resolution.
+10. `approaches/mesh`: an atlas-free Lyon tessellation of original font outlines. Unique glyph geometry is cached, repeated glyphs use compact transforms, and each unique glyph is submitted as an instanced indexed draw. Eight-sample hardware coverage antialiases edges; it builds quickly and uses little memory, but edge coverage is coarser than analytic AA.
 
 The comparison shell loads a TTF, builds deterministic size-ladder and large Lorem Ipsum workloads, initializes a `glow` OpenGL context, and reports the GL implementation plus common input metrics.
 

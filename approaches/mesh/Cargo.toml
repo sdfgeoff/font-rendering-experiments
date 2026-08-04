@@ -1,0 +1,16 @@
+[package]
+name = "mesh-renderer"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bytemuck.workspace = true
+glow.workspace = true
+lyon_path.workspace = true
+lyon_tessellation.workspace = true
+ttf-parser.workspace = true
+gl-timer = { path = "../../crates/gl-timer" }
+text-render-core = { path = "../../crates/text-render-core" }

@@ -22,6 +22,7 @@ use glutin_winit::DisplayBuilder;
 use gradient_sdf_renderer::GradientSdfRenderer;
 use hybrid_renderer::HybridRenderer;
 use lod_renderer::LodRenderer;
+use mesh_renderer::MeshRenderer;
 use sdf_renderer::SdfRenderer;
 use slug_renderer::SlugRenderer;
 use text_render_core::{FontData, FrameMetrics, LayoutEngine, LayoutOptions, Workload};
@@ -74,6 +75,9 @@ fn main() -> Result<()> {
     let pyramid = CoveragePyramidRenderer::new(gl.clone(), &font, &layout)?;
     let pyramid_build = started.elapsed();
     let started = Instant::now();
+    let mesh = MeshRenderer::new(gl.clone(), &font, &layout)?;
+    let mesh_build = started.elapsed();
+    let started = Instant::now();
     let sdf = SdfRenderer::new(gl.clone(), &font, &layout)?;
     let sdf_build = started.elapsed();
     let started = Instant::now();
@@ -122,6 +126,9 @@ fn main() -> Result<()> {
         }),
         benchmark(&gl, "Scale-aware LOD", || {
             lod.render([WIDTH as f32, HEIGHT as f32])
+        }),
+        benchmark(&gl, "Tessellated mesh", || {
+            mesh.render([WIDTH as f32, HEIGHT as f32])
         }),
     ];
 
@@ -177,6 +184,7 @@ fn main() -> Result<()> {
     for (name, elapsed) in [
         ("Bitmap atlas", bitmap_build),
         ("Coverage pyramid", pyramid_build),
+        ("Tessellated mesh", mesh_build),
         ("SDF atlas", sdf_build),
         ("Gradient SDF", gradient_sdf_build),
         ("Curvature SDF", curvature_sdf_build),

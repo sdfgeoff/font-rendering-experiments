@@ -20,6 +20,7 @@ use glutin_winit::DisplayBuilder;
 use gradient_sdf_renderer::GradientSdfRenderer;
 use hybrid_renderer::HybridRenderer;
 use lod_renderer::LodRenderer;
+use mesh_renderer::MeshRenderer;
 use sdf_renderer::SdfRenderer;
 use slug_renderer::SlugRenderer;
 use text_render_core::{FontData, GlyphInstance, Layout, LayoutEngine, LayoutOptions, Workload};
@@ -91,6 +92,9 @@ fn all_renderers_produce_valid_pixels_offscreen() {
             display.get_proc_address(&CString::new(name).unwrap())
         })
     });
+    eprintln!("offscreen framebuffer samples: {}", unsafe {
+        gl.get_parameter_i32(glow::SAMPLES)
+    });
 
     unsafe {
         gl.viewport(0, 0, WIDTH as i32, HEIGHT as i32);
@@ -109,6 +113,13 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     });
     assert_visible_output("coverage pyramid", &pyramid_pixels);
     assert_gpu_timer(&gl, || pyramid.render([WIDTH as f32, HEIGHT as f32]));
+
+    let mesh = MeshRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let mesh_pixels = render_and_read(&gl, || {
+        mesh.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("tessellated mesh", &mesh_pixels);
+    assert_gpu_timer(&gl, || mesh.render([WIDTH as f32, HEIGHT as f32]));
 
     let sdf = SdfRenderer::new(gl.clone(), &font, &layout).unwrap();
     let sdf_pixels = render_and_read(&gl, || {
@@ -162,6 +173,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     // A missing or partial texture upload produces a dramatically sparse frame.
     let bitmap_covered = covered_pixel_count(&bitmap_pixels);
     let pyramid_covered = covered_pixel_count(&pyramid_pixels);
+    let mesh_covered = covered_pixel_count(&mesh_pixels);
     let sdf_covered = covered_pixel_count(&sdf_pixels);
     let gradient_sdf_covered = covered_pixel_count(&gradient_sdf_pixels);
     let curvature_sdf_covered = covered_pixel_count(&curvature_sdf_pixels);
@@ -176,6 +188,10 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert!(
         pyramid_covered > bitmap_covered / 3 && pyramid_covered < bitmap_covered * 3,
         "coverage pyramid coverage {pyramid_covered} is implausible versus bitmap coverage {bitmap_covered}"
+    );
+    assert!(
+        mesh_covered > bitmap_covered / 3 && mesh_covered < bitmap_covered * 3,
+        "mesh coverage {mesh_covered} is implausible versus bitmap coverage {bitmap_covered}"
     );
     assert!(
         gradient_sdf_covered > bitmap_covered / 3 && gradient_sdf_covered < bitmap_covered * 3,
@@ -278,6 +294,15 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         0,
         "coverage pyramid must preserve the counter of O"
     );
+    let mesh_hole_renderer = MeshRenderer::new(gl.clone(), &font, &hole_layout).unwrap();
+    let mesh_hole_pixels = render_and_read(&gl, || {
+        mesh_hole_renderer.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_eq!(
+        alpha_at_screen_point(&mesh_hole_pixels, center_x, center_y),
+        0,
+        "tessellated mesh must preserve the counter of O"
+    );
     let curvature_hole_renderer =
         CurvatureSdfRenderer::new(gl.clone(), &font, &hole_layout).unwrap();
     let curvature_hole_pixels = render_and_read(&gl, || {
@@ -337,13 +362,18 @@ fn validate_gradient_sdf_zoom(gl: &Arc<glow::Context>, font: &FontData) {
             let curvature_pixels = render_and_read(gl, || {
                 curvature.render([WIDTH as f32, HEIGHT as f32]);
             });
+            let mesh = MeshRenderer::new(gl.clone(), font, &layout).unwrap();
+            let mesh_pixels = render_and_read(gl, || {
+                mesh.render([WIDTH as f32, HEIGHT as f32]);
+            });
             let scalar_error = alpha_edge_mean_absolute_difference(&sdf_pixels, &analytic_pixels);
             let gradient_error =
                 alpha_edge_mean_absolute_difference(&gradient_pixels, &analytic_pixels);
             let curvature_error =
                 alpha_edge_mean_absolute_difference(&curvature_pixels, &analytic_pixels);
+            let mesh_error = alpha_edge_mean_absolute_difference(&mesh_pixels, &analytic_pixels);
             eprintln!(
-                "{sample} {glyph_px}px edge MAE: scalar {scalar_error:.3}, gradient {gradient_error:.3}, curvature {curvature_error:.3}"
+                "{sample} {glyph_px}px edge MAE: scalar {scalar_error:.3}, gradient {gradient_error:.3}, curvature {curvature_error:.3}, mesh {mesh_error:.3}"
             );
             assert!(
                 gradient_error < scalar_error,
@@ -393,6 +423,10 @@ fn validate_tiny_lod(gl: &Arc<glow::Context>, font: &FontData) {
         let pyramid_pixels = render_and_read(gl, || {
             pyramid.render([WIDTH as f32, HEIGHT as f32]);
         });
+        let mesh = MeshRenderer::new(gl.clone(), font, &layout).unwrap();
+        let mesh_pixels = render_and_read(gl, || {
+            mesh.render([WIDTH as f32, HEIGHT as f32]);
+        });
         let lod = LodRenderer::new(gl.clone(), font, &layout).unwrap();
         let lod_pixels = render_and_read(gl, || {
             lod.render([WIDTH as f32, HEIGHT as f32]);
@@ -433,11 +467,14 @@ fn validate_tiny_lod(gl: &Arc<glow::Context>, font: &FontData) {
         let bitmap_max = alpha_maximum_difference_in_rect(&bitmap_pixels, &analytic_pixels, rect);
         let sdf_max = alpha_maximum_difference_in_rect(&sdf_pixels, &analytic_pixels, rect);
         let pyramid_max = alpha_maximum_difference_in_rect(&pyramid_pixels, &analytic_pixels, rect);
+        let mesh_error =
+            alpha_mean_absolute_difference_in_rect(&mesh_pixels, &analytic_pixels, rect);
+        let mesh_max = alpha_maximum_difference_in_rect(&mesh_pixels, &analytic_pixels, rect);
         bitmap_max_total += u16::from(bitmap_max);
         sdf_max_total += u16::from(sdf_max);
         pyramid_max_total += u16::from(pyramid_max);
         eprintln!(
-            "tiny S {glyph_px}px cropped MAE/max: bitmap {bitmap_error:.3}/{bitmap_max}, SDF {sdf_error:.3}/{sdf_max}, pyramid {pyramid_error:.3}/{pyramid_max}"
+            "tiny S {glyph_px}px cropped MAE/max: bitmap {bitmap_error:.3}/{bitmap_max}, SDF {sdf_error:.3}/{sdf_max}, pyramid {pyramid_error:.3}/{pyramid_max}, mesh {mesh_error:.3}/{mesh_max}"
         );
         assert!(
             alpha_maximum_difference_in_rect(&lod_pixels, &analytic_pixels, rect) == 0,
@@ -539,6 +576,11 @@ fn validate_rough_decorative_ttf(gl: &Arc<glow::Context>) {
         pyramid.render([WIDTH as f32, HEIGHT as f32]);
     });
     assert_visible_output("rough decorative coverage pyramid", &pyramid_pixels);
+    let mesh = MeshRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let mesh_pixels = render_and_read(gl, || {
+        mesh.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("rough decorative tessellated mesh", &mesh_pixels);
 }
 
 fn validate_sdf_moderate_zoom(gl: &Arc<glow::Context>, font: &FontData) {
@@ -622,6 +664,11 @@ fn validate_complex_cjk_ttf(gl: &Arc<glow::Context>) {
         pyramid.render([WIDTH as f32, HEIGHT as f32]);
     });
     assert_visible_output("complex CJK coverage pyramid", &pyramid_pixels);
+    let mesh = MeshRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let mesh_pixels = render_and_read(gl, || {
+        mesh.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("complex CJK tessellated mesh", &mesh_pixels);
     let slug = SlugRenderer::new(gl.clone(), &font, &layout).unwrap();
     let slug_pixels = render_and_read(gl, || {
         slug.render([WIDTH as f32, HEIGHT as f32]);
