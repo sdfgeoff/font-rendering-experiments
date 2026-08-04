@@ -6,6 +6,11 @@ B-spline reconstruction over a 4×4 texel neighborhood. Positive adjacent
 weights collapse through hardware bilinear interpolation, reducing the filter
 from sixteen scalar fetches to four filtered fetches.
 
+The shader first takes one conservative coefficient probe. Fragments securely
+outside the encoded edge band return transparent or opaque immediately; only
+the transition region pays for cubic reconstruction. Both paths read the same
+atlas in one draw.
+
 The CPU first solves a separable tridiagonal system so the stored values are
 B-spline coefficients rather than raw distance samples. This makes the smooth
 filter interpolate the original signed-distance values at texel centers instead

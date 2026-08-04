@@ -1230,6 +1230,9 @@ vec4 weights(float t){float t2=t*t;float t3=t2*t;return vec4(
  (1.0+3.0*t+3.0*t2-3.0*t3)/6.0,t3/6.0);}
 float filtered(vec2 p,vec2 s){p=clamp(p,vec2(0.0),s-vec2(1.0));return texture(u_atlas,(p+vec2(0.5))/s).r;}
 void main(){vec2 s=vec2(textureSize(u_atlas,0));vec2 p=v_uv*s-vec2(0.5);
+ float probe=texture(u_atlas,v_uv).r;
+ if(probe<=0.2){color=vec4(vec3(0.92),0.0);return;}
+ if(probe>=0.8){color=vec4(vec3(0.92),1.0);return;}
  vec2 i=floor(p);vec2 f=fract(p);vec4 wx=weights(f.x);vec4 wy=weights(f.y);
  float gx0=wx.x+wx.y;float gx1=wx.z+wx.w;float gy0=wy.x+wy.y;float gy1=wy.z+wy.w;
  float x0=i.x-1.0+wx.y/gx0;float x1=i.x+1.0+wx.w/gx1;
