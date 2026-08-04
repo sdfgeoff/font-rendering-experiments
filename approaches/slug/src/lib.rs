@@ -25,7 +25,6 @@ use text_render_core::{
 
 const TEXTURE_WIDTH: usize = 1024;
 const BAND_COUNT: usize = 16;
-const AA_PAD_PX: f32 = 2.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -36,9 +35,14 @@ struct BandMeta {
 
 #[derive(Clone, Copy)]
 struct BandedGlyph {
-    outline: GlyphOutline,
-    horizontal_start: usize,
-    vertical_start: usize,
+    metadata_index: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GpuGlyph {
+    bounds: [f32; 4],
+    bands: [f32; 4],
 }
 
 struct BandStore {
@@ -46,6 +50,7 @@ struct BandStore {
     glyphs: HashMap<u16, BandedGlyph>,
     bands: Vec<BandMeta>,
     indices: Vec<f32>,
+    gpu_glyphs: Vec<GpuGlyph>,
 }
 
 impl BandStore {
@@ -58,6 +63,7 @@ impl BandStore {
         let mut glyphs = HashMap::with_capacity(ids.len());
         let mut bands = Vec::new();
         let mut indices = Vec::new();
+        let mut gpu_glyphs = Vec::new();
 
         for id in ids {
             let Some(glyph) = outline.glyphs.get(&id).copied() else {
@@ -87,17 +93,25 @@ impl BandStore {
             glyphs.insert(
                 id,
                 BandedGlyph {
-                    outline: glyph,
-                    horizontal_start,
-                    vertical_start,
+                    metadata_index: gpu_glyphs.len(),
                 },
             );
+            gpu_glyphs.push(GpuGlyph {
+                bounds: glyph.bounds,
+                bands: [
+                    horizontal_start as f32,
+                    vertical_start as f32,
+                    BAND_COUNT as f32,
+                    0.0,
+                ],
+            });
         }
         Self {
             outline,
             glyphs,
             bands,
             indices,
+            gpu_glyphs,
         }
     }
 }
@@ -178,10 +192,7 @@ fn is_axis_parallel(segment: Segment, axis: Axis) -> bool {
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Instance {
-    screen_rect: [f32; 4],
-    local_rect: [f32; 4],
-    band_info: [f32; 4],
-    glyph_bounds: [f32; 4],
+    origin_scale_metadata: [f32; 4],
 }
 
 pub struct SlugRenderer {
@@ -189,7 +200,7 @@ pub struct SlugRenderer {
     program: glow::Program,
     vao: glow::VertexArray,
     buffer: glow::Buffer,
-    textures: [glow::Texture; 3],
+    textures: [glow::Texture; 4],
     store: BandStore,
     instances: Vec<Instance>,
     ledger: ResourceLedger,
@@ -208,21 +219,13 @@ impl SlugRenderer {
                 gl.create_texture().map_err(anyhow::Error::msg)?,
                 gl.create_texture().map_err(anyhow::Error::msg)?,
                 gl.create_texture().map_err(anyhow::Error::msg)?,
+                gl.create_texture().map_err(anyhow::Error::msg)?,
             ];
             gl.bind_vertex_array(Some(vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-            for location in 0..4 {
-                gl.enable_vertex_attrib_array(location);
-                gl.vertex_attrib_pointer_f32(
-                    location,
-                    4,
-                    glow::FLOAT,
-                    false,
-                    size_of::<Instance>() as i32,
-                    location as i32 * 16,
-                );
-                gl.vertex_attrib_divisor(location, 1);
-            }
+            gl.enable_vertex_attrib_array(0);
+            gl.vertex_attrib_pointer_f32(0, 4, glow::FLOAT, false, 16, 0);
+            gl.vertex_attrib_divisor(0, 1);
             for texture in textures {
                 gl.bind_texture(glow::TEXTURE_2D, Some(texture));
                 gl.tex_parameter_i32(
@@ -292,6 +295,15 @@ impl SlugRenderer {
             &mut self.ledger,
             "Slug indices",
         );
+        upload_texture(
+            &self.gl,
+            self.textures[3],
+            glow::RGBA32F,
+            glow::RGBA,
+            bytemuck::cast_slice(&self.store.gpu_glyphs),
+            &mut self.ledger,
+            "Slug glyph metadata",
+        );
     }
 
     pub fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
@@ -310,30 +322,13 @@ impl SlugRenderer {
             let Some(banded) = self.store.glyphs.get(&glyph.glyph_id) else {
                 continue;
             };
-            let scale = glyph.px / units_per_em;
-            let local_pad = AA_PAD_PX / scale.max(1.0e-6);
-            let bounds = banded.outline.bounds;
-            let local_rect = [
-                bounds[0] - local_pad,
-                bounds[1] - local_pad,
-                bounds[2] + local_pad * 2.0,
-                bounds[3] + local_pad * 2.0,
-            ];
             self.instances.push(Instance {
-                screen_rect: [
-                    glyph.x + local_rect[0] * scale,
-                    glyph.baseline_y - (local_rect[1] + local_rect[3]) * scale,
-                    local_rect[2] * scale,
-                    local_rect[3] * scale,
+                origin_scale_metadata: [
+                    glyph.x,
+                    glyph.baseline_y,
+                    glyph.px / units_per_em,
+                    banded.metadata_index as f32,
                 ],
-                local_rect,
-                band_info: [
-                    banded.horizontal_start as f32,
-                    banded.vertical_start as f32,
-                    BAND_COUNT as f32,
-                    0.0,
-                ],
-                glyph_bounds: bounds,
             });
         }
         unsafe {
@@ -364,7 +359,12 @@ impl SlugRenderer {
                 self.gl.active_texture(glow::TEXTURE0 + unit as u32);
                 self.gl.bind_texture(glow::TEXTURE_2D, Some(*texture));
             }
-            for (name, unit) in [("u_curves", 0), ("u_bands", 1), ("u_indices", 2)] {
+            for (name, unit) in [
+                ("u_curves", 0),
+                ("u_bands", 1),
+                ("u_indices", 2),
+                ("u_glyphs", 3),
+            ] {
                 if let Some(location) = self.gl.get_uniform_location(self.program, name) {
                     self.gl.uniform_1_i32(Some(&location), unit);
                 }
@@ -479,20 +479,20 @@ unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
 }
 
 const VERTEX: &str = r#"#version 330 core
-layout(location=0) in vec4 i_screen;
-layout(location=1) in vec4 i_local;
-layout(location=2) in vec4 i_bands;
-layout(location=3) in vec4 i_bounds;
+layout(location=0) in vec4 i_instance;
+uniform sampler2D u_glyphs;
 uniform vec2 u_viewport;
 flat out ivec2 v_band_start;
 flat out int v_band_count;
 flat out vec4 v_bounds;
 out vec2 v_point;
 const vec2 C[6]=vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
-void main(){vec2 c=C[gl_VertexID];vec2 p=i_screen.xy+c*i_screen.zw;
+vec4 fetchGlyph(int i){ivec2 s=textureSize(u_glyphs,0);return texelFetch(u_glyphs,ivec2(i%s.x,i/s.x),0);}
+void main(){vec2 c=C[gl_VertexID];int metadata=int(i_instance.w+0.5);vec4 bounds=fetchGlyph(metadata*2);vec4 bands=fetchGlyph(metadata*2+1);
+float scale=i_instance.z;float pad=2.0/max(scale,1e-6);vec2 localMin=bounds.xy-vec2(pad);vec2 localSize=bounds.zw+vec2(2.0*pad);
+vec2 local=vec2(localMin.x+c.x*localSize.x,localMin.y+(1.0-c.y)*localSize.y);vec2 p=vec2(i_instance.x+local.x*scale,i_instance.y-local.y*scale);
 gl_Position=vec4(p.x/u_viewport.x*2.0-1.0,1.0-p.y/u_viewport.y*2.0,0,1);
-v_point=vec2(i_local.x+c.x*i_local.z,i_local.y+(1.0-c.y)*i_local.w);
-v_band_start=ivec2(i_bands.xy+0.5);v_band_count=int(i_bands.z+0.5);v_bounds=i_bounds;}
+v_point=local;v_band_start=ivec2(bands.xy+0.5);v_band_count=int(bands.z+0.5);v_bounds=bounds;}
 "#;
 
 const FRAGMENT: &str = r#"#version 330 core
@@ -547,7 +547,7 @@ mod tests {
         let font = FontData::load(path, 0).unwrap();
         let glyph_id = font.face().glyph_index('O').unwrap().0;
         let store = BandStore::build(&font, [glyph_id]);
-        let glyph = store.glyphs[&glyph_id];
+        let glyph = store.outline.glyphs[&glyph_id];
         assert_eq!(store.bands.len(), BAND_COUNT * 2);
         assert!(store.bands.iter().all(|band| {
             band.index_start >= 0.0
@@ -558,7 +558,7 @@ mod tests {
             store
                 .bands
                 .iter()
-                .any(|band| (band.index_count as usize) < glyph.outline.segment_count),
+                .any(|band| (band.index_count as usize) < glyph.segment_count),
             "at least one band should reject unrelated curves"
         );
     }
