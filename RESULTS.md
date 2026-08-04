@@ -201,6 +201,11 @@ single worst-pixel value for CJK. Rubik Dirt confirms that ordinary SDF can
 fail badly on fine disconnected detail even at 8 px. These results are now
 regression assertions, not documentation-only observations.
 
+An ordinary 9,280-instance Dancing Script performance run supports the same
+direction: coverage pyramid measures 0.234 ms p50, versus bitmap 0.248 ms, SDF
+0.318 ms, mesh 2.163 ms, and adaptive bands 6.866 ms. Pyramid construction is
+7.937 ms versus SDF's 127.344 ms for this outline set.
+
 ## Mixed-scale benchmark
 
 `cargo run --release -p text-render-lab --bin benchmark -- --size-ladder`
