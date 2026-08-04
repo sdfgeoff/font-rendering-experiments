@@ -214,21 +214,21 @@ tiny analytic tier, 220 to SDF, and 88 to the large analytic tier.
 
 | Renderer | GPU p50 | GPU p95 | VRAM | Draws |
 |---|---:|---:|---:|---:|
-| SDF atlas | 0.065 ms | 0.084 ms | 1,036.2 KiB | 1 |
-| Coverage pyramid | 0.037 ms | 0.047 ms | 2,742.9 KiB | 1 |
-| Integral coverage | 0.148 ms | 0.162 ms | 4,118.2 KiB | 1 |
-| Tessellated mesh | 0.163 ms | 0.194 ms | 476.3 KiB | 37 |
-| Gradient SDF | 0.079 ms | 0.084 ms | 1,548.2 KiB | 1 |
-| Adaptive bands | 0.789 ms | 0.811 ms | 66.1 KiB | 1 |
-| **Scale-aware LOD** | **0.323 ms** | **0.336 ms** | **1,093.1 KiB** | **2** |
+| SDF atlas | 0.062 ms | 0.068 ms | 1,036.2 KiB | 1 |
+| Coverage pyramid | 0.036 ms | 0.037 ms | 2,742.9 KiB | 1 |
+| Integral coverage | 0.148 ms | 0.153 ms | 4,118.2 KiB | 1 |
+| Tessellated mesh | 0.173 ms | 0.189 ms | 476.3 KiB | 37 |
+| Gradient SDF | 0.074 ms | 0.082 ms | 1,548.2 KiB | 1 |
+| Adaptive bands | 0.785 ms | 0.796 ms | 66.1 KiB | 1 |
+| **Scale-aware LOD** | **0.321 ms** | **0.329 ms** | **1,093.1 KiB** | **2** |
 
 The SDF-only row is fastest but remains finite-resolution at 256 px and 1,024
 px. LOD is 2.5× faster than analytic-only rendering for this mixed workload,
 while its >192 px instances are evaluated from original curves.
 
 The mesh row is a distinct alternative for sparse, varied-size text. It still
-constructs in only 1.848 ms, but its analytic fringe raises mixed GPU time to
-0.163 ms and memory to 476.3 KiB. Dense repeated paragraphs reverse the
+constructs in only 2.059 ms, but its analytic fringe raises mixed GPU time to
+0.173 ms and memory to 476.3 KiB. Dense repeated paragraphs reverse the
 trade-off because every instance executes both fill and fringe triangles.
 
 Before the fringe, magnified mesh edge MAE ranged from 39.451–45.689 across
