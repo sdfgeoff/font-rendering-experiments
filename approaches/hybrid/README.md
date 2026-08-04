@@ -28,4 +28,4 @@ An interior or exterior cell with no nearby boundary does no curve solving. Boun
 3. TrueType line and quadratic outlines are analytic. CFF cubic outlines currently share the documented quadratic-subdivision fallback.
 4. The local lists include neighboring-cell margins so antialiasing and the seed-to-fragment path remain valid just outside the glyph bounds.
 
-The off-screen test compares its output against the full-outline analytic renderer, validates holes, and bounds mean alpha disagreement.
+The off-screen test compares its output against the Slug analytic renderer, validates holes, and bounds mean alpha disagreement.
