@@ -9,6 +9,7 @@ use std::{
 use adaptive_renderer::AdaptiveRenderer;
 use anyhow::{Context as _, Result, bail};
 use bitmap_renderer::BitmapRenderer;
+use curvature_sdf_renderer::CurvatureSdfRenderer;
 use glow::HasContext as _;
 use glutin::{
     config::{ConfigTemplateBuilder, GlConfig as _},
@@ -75,6 +76,9 @@ fn main() -> Result<()> {
     let gradient_sdf = GradientSdfRenderer::new(gl.clone(), &font, &layout)?;
     let gradient_sdf_build = started.elapsed();
     let started = Instant::now();
+    let curvature_sdf = CurvatureSdfRenderer::new(gl.clone(), &font, &layout)?;
+    let curvature_sdf_build = started.elapsed();
+    let started = Instant::now();
     let slug = SlugRenderer::new(gl.clone(), &font, &layout)?;
     let slug_build = started.elapsed();
     let started = Instant::now();
@@ -96,6 +100,9 @@ fn main() -> Result<()> {
         }),
         benchmark(&gl, "Gradient SDF", || {
             gradient_sdf.render([WIDTH as f32, HEIGHT as f32])
+        }),
+        benchmark(&gl, "Curvature SDF", || {
+            curvature_sdf.render([WIDTH as f32, HEIGHT as f32])
         }),
         benchmark(&gl, "Slug bands", || {
             slug.render([WIDTH as f32, HEIGHT as f32])
@@ -164,6 +171,7 @@ fn main() -> Result<()> {
         ("Bitmap atlas", bitmap_build),
         ("SDF atlas", sdf_build),
         ("Gradient SDF", gradient_sdf_build),
+        ("Curvature SDF", curvature_sdf_build),
         ("Slug bands", slug_build),
         ("Cell-seeded analytic", hybrid_build),
         ("Adaptive bands", adaptive_build),

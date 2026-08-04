@@ -694,10 +694,23 @@ pub struct GradientSdfRenderer {
 
 impl GradientSdfRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Self::new_variant(gl, font, layout, false)
+    }
+
+    fn new_variant(
+        gl: Arc<glow::Context>,
+        font: &FontData,
+        layout: &Layout,
+        curvature: bool,
+    ) -> Result<Self> {
         let atlas = Atlas::build(font, layout.glyphs.iter().map(|glyph| glyph.glyph_id))?;
         let angle_pixels = angle_pixels(&atlas);
         let (program, vao, buffer, textures) = unsafe {
-            let program = create_gradient_program(&gl)?;
+            let program = if curvature {
+                create_curvature_program(&gl)?
+            } else {
+                create_gradient_program(&gl)?
+            };
             let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
             let buffer = gl.create_buffer().map_err(anyhow::Error::msg)?;
             let textures = [
@@ -875,6 +888,40 @@ impl GradientSdfRenderer {
     }
 }
 
+/// Second-order distance reconstruction using the local Jacobian of the
+/// analytic gradient direction field.
+pub struct CurvatureSdfRenderer {
+    inner: GradientSdfRenderer,
+}
+
+impl CurvatureSdfRenderer {
+    pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Ok(Self {
+            inner: GradientSdfRenderer::new_variant(gl, font, layout, true)?,
+        })
+    }
+
+    pub fn info() -> RendererInfo {
+        RendererInfo {
+            name: "Curvature SDF",
+            description: "Second-order Taylor distance from analytic gradient neighbors",
+            resolution_independent: false,
+        }
+    }
+
+    pub fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        self.inner.prepare(font, layout)
+    }
+
+    pub fn render(&self, viewport_points: [f32; 2]) -> FrameMetrics {
+        self.inner.render(viewport_points)
+    }
+
+    pub fn gpu_bytes(&self) -> usize {
+        self.inner.gpu_bytes()
+    }
+}
+
 impl Drop for GradientSdfRenderer {
     fn drop(&mut self) {
         unsafe {
@@ -968,6 +1015,56 @@ void main(){ivec2 size=textureSize(u_distance,0);vec2 p=v_uv*vec2(size)-vec2(0.5
             let log = gl.get_program_info_log(program);
             gl.delete_program(program);
             bail!("gradient SDF shader link failed: {log}");
+        }
+        Ok(program)
+    }
+}
+
+unsafe fn create_curvature_program(gl: &glow::Context) -> Result<glow::Program> {
+    const VERTEX: &str = r#"#version 330 core
+layout(location=0) in vec4 i_rect;
+layout(location=1) in vec4 i_uv;
+uniform vec2 u_viewport;
+out vec2 v_uv;
+const vec2 C[6] = vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
+void main(){vec2 c=C[gl_VertexID];vec2 p=i_rect.xy+c*i_rect.zw;
+gl_Position=vec4(p.x/u_viewport.x*2.0-1.0,1.0-p.y/u_viewport.y*2.0,0,1);v_uv=mix(i_uv.xy,i_uv.zw,c);}"#;
+    const FRAGMENT: &str = r#"#version 330 core
+in vec2 v_uv;out vec4 color;uniform sampler2D u_distance;uniform sampler2D u_angle;
+vec2 directionAt(ivec2 i,ivec2 s){i=clamp(i,ivec2(0),s-1);float angle=(texelFetch(u_angle,i,0).r-0.5)*6.28318530718;
+ return vec2(cos(angle),sin(angle));}
+float curvedPlane(ivec2 i,vec2 p){ivec2 s=textureSize(u_distance,0);i=clamp(i,ivec2(0),s-1);vec2 delta=p-vec2(i);
+ float d=texelFetch(u_distance,i,0).r;vec2 g=directionAt(i,s);
+ vec2 dgdx=(directionAt(i+ivec2(1,0),s)-directionAt(i-ivec2(1,0),s))*0.5;
+ vec2 dgdy=(directionAt(i+ivec2(0,1),s)-directionAt(i-ivec2(0,1),s))*0.5;
+ vec2 gradientChange=dgdx*delta.x+dgdy*delta.y;
+ return d+(dot(g,delta)+0.5*dot(delta,gradientChange))/24.0;}
+void main(){ivec2 size=textureSize(u_distance,0);vec2 p=v_uv*vec2(size)-vec2(0.5);ivec2 i=ivec2(floor(p+vec2(0.5)));
+ float d=curvedPlane(i,p);float width=max(fwidth(d),1.0/65535.0);
+ float coverage=clamp((d-0.5)/width+0.5,0.0,1.0);color=vec4(vec3(0.92),coverage);}"#;
+    unsafe {
+        let program = gl.create_program().map_err(anyhow::Error::msg)?;
+        for (kind, source) in [
+            (glow::VERTEX_SHADER, VERTEX),
+            (glow::FRAGMENT_SHADER, FRAGMENT),
+        ] {
+            let shader = gl.create_shader(kind).map_err(anyhow::Error::msg)?;
+            gl.shader_source(shader, source);
+            gl.compile_shader(shader);
+            if !gl.get_shader_compile_status(shader) {
+                let log = gl.get_shader_info_log(shader);
+                gl.delete_shader(shader);
+                gl.delete_program(program);
+                bail!("curvature SDF shader compilation failed: {log}");
+            }
+            gl.attach_shader(program, shader);
+            gl.delete_shader(shader);
+        }
+        gl.link_program(program);
+        if !gl.get_program_link_status(program) {
+            let log = gl.get_program_info_log(program);
+            gl.delete_program(program);
+            bail!("curvature SDF shader link failed: {log}");
         }
         Ok(program)
     }

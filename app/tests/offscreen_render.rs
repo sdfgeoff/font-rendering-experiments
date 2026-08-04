@@ -7,6 +7,7 @@ use std::{
 
 use adaptive_renderer::AdaptiveRenderer;
 use bitmap_renderer::BitmapRenderer;
+use curvature_sdf_renderer::CurvatureSdfRenderer;
 use glow::{HasContext as _, PixelPackData};
 use glutin::{
     config::{ConfigTemplateBuilder, GlConfig as _},
@@ -115,6 +116,13 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert_visible_output("gradient SDF", &gradient_sdf_pixels);
     assert_gpu_timer(&gl, || gradient_sdf.render([WIDTH as f32, HEIGHT as f32]));
 
+    let curvature_sdf = CurvatureSdfRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let curvature_sdf_pixels = render_and_read(&gl, || {
+        curvature_sdf.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("curvature SDF", &curvature_sdf_pixels);
+    assert_gpu_timer(&gl, || curvature_sdf.render([WIDTH as f32, HEIGHT as f32]));
+
     let slug = SlugRenderer::new(gl.clone(), &font, &layout).unwrap();
     let slug_pixels = render_and_read(&gl, || {
         slug.render([WIDTH as f32, HEIGHT as f32]);
@@ -147,6 +155,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     let bitmap_covered = covered_pixel_count(&bitmap_pixels);
     let sdf_covered = covered_pixel_count(&sdf_pixels);
     let gradient_sdf_covered = covered_pixel_count(&gradient_sdf_pixels);
+    let curvature_sdf_covered = covered_pixel_count(&curvature_sdf_pixels);
     let slug_covered = covered_pixel_count(&slug_pixels);
     let hybrid_covered = covered_pixel_count(&hybrid_pixels);
     let adaptive_covered = covered_pixel_count(&adaptive_pixels);
@@ -158,6 +167,10 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert!(
         gradient_sdf_covered > bitmap_covered / 3 && gradient_sdf_covered < bitmap_covered * 3,
         "gradient SDF coverage {gradient_sdf_covered} is implausible versus bitmap coverage {bitmap_covered}"
+    );
+    assert!(
+        curvature_sdf_covered > bitmap_covered / 3 && curvature_sdf_covered < bitmap_covered * 3,
+        "curvature SDF coverage {curvature_sdf_covered} is implausible versus bitmap coverage {bitmap_covered}"
     );
     assert!(
         slug_covered > bitmap_covered / 3 && slug_covered < bitmap_covered * 3,
@@ -242,6 +255,16 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         0,
         "gradient SDF must preserve the counter of O"
     );
+    let curvature_hole_renderer =
+        CurvatureSdfRenderer::new(gl.clone(), &font, &hole_layout).unwrap();
+    let curvature_hole_pixels = render_and_read(&gl, || {
+        curvature_hole_renderer.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_eq!(
+        alpha_at_screen_point(&curvature_hole_pixels, center_x, center_y),
+        0,
+        "curvature SDF must preserve the counter of O"
+    );
 
     for glyph_px in [4.0, 4096.0] {
         assert_extreme_scale_agreement(&gl, &font, glyph_id, bounds, glyph_px);
@@ -287,9 +310,18 @@ fn validate_gradient_sdf_zoom(gl: &Arc<glow::Context>, font: &FontData) {
             let gradient_pixels = render_and_read(gl, || {
                 gradient.render([WIDTH as f32, HEIGHT as f32]);
             });
+            let curvature = CurvatureSdfRenderer::new(gl.clone(), font, &layout).unwrap();
+            let curvature_pixels = render_and_read(gl, || {
+                curvature.render([WIDTH as f32, HEIGHT as f32]);
+            });
             let scalar_error = alpha_edge_mean_absolute_difference(&sdf_pixels, &analytic_pixels);
             let gradient_error =
                 alpha_edge_mean_absolute_difference(&gradient_pixels, &analytic_pixels);
+            let curvature_error =
+                alpha_edge_mean_absolute_difference(&curvature_pixels, &analytic_pixels);
+            eprintln!(
+                "{sample} {glyph_px}px edge MAE: scalar {scalar_error:.3}, gradient {gradient_error:.3}, curvature {curvature_error:.3}"
+            );
             assert!(
                 gradient_error < scalar_error,
                 "gradient SDF did not improve {sample} at {glyph_px}px: scalar {scalar_error:.3}, gradient {gradient_error:.3}"
@@ -544,6 +576,11 @@ fn validate_complex_cjk_ttf(gl: &Arc<glow::Context>) {
         gradient.render([WIDTH as f32, HEIGHT as f32]);
     });
     assert_visible_output("complex CJK gradient SDF", &gradient_pixels);
+    let curvature = CurvatureSdfRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let curvature_pixels = render_and_read(gl, || {
+        curvature.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("complex CJK curvature SDF", &curvature_pixels);
     let lod = LodRenderer::new(gl.clone(), &font, &layout).unwrap();
     assert_eq!(lod.stats().large_analytic_instances, 1);
     let lod_pixels = render_and_read(gl, || {

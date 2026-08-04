@@ -11,6 +11,7 @@ Results captured on 2026-08-04. They are a point-in-time comparison on one GPU, 
 5. **Adaptive bands:** Slug-style analytic coverage with independently selected 16–64 band counts per glyph axis and local `u16` indices. It targets at most 32 curves per band until reaching the cap.
 6. **Scale-aware LOD:** uses adaptive analytic coverage at or below 10 px, continuous SDF above 10 px through 192 px, and analytic coverage again above 192 px. Tiny and extreme instances share one analytic store/draw; empty paths are skipped.
 7. **Gradient-corrected SDF:** stores continuous signed distance in `R16F` and analytic closest-curve gradient direction in `R8`. The nearest samples reconstruct a local first-order Taylor plane, replacing scalar bilinear interpolation without adding draws.
+8. **Curvature-corrected SDF experiment:** estimates a second-order distance term from four neighboring gradient directions. It uses the same atlas storage, but nearest-feature discontinuities make the finite-difference curvature noisy.
 
 ## Large-text benchmark
 
@@ -36,6 +37,7 @@ Configuration:
 | Bitmap atlas | 0.152 ms | 0.214 ms | 0.001 ms | 309.0 KiB | 1 | 15,680 |
 | SDF atlas | 0.205 ms | 0.242 ms | 0.001 ms | 757.0 KiB | 1 | 15,680 |
 | Gradient SDF | 0.288 ms | 0.322 ms | 0.002 ms | 1,013.0 KiB | 1 | 15,680 |
+| Curvature SDF | 0.357 ms | 0.412 ms | 0.002 ms | 1,013.0 KiB | 1 | 15,680 |
 | Slug bands | 3.671 ms | 3.755 ms | 0.010 ms | 159.5 KiB | 1 | 15,680 |
 | Cell-seeded analytic | 5.656 ms | 5.723 ms | 0.009 ms | 163.5 KiB | 1 | 15,680 |
 | Adaptive bands | 3.643 ms | 3.711 ms | 0.005 ms | 154.5 KiB | 1 | 15,680 |
@@ -48,6 +50,7 @@ One-time renderer construction is measured separately from frame submission:
 | Bitmap atlas | 30.485 ms |
 | SDF atlas | 37.997 ms |
 | Gradient SDF | 43.373 ms |
+| Curvature SDF | 42.618 ms |
 | Slug bands | 1.454 ms |
 | Cell-seeded analytic | 0.808 ms |
 | Adaptive bands | 0.740 ms |
@@ -69,6 +72,7 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 5. Repeated instances are 16 bytes in all three analytic renderers. Their acceleration data is stored once per unique glyph, so the analytic VRAM advantage grows with repeated text.
 6. Scale-aware LOD is the best balanced visual/runtime result: it matches SDF speed for ordinary text, accepts analytic cost where tiny SDF artifacts are most visible, and returns to original curves when extreme scaling exposes finite sampling.
 7. Gradient SDF is a useful single-representation middle ground. It improves localized magnification error with a 20% ordinary-workload GPU cost and 34% more total accounted VRAM than scalar SDF.
+8. Curvature reconstruction is not a useful extension: it is 29% slower than gradient SDF in the same run and increases edge error in all six magnification cases. A neighboring texel can refer to a different closest curve, so its direction difference is not a stable curvature estimate.
 
 ## Gradient reconstruction result
 
@@ -84,6 +88,12 @@ alpha error against adaptive analytic coverage.
 | Curved `S` | 192 px | 19.630 | 18.790 | 4.3% |
 | Curved `S` | 384 px | 21.530 | 20.740 | 3.7% |
 | Curved `S` | 768 px | 28.698 | 26.626 | 7.2% |
+
+The second-order experiment produced edge errors of 19.601, 22.522, and
+24.211 for `A`, and 18.950, 20.845, and 26.780 for `S` at the same three
+sizes. All six are worse than first-order gradient reconstruction, despite
+using five direction fetches instead of one. It remains available to the
+headless test and benchmark as a reproducible rejected direction.
 
 At 16 px and 9,280 instances, gradient reconstruction measures 0.288 ms p50
 versus scalar SDF's 0.239 ms. Its `R16F` plus `R8` textures use 1.5 times the
@@ -137,7 +147,7 @@ The suite verifies:
 3. Slug, CSAC, and adaptive bands preserve the transparent counter of a 300 px “O”.
 4. CSAC alpha coverage stays within three mean 8-bit alpha levels of Slug; adaptive bands stay within one level.
 5. Targeted 4 px and 4,096 px curve boundaries retain antialiasing; both newer analytic methods stay within one mean alpha level of Slug.
-6. All seven renderers handle a complex Japanese `語` glyph from IPA Gothic TTF. The analytic output comparisons remain within three mean alpha levels.
+6. All renderers, including the curvature experiment, handle a complex Japanese `語` glyph from IPA Gothic TTF. The analytic output comparisons remain within three mean alpha levels.
 7. LOD pixels exactly match adaptive analytic output in cropped glyph regions at 4, 6, 8, and 10 px, including partially covered AA pixels. It matches SDF at 192 px and adaptive output again at 256 px and 4,096 px.
 8. The same routing checks cover Rubik Dirt, IPA Gothic, serif italic, script, and blackletter fonts.
 9. Compound TrueType outlines are exercised with `Å`, and exact line/quadratic contour closure is unit-tested.
