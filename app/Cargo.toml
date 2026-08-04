@@ -19,6 +19,7 @@ gradient-sdf-renderer = { path = "../approaches/gradient-sdf" }
 glutin = "0.32"
 glutin-winit = "0.5"
 hybrid-renderer = { path = "../approaches/hybrid" }
+integral-coverage-renderer = { path = "../approaches/integral-coverage" }
 lod-renderer = { path = "../approaches/lod" }
 mesh-renderer = { path = "../approaches/mesh" }
 sdf-renderer = { path = "../approaches/sdf" }

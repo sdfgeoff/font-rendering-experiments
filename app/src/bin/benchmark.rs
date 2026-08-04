@@ -21,6 +21,7 @@ use glutin::{
 use glutin_winit::DisplayBuilder;
 use gradient_sdf_renderer::GradientSdfRenderer;
 use hybrid_renderer::HybridRenderer;
+use integral_coverage_renderer::IntegralCoverageRenderer;
 use lod_renderer::LodRenderer;
 use mesh_renderer::MeshRenderer;
 use sdf_renderer::SdfRenderer;
@@ -75,6 +76,9 @@ fn main() -> Result<()> {
     let pyramid = CoveragePyramidRenderer::new(gl.clone(), &font, &layout)?;
     let pyramid_build = started.elapsed();
     let started = Instant::now();
+    let integral = IntegralCoverageRenderer::new(gl.clone(), &font, &layout)?;
+    let integral_build = started.elapsed();
+    let started = Instant::now();
     let mesh = MeshRenderer::new(gl.clone(), &font, &layout)?;
     let mesh_build = started.elapsed();
     let started = Instant::now();
@@ -105,6 +109,9 @@ fn main() -> Result<()> {
         }),
         benchmark(&gl, "Coverage pyramid", || {
             pyramid.render([WIDTH as f32, HEIGHT as f32])
+        }),
+        benchmark(&gl, "Integral coverage", || {
+            integral.render([WIDTH as f32, HEIGHT as f32])
         }),
         benchmark(&gl, "SDF atlas", || {
             sdf.render([WIDTH as f32, HEIGHT as f32])
@@ -184,6 +191,7 @@ fn main() -> Result<()> {
     for (name, elapsed) in [
         ("Bitmap atlas", bitmap_build),
         ("Coverage pyramid", pyramid_build),
+        ("Integral coverage", integral_build),
         ("Tessellated mesh", mesh_build),
         ("SDF atlas", sdf_build),
         ("Gradient SDF", gradient_sdf_build),

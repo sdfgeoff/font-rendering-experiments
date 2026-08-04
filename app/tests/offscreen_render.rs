@@ -19,6 +19,7 @@ use glutin::{
 use glutin_winit::DisplayBuilder;
 use gradient_sdf_renderer::GradientSdfRenderer;
 use hybrid_renderer::HybridRenderer;
+use integral_coverage_renderer::IntegralCoverageRenderer;
 use lod_renderer::LodRenderer;
 use mesh_renderer::MeshRenderer;
 use sdf_renderer::SdfRenderer;
@@ -114,6 +115,13 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert_visible_output("coverage pyramid", &pyramid_pixels);
     assert_gpu_timer(&gl, || pyramid.render([WIDTH as f32, HEIGHT as f32]));
 
+    let integral = IntegralCoverageRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let integral_pixels = render_and_read(&gl, || {
+        integral.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("integral coverage", &integral_pixels);
+    assert_gpu_timer(&gl, || integral.render([WIDTH as f32, HEIGHT as f32]));
+
     let mesh = MeshRenderer::new(gl.clone(), &font, &layout).unwrap();
     let mesh_pixels = render_and_read(&gl, || {
         mesh.render([WIDTH as f32, HEIGHT as f32]);
@@ -174,6 +182,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     let bitmap_covered = covered_pixel_count(&bitmap_pixels);
     let pyramid_covered = covered_pixel_count(&pyramid_pixels);
     let mesh_covered = covered_pixel_count(&mesh_pixels);
+    let integral_covered = covered_pixel_count(&integral_pixels);
     let sdf_covered = covered_pixel_count(&sdf_pixels);
     let gradient_sdf_covered = covered_pixel_count(&gradient_sdf_pixels);
     let curvature_sdf_covered = covered_pixel_count(&curvature_sdf_pixels);
@@ -192,6 +201,10 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert!(
         mesh_covered > bitmap_covered / 3 && mesh_covered < bitmap_covered * 3,
         "mesh coverage {mesh_covered} is implausible versus bitmap coverage {bitmap_covered}"
+    );
+    assert!(
+        integral_covered > bitmap_covered / 3 && integral_covered < bitmap_covered * 3,
+        "integral coverage {integral_covered} is implausible versus bitmap coverage {bitmap_covered}"
     );
     assert!(
         gradient_sdf_covered > bitmap_covered / 3 && gradient_sdf_covered < bitmap_covered * 3,
@@ -303,6 +316,16 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         0,
         "tessellated mesh must preserve the counter of O"
     );
+    let integral_hole_renderer =
+        IntegralCoverageRenderer::new(gl.clone(), &font, &hole_layout).unwrap();
+    let integral_hole_pixels = render_and_read(&gl, || {
+        integral_hole_renderer.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_eq!(
+        alpha_at_screen_point(&integral_hole_pixels, center_x, center_y),
+        0,
+        "integral coverage must preserve the counter of O"
+    );
     let curvature_hole_renderer =
         CurvatureSdfRenderer::new(gl.clone(), &font, &hole_layout).unwrap();
     let curvature_hole_pixels = render_and_read(&gl, || {
@@ -392,9 +415,11 @@ fn validate_tiny_lod(gl: &Arc<glow::Context>, font: &FontData) {
     let mut bitmap_total = 0.0;
     let mut sdf_total = 0.0;
     let mut pyramid_total = 0.0;
+    let mut integral_total = 0.0;
     let mut bitmap_max_total = 0_u16;
     let mut sdf_max_total = 0_u16;
     let mut pyramid_max_total = 0_u16;
+    let mut integral_max_total = 0_u16;
     for glyph_px in [4.0, 6.0, 8.0, 10.0] {
         let glyph_x = 120.0;
         let baseline_y = 180.0;
@@ -426,6 +451,10 @@ fn validate_tiny_lod(gl: &Arc<glow::Context>, font: &FontData) {
         let mesh = MeshRenderer::new(gl.clone(), font, &layout).unwrap();
         let mesh_pixels = render_and_read(gl, || {
             mesh.render([WIDTH as f32, HEIGHT as f32]);
+        });
+        let integral = IntegralCoverageRenderer::new(gl.clone(), font, &layout).unwrap();
+        let integral_pixels = render_and_read(gl, || {
+            integral.render([WIDTH as f32, HEIGHT as f32]);
         });
         let lod = LodRenderer::new(gl.clone(), font, &layout).unwrap();
         let lod_pixels = render_and_read(gl, || {
@@ -470,11 +499,17 @@ fn validate_tiny_lod(gl: &Arc<glow::Context>, font: &FontData) {
         let mesh_error =
             alpha_mean_absolute_difference_in_rect(&mesh_pixels, &analytic_pixels, rect);
         let mesh_max = alpha_maximum_difference_in_rect(&mesh_pixels, &analytic_pixels, rect);
+        let integral_error =
+            alpha_mean_absolute_difference_in_rect(&integral_pixels, &analytic_pixels, rect);
+        let integral_max =
+            alpha_maximum_difference_in_rect(&integral_pixels, &analytic_pixels, rect);
+        integral_total += integral_error;
+        integral_max_total += u16::from(integral_max);
         bitmap_max_total += u16::from(bitmap_max);
         sdf_max_total += u16::from(sdf_max);
         pyramid_max_total += u16::from(pyramid_max);
         eprintln!(
-            "tiny S {glyph_px}px cropped MAE/max: bitmap {bitmap_error:.3}/{bitmap_max}, SDF {sdf_error:.3}/{sdf_max}, pyramid {pyramid_error:.3}/{pyramid_max}, mesh {mesh_error:.3}/{mesh_max}"
+            "tiny S {glyph_px}px cropped MAE/max: bitmap {bitmap_error:.3}/{bitmap_max}, SDF {sdf_error:.3}/{sdf_max}, pyramid {pyramid_error:.3}/{pyramid_max}, integral {integral_error:.3}/{integral_max}, mesh {mesh_error:.3}/{mesh_max}"
         );
         assert!(
             alpha_maximum_difference_in_rect(&lod_pixels, &analytic_pixels, rect) == 0,
@@ -488,6 +523,10 @@ fn validate_tiny_lod(gl: &Arc<glow::Context>, font: &FontData) {
     assert!(
         pyramid_max_total < bitmap_max_total && pyramid_max_total < sdf_max_total,
         "coverage pyramid aggregate maximum error {pyramid_max_total} must beat bitmap {bitmap_max_total} and SDF {sdf_max_total}"
+    );
+    assert!(
+        integral_total < pyramid_total && integral_max_total < pyramid_max_total,
+        "integral aggregate MAE/max {integral_total:.3}/{integral_max_total} must beat pyramid {pyramid_total:.3}/{pyramid_max_total}"
     );
 }
 
@@ -581,6 +620,11 @@ fn validate_rough_decorative_ttf(gl: &Arc<glow::Context>) {
         mesh.render([WIDTH as f32, HEIGHT as f32]);
     });
     assert_visible_output("rough decorative tessellated mesh", &mesh_pixels);
+    let integral = IntegralCoverageRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let integral_pixels = render_and_read(gl, || {
+        integral.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("rough decorative integral coverage", &integral_pixels);
 }
 
 fn validate_sdf_moderate_zoom(gl: &Arc<glow::Context>, font: &FontData) {
@@ -669,6 +713,11 @@ fn validate_complex_cjk_ttf(gl: &Arc<glow::Context>) {
         mesh.render([WIDTH as f32, HEIGHT as f32]);
     });
     assert_visible_output("complex CJK tessellated mesh", &mesh_pixels);
+    let integral = IntegralCoverageRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let integral_pixels = render_and_read(gl, || {
+        integral.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("complex CJK integral coverage", &integral_pixels);
     let slug = SlugRenderer::new(gl.clone(), &font, &layout).unwrap();
     let slug_pixels = render_and_read(gl, || {
         slug.render([WIDTH as f32, HEIGHT as f32]);

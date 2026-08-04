@@ -23,6 +23,38 @@ const BITMAP_ATLAS_WIDTH: usize = 1024;
 const PYRAMID_DESIGN_PX: f32 = 192.0;
 const PYRAMID_ATLAS_WIDTH: usize = 2048;
 const PYRAMID_PADDING: usize = 32;
+const INTEGRAL_PADDING: usize = 2;
+
+#[derive(Clone, Copy)]
+struct Variant {
+    design_px: f32,
+    atlas_width: usize,
+    padding: usize,
+    mipmapped: bool,
+    integral: bool,
+}
+
+const BITMAP_VARIANT: Variant = Variant {
+    design_px: BITMAP_DESIGN_PX,
+    atlas_width: BITMAP_ATLAS_WIDTH,
+    padding: 1,
+    mipmapped: false,
+    integral: false,
+};
+const PYRAMID_VARIANT: Variant = Variant {
+    design_px: PYRAMID_DESIGN_PX,
+    atlas_width: PYRAMID_ATLAS_WIDTH,
+    padding: PYRAMID_PADDING,
+    mipmapped: true,
+    integral: false,
+};
+const INTEGRAL_VARIANT: Variant = Variant {
+    design_px: PYRAMID_DESIGN_PX,
+    atlas_width: PYRAMID_ATLAS_WIDTH,
+    padding: INTEGRAL_PADDING,
+    mipmapped: false,
+    integral: true,
+};
 
 #[derive(Clone, Copy, Debug)]
 struct AtlasGlyph {
@@ -123,39 +155,31 @@ pub struct BitmapRenderer {
     atlas_width: usize,
     padding: usize,
     mipmapped: bool,
+    integral: bool,
 }
 
 impl BitmapRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
-        Self::new_variant(
-            gl,
-            font,
-            layout,
-            BITMAP_DESIGN_PX,
-            BITMAP_ATLAS_WIDTH,
-            1,
-            false,
-        )
+        Self::new_variant(gl, font, layout, BITMAP_VARIANT)
     }
 
     fn new_variant(
         gl: Arc<glow::Context>,
         font: &FontData,
         layout: &Layout,
-        design_px: f32,
-        atlas_width: usize,
-        padding: usize,
-        mipmapped: bool,
+        variant: Variant,
     ) -> Result<Self> {
         let atlas = Atlas::build(
             font,
             layout.glyphs.iter().map(|glyph| glyph.glyph_id),
-            design_px,
-            atlas_width,
-            padding,
+            variant.design_px,
+            variant.atlas_width,
+            variant.padding,
         )?;
         let (program, vao, instance_buffer, texture) = unsafe {
-            let program = if mipmapped {
+            let program = if variant.integral {
+                create_integral_program(&gl)?
+            } else if variant.mipmapped {
                 create_pyramid_program(&gl)?
             } else {
                 create_program(&gl)?
@@ -182,7 +206,7 @@ impl BitmapRenderer {
             gl.tex_parameter_i32(
                 glow::TEXTURE_2D,
                 glow::TEXTURE_MIN_FILTER,
-                if mipmapped {
+                if variant.mipmapped {
                     glow::LINEAR_MIPMAP_LINEAR as i32
                 } else {
                     glow::LINEAR as i32
@@ -193,7 +217,7 @@ impl BitmapRenderer {
                 glow::TEXTURE_MAG_FILTER,
                 glow::LINEAR as i32,
             );
-            upload_atlas(&gl, &atlas, mipmapped);
+            upload_atlas(&gl, &atlas, variant.mipmapped, variant.integral);
             (program, vao, instance_buffer, texture)
         };
         let timer = Mutex::new(GpuTimer::new(gl.clone()));
@@ -208,10 +232,11 @@ impl BitmapRenderer {
             ledger: ResourceLedger::default(),
             prepare_micros: 0,
             timer,
-            design_px,
-            atlas_width,
-            padding,
-            mipmapped,
+            design_px: variant.design_px,
+            atlas_width: variant.atlas_width,
+            padding: variant.padding,
+            mipmapped: variant.mipmapped,
+            integral: variant.integral,
         };
         renderer.prepare(font, layout)?;
         Ok(renderer)
@@ -241,7 +266,7 @@ impl BitmapRenderer {
             )?;
             unsafe {
                 self.gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
-                upload_atlas(&self.gl, &self.atlas, self.mipmapped);
+                upload_atlas(&self.gl, &self.atlas, self.mipmapped, self.integral);
             }
         }
         self.instances.clear();
@@ -276,7 +301,9 @@ impl BitmapRenderer {
         self.ledger.set(
             ResourceKind::Texture,
             "bitmap alpha atlas",
-            if self.mipmapped {
+            if self.integral {
+                (self.atlas.width + 1) * (self.atlas.height + 1) * size_of::<f32>()
+            } else if self.mipmapped {
                 mip_byte_len(self.atlas.width, self.atlas.height)
             } else {
                 self.atlas.pixels.len()
@@ -333,15 +360,7 @@ pub struct CoveragePyramidRenderer {
 impl CoveragePyramidRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
         Ok(Self {
-            inner: BitmapRenderer::new_variant(
-                gl,
-                font,
-                layout,
-                PYRAMID_DESIGN_PX,
-                PYRAMID_ATLAS_WIDTH,
-                PYRAMID_PADDING,
-                true,
-            )?,
+            inner: BitmapRenderer::new_variant(gl, font, layout, PYRAMID_VARIANT)?,
         })
     }
 
@@ -349,6 +368,38 @@ impl CoveragePyramidRenderer {
         RendererInfo {
             name: "Coverage pyramid",
             description: "192 px alpha pyramid; trilinear prefiltered minification",
+            resolution_independent: false,
+        }
+    }
+
+    pub fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        self.inner.prepare(font, layout)
+    }
+
+    pub fn render(&self, viewport_points: [f32; 2]) -> FrameMetrics {
+        self.inner.render(viewport_points)
+    }
+
+    pub fn gpu_bytes(&self) -> usize {
+        self.inner.gpu_bytes()
+    }
+}
+
+pub struct IntegralCoverageRenderer {
+    inner: BitmapRenderer,
+}
+
+impl IntegralCoverageRenderer {
+    pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Ok(Self {
+            inner: BitmapRenderer::new_variant(gl, font, layout, INTEGRAL_VARIANT)?,
+        })
+    }
+
+    pub fn info() -> RendererInfo {
+        RendererInfo {
+            name: "Integral coverage",
+            description: "R32F summed-area alpha; exact arbitrary-ratio minification",
             resolution_independent: false,
         }
     }
@@ -389,8 +440,32 @@ fn mip_byte_len(mut width: usize, mut height: usize) -> usize {
     }
 }
 
-unsafe fn upload_atlas(gl: &glow::Context, atlas: &Atlas, mipmapped: bool) {
+unsafe fn upload_atlas(gl: &glow::Context, atlas: &Atlas, mipmapped: bool, integral: bool) {
     unsafe {
+        if integral {
+            let width = atlas.width + 1;
+            let height = atlas.height + 1;
+            let mut summed = vec![0.0_f32; width * height];
+            for y in 1..height {
+                let mut row_sum = 0.0;
+                for x in 1..width {
+                    row_sum += f32::from(atlas.pixels[(y - 1) * atlas.width + x - 1]) / 255.0;
+                    summed[y * width + x] = summed[(y - 1) * width + x] + row_sum;
+                }
+            }
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::R32F as i32,
+                width as i32,
+                height as i32,
+                0,
+                glow::RED,
+                glow::FLOAT,
+                PixelUnpackData::Slice(Some(bytemuck::cast_slice(&summed))),
+            );
+            return;
+        }
         gl.tex_image_2d(
             glow::TEXTURE_2D,
             0,
@@ -501,6 +576,68 @@ void main() {
             let log = gl.get_program_info_log(program);
             gl.delete_program(program);
             bail!("coverage-pyramid shader link failed: {log}");
+        }
+        Ok(program)
+    }
+}
+
+unsafe fn create_integral_program(gl: &glow::Context) -> Result<glow::Program> {
+    const VERTEX: &str = r#"#version 330 core
+layout(location=0) in vec4 i_rect;
+layout(location=1) in vec4 i_uv;
+uniform vec2 u_viewport;
+out vec2 v_uv;
+const vec2 CORNERS[6] = vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
+void main() {
+    vec2 corner = CORNERS[gl_VertexID];
+    vec2 p = i_rect.xy + corner * i_rect.zw;
+    gl_Position = vec4(p.x / u_viewport.x * 2.0 - 1.0, 1.0 - p.y / u_viewport.y * 2.0, 0.0, 1.0);
+    v_uv = mix(i_uv.xy, i_uv.zw, corner);
+}"#;
+    const FRAGMENT: &str = r#"#version 330 core
+in vec2 v_uv;
+out vec4 color;
+uniform sampler2D u_atlas;
+float summedAt(vec2 p) {
+    vec2 summedSize = vec2(textureSize(u_atlas, 0));
+    vec2 baseSize = summedSize - vec2(1.0);
+    p = clamp(p, vec2(0.0), baseSize);
+    return texture(u_atlas, (p + vec2(0.5)) / summedSize).r;
+}
+void main() {
+    vec2 baseSize = vec2(textureSize(u_atlas, 0) - ivec2(1));
+    vec2 p = v_uv * baseSize;
+    vec2 footprint = max(abs(dFdx(p)) + abs(dFdy(p)), vec2(1.0));
+    vec2 a = p - footprint * 0.5;
+    vec2 b = p + footprint * 0.5;
+    float sum = summedAt(b) - summedAt(vec2(a.x, b.y))
+              - summedAt(vec2(b.x, a.y)) + summedAt(a);
+    float coverage = clamp(sum / (footprint.x * footprint.y), 0.0, 1.0);
+    color = vec4(vec3(0.92), coverage);
+}"#;
+    unsafe {
+        let program = gl.create_program().map_err(anyhow::Error::msg)?;
+        for (kind, source) in [
+            (glow::VERTEX_SHADER, VERTEX),
+            (glow::FRAGMENT_SHADER, FRAGMENT),
+        ] {
+            let shader = gl.create_shader(kind).map_err(anyhow::Error::msg)?;
+            gl.shader_source(shader, source);
+            gl.compile_shader(shader);
+            if !gl.get_shader_compile_status(shader) {
+                let log = gl.get_shader_info_log(shader);
+                gl.delete_shader(shader);
+                gl.delete_program(program);
+                bail!("integral-coverage shader compilation failed: {log}");
+            }
+            gl.attach_shader(program, shader);
+            gl.delete_shader(shader);
+        }
+        gl.link_program(program);
+        if !gl.get_program_link_status(program) {
+            let log = gl.get_program_info_log(program);
+            gl.delete_program(program);
+            bail!("integral-coverage shader link failed: {log}");
         }
         Ok(program)
     }

@@ -14,6 +14,7 @@ Results captured on 2026-08-04. They are a point-in-time comparison on one GPU, 
 8. **Curvature-corrected SDF experiment:** estimates a second-order distance term from four neighboring gradient directions. It uses the same atlas storage, but nearest-feature discontinuities make the finite-difference curvature noisy.
 9. **Coverage pyramid:** a non-distance-field 192 px `R8` coverage atlas with a full mip chain and 32 texel glyph guards. Hardware derivative LOD and a -1 level bias provide fast prefiltered minification in one lookup.
 10. **Tessellated vector mesh:** converts original outlines to cached fill triangles at 0.25 font-unit tolerance. Repeated glyphs are compact transform instances grouped into one indexed instanced draw per unique glyph; edges use 8-sample hardware coverage rather than a texture or distance field.
+11. **Integral coverage:** rasterizes at 192 px and stores a two-dimensional prefix sum in `R32F`. Four bilinear prefix samples recover an exact rectangular average for the derivative-sized source footprint, avoiding discrete mip-level approximation.
 
 ## Large-text benchmark
 
@@ -38,6 +39,7 @@ Configuration:
 |---|---:|---:|---:|---:|---:|---:|
 | Bitmap atlas | 0.152 ms | 0.214 ms | 0.001 ms | 309.0 KiB | 1 | 15,680 |
 | Coverage pyramid | 0.168 ms | 0.196 ms | 0.001 ms | 1,610.3 KiB | 1 | 15,680 |
+| Integral coverage | 0.308 ms | 0.328 ms | 0.001 ms | 4,351.0 KiB | 1 | 15,680 |
 | SDF atlas | 0.205 ms | 0.242 ms | 0.001 ms | 757.0 KiB | 1 | 15,680 |
 | Gradient SDF | 0.288 ms | 0.322 ms | 0.002 ms | 1,013.0 KiB | 1 | 15,680 |
 | Curvature SDF | 0.357 ms | 0.412 ms | 0.002 ms | 1,013.0 KiB | 1 | 15,680 |
@@ -53,6 +55,7 @@ One-time renderer construction is measured separately from frame submission:
 |---|---:|
 | Bitmap atlas | 30.485 ms |
 | Coverage pyramid | 24.683 ms |
+| Integral coverage | 29.161 ms |
 | SDF atlas | 37.997 ms |
 | Gradient SDF | 43.373 ms |
 | Curvature SDF | 42.618 ms |
@@ -81,6 +84,7 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 8. Curvature reconstruction is not a useful extension: it is 29% slower than gradient SDF in the same run and increases edge error in all six magnification cases. A neighboring texel can refer to a different closest curve, so its direction difference is not a stable curvature estimate.
 9. The coverage pyramid establishes a different useful frontier for small text: its 0.105 ms tiny-workload p50 is close to bitmap and faster than SDF, while its aggregate localized error and worst-pixel error beat both. Its 1.6 MiB ordinary atlas is the trade-off, and it is not intended for extreme magnification.
 10. The tessellated mesh establishes an atlas-free, low-build-cost frontier. Unique geometry plus 16-byte transforms needs only 177.2 KiB for the ordinary workload and builds in 1.177 ms, but 958,240 submitted triangles cost 0.967 ms. Eight-sample MSAA quantizes edge alpha more coarsely than the analytic shaders, especially below 10 px.
+11. Integral coverage buys the best sampled tiny-text accuracy measured here without analytic curve evaluation. It remains fast in absolute terms, but four `R32F` fetches make it slower than SDF and its 4.25 MiB ordinary allocation is the largest atlas in the comparison.
 
 ## Gradient reconstruction result
 
@@ -118,6 +122,7 @@ analytic coverage.
 |---|---:|---:|---:|---:|
 | Bitmap atlas | 0.095 ms | 0.106 ms | 309.0 KiB | 1 |
 | **Coverage pyramid** | **0.105 ms** | **0.120 ms** | **1,610.3 KiB** | **1** |
+| Integral coverage | 0.152 ms | 0.185 ms | 4,351.0 KiB | 1 |
 | SDF atlas | 0.121 ms | 0.148 ms | 757.0 KiB | 1 |
 | Adaptive bands | 2.808 ms | 2.872 ms | 154.5 KiB | 1 |
 | **Scale-aware LOD** | **2.796 ms** | **2.830 ms** | **158.5 KiB** | **1** |
@@ -133,18 +138,23 @@ local alpha error inside a cropped glyph region; this better reflects visible
 stroke defects than a whole-frame average. Against adaptive analytic coverage,
 the `S` results are:
 
-| Size | Bitmap MAE/max | SDF MAE/max | Coverage pyramid MAE/max |
-|---:|---:|---:|---:|
-| 4 px | 7.500 / 195 | 5.732 / 195 | **2.286 / 37** |
-| 6 px | 5.988 / 159 | **2.150 / 44** | 3.287 / 64 |
-| 8 px | 10.889 / 149 | 4.394 / 110 | **4.293 / 81** |
-| 10 px | 9.192 / 135 | 4.662 / 76 | **4.246 / 65** |
+| Size | Bitmap MAE/max | SDF MAE/max | Coverage pyramid MAE/max | Integral MAE/max |
+|---:|---:|---:|---:|---:|
+| 4 px | 7.500 / 195 | 5.732 / 195 | **2.286 / 37** | 2.518 / 56 |
+| 6 px | 5.988 / 159 | **2.150 / 44** | 3.287 / 64 | 3.700 / 71 |
+| 8 px | 10.889 / 149 | 4.394 / 110 | 4.293 / 81 | **2.808 / 46** |
+| 10 px | 9.192 / 135 | 4.662 / 76 | 4.246 / 65 | **3.700 / 60** |
 
 Across all four sizes, the pyramid's summed MAE is 14.112 versus SDF's 16.938,
 and its summed worst-pixel error is 247 versus 425. SDF wins the 6 px case,
 so this is not a blanket replacement; it does support the visual observation
 that a localized metric is necessary and that prefiltered coverage is a
 promising fast small-text representation.
+
+Integral filtering lowers summed MAE again to 12.726 and summed maximum error
+to 233. It wins at 8 and 10 px, while the pyramid and SDF retain individual
+wins at 4 and 6 px respectively. This per-size disagreement is why the tests
+retain the full vector of local measurements as well as aggregate assertions.
 
 ## Mixed-scale benchmark
 
@@ -156,6 +166,7 @@ tiny analytic tier, 220 to SDF, and 88 to the large analytic tier.
 |---|---:|---:|---:|---:|
 | SDF atlas | 0.064 ms | 0.077 ms | 1,036.2 KiB | 1 |
 | Coverage pyramid | 0.036 ms | 0.044 ms | 2,742.9 KiB | 1 |
+| Integral coverage | 0.147 ms | 0.153 ms | 4,118.2 KiB | 1 |
 | Tessellated mesh | 0.083 ms | 0.104 ms | 103.0 KiB | 37 |
 | Gradient SDF | 0.070 ms | 0.083 ms | 1,548.2 KiB | 1 |
 | Adaptive bands | 0.785 ms | 0.799 ms | 66.1 KiB | 1 |
@@ -188,6 +199,7 @@ The suite verifies:
 10. Gradient SDF preserves the counter of `O` and must beat scalar SDF's localized edge error for sharp and curved glyphs at 192, 384, and 768 px.
 11. Coverage-pyramid tests use cropped MAE and maximum local error at 4, 6, 8, and 10 px, require aggregate improvement over bitmap and SDF, preserve `O`, and render complex CJK and rough decorative outlines.
 12. Tessellated mesh tests run against an 8-sample pbuffer, preserve `O`, and cover complex CJK and rough decorative outlines. Tiny and magnified edge diagnostics expose MSAA's coverage quantization instead of treating nonempty output as sufficient quality evidence.
+13. Integral coverage must improve both aggregate cropped MAE and aggregate maximum local error over the coverage pyramid, while preserving holes and rendering complex CJK and rough decorative outlines.
 
 At 192 px, the continuous-outline SDF differs from Slug by 0.964 mean 8-bit alpha levels within the tested glyph region. At extreme magnification, any finite single-channel SDF eventually exposes its bilinear sampling grid; Slug and CSAC instead continue evaluating the original font-unit curves without rebuilding scale-dependent resources.
 

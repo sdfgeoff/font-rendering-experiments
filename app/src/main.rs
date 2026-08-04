@@ -11,6 +11,7 @@ use coverage_pyramid_renderer::CoveragePyramidRenderer;
 use eframe::{egui, glow, glow::HasContext as _};
 use gradient_sdf_renderer::GradientSdfRenderer;
 use hybrid_renderer::HybridRenderer;
+use integral_coverage_renderer::IntegralCoverageRenderer;
 use lod_renderer::LodRenderer;
 use mesh_renderer::MeshRenderer;
 use sdf_renderer::SdfRenderer;
@@ -79,7 +80,7 @@ struct LabApp {
     layout: Layout,
     layout_micros: u128,
     scale: f32,
-    visible_renderers: [bool; 9],
+    visible_renderers: [bool; 10],
     font_status: Option<String>,
     bitmap: Arc<Mutex<BitmapRenderer>>,
     bitmap_metrics: Arc<Mutex<FrameMetrics>>,
@@ -87,6 +88,8 @@ struct LabApp {
     pyramid_metrics: Arc<Mutex<FrameMetrics>>,
     mesh: Arc<Mutex<MeshRenderer>>,
     mesh_metrics: Arc<Mutex<FrameMetrics>>,
+    integral: Arc<Mutex<IntegralCoverageRenderer>>,
+    integral_metrics: Arc<Mutex<FrameMetrics>>,
     sdf: Arc<Mutex<SdfRenderer>>,
     sdf_metrics: Arc<Mutex<FrameMetrics>>,
     gradient_sdf: Arc<Mutex<GradientSdfRenderer>>,
@@ -128,6 +131,11 @@ impl LabApp {
             &layout,
         )?));
         let mesh = Arc::new(Mutex::new(MeshRenderer::new(gl.clone(), &font, &layout)?));
+        let integral = Arc::new(Mutex::new(IntegralCoverageRenderer::new(
+            gl.clone(),
+            &font,
+            &layout,
+        )?));
         let sdf = Arc::new(Mutex::new(SdfRenderer::new(gl.clone(), &font, &layout)?));
         let gradient_sdf = Arc::new(Mutex::new(GradientSdfRenderer::new(
             gl.clone(),
@@ -154,7 +162,9 @@ impl LabApp {
             scale: 1.0,
             // The analytic renderers are valuable comparisons, but pathological
             // outlines can make them too expensive to enable by default.
-            visible_renderers: [true, true, false, false, false, true, false, false, false],
+            visible_renderers: [
+                true, true, false, false, false, true, false, false, false, false,
+            ],
             font_status: None,
             bitmap,
             bitmap_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
@@ -162,6 +172,8 @@ impl LabApp {
             pyramid_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
             mesh,
             mesh_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
+            integral,
+            integral_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
             sdf,
             sdf_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
             gradient_sdf,
@@ -200,6 +212,11 @@ impl LabApp {
         self.mesh
             .lock()
             .expect("mesh renderer lock poisoned")
+            .prepare(&self.font, &self.layout)
+            .expect("validated font should remain renderable");
+        self.integral
+            .lock()
+            .expect("integral coverage renderer lock poisoned")
             .prepare(&self.font, &self.layout)
             .expect("validated font should remain renderable");
         self.sdf
@@ -241,6 +258,7 @@ impl LabApp {
         let bitmap = BitmapRenderer::new(self.gl.clone(), &font, &layout)?;
         let pyramid = CoveragePyramidRenderer::new(self.gl.clone(), &font, &layout)?;
         let mesh = MeshRenderer::new(self.gl.clone(), &font, &layout)?;
+        let integral = IntegralCoverageRenderer::new(self.gl.clone(), &font, &layout)?;
         let sdf = SdfRenderer::new(self.gl.clone(), &font, &layout)?;
         let gradient_sdf = GradientSdfRenderer::new(self.gl.clone(), &font, &layout)?;
         let slug = SlugRenderer::new(self.gl.clone(), &font, &layout)?;
@@ -254,6 +272,7 @@ impl LabApp {
         self.bitmap = Arc::new(Mutex::new(bitmap));
         self.pyramid = Arc::new(Mutex::new(pyramid));
         self.mesh = Arc::new(Mutex::new(mesh));
+        self.integral = Arc::new(Mutex::new(integral));
         self.sdf = Arc::new(Mutex::new(sdf));
         self.gradient_sdf = Arc::new(Mutex::new(gradient_sdf));
         self.slug = Arc::new(Mutex::new(slug));
@@ -263,6 +282,7 @@ impl LabApp {
         self.bitmap_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.pyramid_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.mesh_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
+        self.integral_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.sdf_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.gradient_sdf_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.slug_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
@@ -342,6 +362,7 @@ impl eframe::App for LabApp {
                 ui.checkbox(&mut self.visible_renderers[6], "Gradient SDF");
                 ui.checkbox(&mut self.visible_renderers[7], "Coverage pyramid");
                 ui.checkbox(&mut self.visible_renderers[8], "Tessellated mesh");
+                ui.checkbox(&mut self.visible_renderers[9], "Integral coverage");
                 ui.separator();
                 ui.heading("Current input");
                 ui.label(format!("{} glyph instances", self.layout.glyphs.len()));
@@ -390,6 +411,18 @@ impl eframe::App for LabApp {
                             MeshRenderer::info().description,
                             self.mesh.clone(),
                             self.mesh_metrics.clone(),
+                            None,
+                            |renderer, viewport| renderer.render(viewport),
+                        );
+                        column += 1;
+                    }
+                    if self.visible_renderers[9] {
+                        renderer_panel(
+                            &mut renderers[column],
+                            "Integral coverage",
+                            IntegralCoverageRenderer::info().description,
+                            self.integral.clone(),
+                            self.integral_metrics.clone(),
                             None,
                             |renderer, viewport| renderer.render(viewport),
                         );
