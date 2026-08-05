@@ -2288,6 +2288,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "scanline-strip-renderer"
+version = "0.1.0"
+dependencies = [
+ "direct-outline-renderer",
+]
+
+[[package]]
 name = "scoped-tls"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2607,6 +2614,7 @@ dependencies = [
  "mesh-renderer",
  "outline-bvh-renderer",
  "packed-sdf-sat-renderer",
+ "scanline-strip-renderer",
  "sdf-renderer",
  "sdf-sat-renderer",
  "slug-renderer",

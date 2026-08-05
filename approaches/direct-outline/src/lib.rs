@@ -17,6 +17,8 @@ use ttf_parser::OutlineBuilder;
 
 mod bvh;
 pub use bvh::BvhOutlineRenderer;
+mod scanline;
+pub use scanline::ScanlineStripRenderer;
 
 #[derive(Clone, Copy)]
 enum Command {
@@ -51,7 +53,7 @@ impl OutlineBuilder for Collector {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Segment {
     pub(crate) p0: [f32; 2],
     pub(crate) p1: [f32; 2],

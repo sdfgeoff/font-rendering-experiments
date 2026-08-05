@@ -21,6 +21,7 @@ Results captured on 2026-08-04. They are a point-in-time comparison on one GPU, 
 15. **Packed SDF + SAT:** stores half-float SDF and a high/low split normalized prefix table in `RGB16F`, testing lower accounted storage without sacrificing SAT subtraction precision.
 16. **Direct outline:** stores original TTF segments in a floating-point texture and evaluates winding and closest quadratic distance directly in each glyph-quad fragment. It has no atlas resolution or tessellation tolerance and submits every glyph in one draw.
 17. **Outline BVH:** a stackless per-glyph hierarchy that jointly prunes curve groups unable to improve closest distance or cross the winding ray. It reproduces direct-outline pixels exactly without a fixed grid.
+18. **Analytic scanline strips:** splits quadratics at vertical extrema and decomposes non-zero-winding interiors into spans bounded by two original curves. Adjacent spans with the same boundaries merge. Each fragment clips the strip to the pixel and applies two-point Gaussian integration to analytic horizontal coverage.
 
 ## Large-text benchmark
 
@@ -58,6 +59,7 @@ Configuration:
 | **Scale-aware LOD** | **0.219 ms** | **0.249 ms** | **0.002 ms** | **757.0 KiB** | **1** | **15,680** |
 | Direct outline (2026-08-05) | 6.969 ms | 7.004 ms | 0.012 ms | 230.4 KiB | 1 | 15,680 |
 | Outline BVH (2026-08-05) | 11.917 ms | 11.998 ms | 0.010 ms | 278.4 KiB | 1 | 15,680 |
+| **Scanline strips (2026-08-05)** | **1.034 ms** | **1.053 ms** | **0.009 ms** | **154.5 KiB** | **24** | **211,280** |
 
 One-time renderer construction is measured separately from frame submission:
 
@@ -78,6 +80,7 @@ One-time renderer construction is measured separately from frame submission:
 | Scale-aware LOD | 42.156 ms |
 | Direct outline (2026-08-05) | 0.815 ms |
 | Outline BVH (2026-08-05) | 0.621 ms |
+| Scanline strips (2026-08-05) | 0.729 ms |
 
 The continuous SDF builder uses scanline winding and spatially binned distance
 candidates. It does not run during `render()`, and layout changes containing
@@ -89,19 +92,21 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 ## Interpretation
 
 1. Bitmap and SDF remain much faster for ordinary 16 px text because their fragment shaders perform one filtered lookup. SDF is still tied to a finite sampling grid, but its samples now encode the continuous outline accurately.
-2. Adaptive bands are the strongest single-representation scale-independent result. On the ordinary font they match fixed Slug's quality and speed while using slightly less VRAM; their advantage is larger on detailed outlines.
+2. Analytic scanline strips are the strongest single-representation scale-independent result. Adaptive bands remain compact for complex outlines, but strips are faster and substantially more accurate on the ordinary and mixed workloads.
 3. CSAC did not beat Slug: it is 55% slower at p50 and uses 2.5% more VRAM. Reducing the candidate list is not enough to offset exact closest-point cubic solving and cell-seed transport.
 4. This negative result is useful: for original-curve rendering, Slug's axial coverage integral is a better primitive than exact signed distance on this GPU and workload. CSAC remains included so the failed trade-off can be inspected and reproduced.
 5. Repeated instances are 16 bytes in all three analytic renderers. Their acceleration data is stored once per unique glyph, so the analytic VRAM advantage grows with repeated text.
-6. Scale-aware LOD is the best balanced visual/runtime result: it matches SDF speed for ordinary text, accepts analytic cost where tiny SDF artifacts are most visible, and returns to original curves when extreme scaling exposes finite sampling.
+6. Scale-aware LOD remains a useful sampled/analytic baseline, but scanline strips now provide better tiny and extreme accuracy without scale thresholds and beat LOD on the mixed workload.
 7. The independent CPU oracle overturns the earlier gradient/cubic conclusion. Neither reconstruction consistently beats scalar SDF at magnification, and all finite SDF variants trail vector geometry substantially in the tested large glyphs.
 8. Curvature reconstruction remains a rejected extension: neighboring texels can refer to different closest curves, so direction differences are not stable curvature estimates.
 9. The coverage pyramid remains a fast small-text frontier, but the independent oracle shows that its earlier advantage over vector mesh coverage was an artifact of using adaptive bands as the reference.
-10. Tessellated mesh is the quality leader in the current independent tests at both tiny and magnified sizes. Its costs are 24 draws and millions of submitted triangles on dense repeated text.
+10. Tessellated mesh was the previous quality leader. Scanline strips now beat it on the six-font tiny aggregate and all six magnification cases while submitting far fewer ordinary triangles.
 11. Standalone Summed Area Table reduces worst-pixel minification errors but does not consistently reduce mean error versus the pyramid.
 12. Combined SDF + SAT is the strongest sampled all-scale result tested so far. It beats scalar SDF and the coverage pyramid on the four-size and six-font CPU-reference aggregates, costs 0.641 ms at 16 px, and uses 2,302 KiB.
-13. Direct outline is the strongest non-tessellated quality result so far: its four-font aggregate is 26.032 MAE at 8 px and 6.624 at 192 px. Its 6.969 ms dense-text cost rejects brute-force all-segment evaluation as a default, while its one draw, 230.4 KiB allocation, and 0.815 ms build make spatially accelerated direct evaluation worth pursuing.
+13. Direct outline established a high-quality non-tessellated baseline: its four-font aggregate is 26.032 MAE at 8 px and 6.624 at 192 px. Its 6.969 ms dense-text cost rejects brute-force all-segment evaluation as a default.
 14. A conventional stackless BVH is not that acceleration: it costs 11.917 ms on ordinary DejaVu versus 7.000 ms brute force, and 173.106 ms on Rubik Dirt versus 149.989 ms. Even with 22,032 unique rough-font segments, divergent traversal and node traffic outweigh curve pruning. The BVH remains useful as a precise negative boundary.
+15. Analytic scanline strips are the strongest new single representation. They beat the mesh's quality at 8 px and magnification, cut ordinary dense triangles by 92.7%, halve VRAM, build in under a millisecond, and render 39% faster. Unlike an atlas, their curve boundaries do not lose precision when enlarged beyond the screen.
+16. Their remaining complexity failure is Rubik Dirt: 12.8 million repeated strip triangles cost 36.2 ms versus mesh's 13.3 ms. Exact merging improved the initial strip result from 41.3 million triangles and 110 ms, but a better repeated-geometry batching strategy is still needed for pathological outlines.
 
 ## Practical selection
 
@@ -109,17 +114,18 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 |---|---|---|
 | Fast ordinary UI text | Bitmap or coverage pyramid | Bitmap has limited scaling; pyramid spends more VRAM |
 | Fast, robust text below 10 px | Combined SDF + SAT | 2.3 MiB ordinary allocation |
-| Maximum tiny/extreme accuracy | Scale-aware LOD | Analytic tiers are much slower on dense text |
+| Maximum tiny/extreme accuracy | Analytic scanline strips | Detailed outlines can create many strips |
 | One sampled representation across minification and zoom | Combined SDF + SAT | Roughly 3× scalar-SDF VRAM |
 | Best exact box-filtered sampled result on sans/CJK | Summed Area Table | Four fetches and 4.25 MiB ordinary allocation |
-| Highest measured quality / atlas-free | Tessellated mesh | Many triangles and per-glyph draws |
+| Previous robust vector baseline | Tessellated mesh | Many triangles and per-glyph draws |
+| Highest measured quality / atlas-free | Analytic scanline strips | Detailed outlines can create many strips |
 | Highly detailed decorative outlines at ordinary size | Coverage pyramid or scale-aware LOD | Pyramid is memory-heavy; LOD's later analytic tier is expensive |
 
-The strongest sampled default candidate is combined SDF + SAT: it keeps one
-texture and one draw while selecting the appropriate reconstruction from the
-pixel footprint. Tessellated mesh is the current quality choice when its draw
-and triangle costs are acceptable. Neither finite atlas is a complete answer
-for larger-than-screen exactness.
+The strongest sampled default candidate remains combined SDF + SAT. Analytic
+scanline strips are the leading all-scale candidate: they keep original curve
+boundaries, outperform the mesh in the current accuracy tests, and avoid any
+finite atlas resolution. Their pathological decorative-font cost is the main
+remaining obstacle.
 
 ## Independent quality reference
 
@@ -134,14 +140,14 @@ This replaced adaptive bands as the oracle. The old reference favored methods
 with related axial-coverage mathematics and produced several conclusions that
 do not survive an independent comparison.
 
-| Glyph | Size | Scalar | SDF+SAT | Cubic | Gradient | Mesh | Implicit |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| `A` | 192 px | 38.603 | 37.085 | 38.106 | 38.390 | **11.689** | 17.419 |
-| `A` | 384 px | 43.283 | 40.720 | 41.565 | 41.169 | **10.114** | 19.334 |
-| `A` | 768 px | 53.791 | 48.753 | 53.374 | 50.464 | **9.828** | 21.495 |
-| `S` | 192 px | 38.159 | 36.627 | 37.325 | 37.353 | **17.751** | 27.895 |
-| `S` | 384 px | 41.179 | 39.809 | 40.631 | 41.418 | **28.403** | 35.513 |
-| `S` | 768 px | 67.610 | 66.226 | 67.827 | 69.431 | **49.689** | 49.854 |
+| Glyph | Size | Scalar | SDF+SAT | Cubic | Gradient | Mesh | Implicit | Strips |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `A` | 192 px | 38.603 | 37.085 | 38.106 | 38.390 | 11.689 | 17.419 | **0.960** |
+| `A` | 384 px | 43.283 | 40.720 | 41.565 | 41.169 | 10.114 | 19.334 | **1.538** |
+| `A` | 768 px | 53.791 | 48.753 | 53.374 | 50.464 | 9.828 | 21.495 | **0.612** |
+| `S` | 192 px | 38.159 | 36.627 | 37.325 | 37.353 | 17.751 | 27.895 | **14.222** |
+| `S` | 384 px | 41.179 | 39.809 | 40.631 | 41.418 | 28.403 | 35.513 | **26.620** |
+| `S` | 768 px | 67.610 | 66.226 | 67.827 | 69.431 | 49.689 | 49.854 | **42.660** |
 
 The combined atlas improves scalar SDF in every case, partly because its SDF
 region is `R32F` rather than `R16F`. Cubic and gradient reconstruction are not
@@ -164,6 +170,7 @@ analytic coverage.
 | **Scale-aware LOD** | **2.773 ms** | **2.831 ms** | **158.5 KiB** | **1** |
 | Tessellated mesh | 0.746 ms | 0.763 ms | 388.0 KiB | 24 |
 | Direct outline (2026-08-05) | 5.051 ms | 5.109 ms | 230.4 KiB | 1 |
+| Scanline strips (2026-08-05) | 0.986 ms | 1.017 ms | 154.5 KiB | 24 |
 
 The small tier deliberately spends about 2.7 ms more than SDF on this dense
 stress case. This reflects visual inspection: local stroke and edge errors are
@@ -179,36 +186,37 @@ scale, but no longer pays for collapsed zero-width fringe geometry.
 The tiny quality test reports mean absolute alpha error and maximum local alpha
 error inside a cropped glyph region against the 32× CPU reference:
 
-| Size | Bitmap | SDF | SDF+SAT | Pyramid | SAT | Mesh | Implicit |
-|---:|---:|---:|---:|---:|---:|---:|---:|
-| 4 px | 11.661/145 | 9.893/145 | 7.571/62 | 7.411/88 | 8.071/70 | **2.804/35** | 3.339/51 |
-| 6 px | 13.038/103 | 10.350/91 | 10.337/63 | 12.212/91 | 11.850/90 | **3.600/40** | 5.875/45 |
-| 8 px | 14.869/98 | 11.525/97 | 11.495/65 | 10.980/93 | 12.626/96 | **2.818/28** | 7.030/52 |
-| 10 px | 13.862/106 | 13.038/103 | 11.692/65 | 11.854/87 | 12.600/82 | **3.346/37** | 7.785/58 |
+| Size | Bitmap | SDF | SDF+SAT | Pyramid | SAT | Mesh | Implicit | Strips |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 4 px | 11.661/145 | 9.893/145 | 7.571/62 | 7.411/88 | 8.071/70 | 2.804/35 | 3.339/51 | **0.357/5** |
+| 6 px | 13.038/103 | 10.350/91 | 10.337/63 | 12.212/91 | 11.850/90 | 3.600/40 | 5.875/45 | **0.562/5** |
+| 8 px | 14.869/98 | 11.525/97 | 11.495/65 | 10.980/93 | 12.626/96 | 2.818/28 | 7.030/52 | **0.283/3** |
+| 10 px | 13.862/106 | 13.038/103 | 11.692/65 | 11.854/87 | 12.600/82 | 3.346/37 | 7.785/58 | **0.731/8** |
 
 The combined atlas sums to 41.095/255 versus the pyramid's 42.457/359 and
-scalar SDF's 44.806/436. Mesh coverage is much more accurate at 12.568/140,
-but its tiny dense workload costs 0.901 ms versus combined SDF+SAT's 0.396 ms.
+scalar SDF's 44.806/436. Mesh improves to 12.568/140; scanline strips improve
+again to 1.933/21. On the dense 8 px workload strips cost 0.986 ms versus
+mesh's 0.688 ms and the combined atlas's 0.176 ms in the current paired run.
 
 ### Multi-font 8 px result
 
 The same cropped MAE/maximum metric now covers six structurally different
 fonts rather than allowing the DejaVu `S` result to stand in for all outlines.
 
-| Font / glyph | Bitmap | SDF | Pyramid | SAT | Mesh | Implicit | SDF+SAT |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Sans `S` | 14.869/98 | 11.525/97 | 10.980/93 | 12.626/96 | **2.818/28** | 7.030/52 | 11.495/65 |
-| Serif italic `S` | 10.836/101 | 8.136/84 | 9.427/80 | 10.655/84 | **4.182/55** | 4.927/44 | 10.345/65 |
-| Dancing Script `g` | 11.644/110 | 8.044/104 | 8.344/77 | 8.467/67 | **3.400/33** | 5.467/66 | 8.278/66 |
-| Unifraktur `W` | 18.471/118 | 17.182/121 | 15.512/85 | 15.868/85 | **4.992/37** | 8.810/54 | 14.884/64 |
-| Rubik Dirt `R` | 15.736/93 | 24.382/148 | 17.745/91 | 18.973/91 | **7.600/92** | 30.491/185 | 18.318/68 |
-| IPA Gothic `語` | 28.569/127 | 27.340/150 | 25.729/109 | 21.500/72 | **6.472/41** | 15.417/77 | 20.431/64 |
-| **Sum** | 100.126/647 | 96.610/704 | 87.739/535 | 88.088/495 | **29.464/286** | 72.142/478 | 83.751/392 |
+| Font / glyph | Bitmap | SDF | Pyramid | SAT | Mesh | Implicit | SDF+SAT | Strips |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Sans `S` | 14.869/98 | 11.525/97 | 10.980/93 | 12.626/96 | 2.818/28 | 7.030/52 | 11.495/65 | **0.283/3** |
+| Serif italic `S` | 10.836/101 | 8.136/84 | 9.427/80 | 10.655/84 | 4.182/55 | 4.927/44 | 10.345/65 | **0.255/3** |
+| Dancing Script `g` | 11.644/110 | 8.044/104 | 8.344/77 | 8.467/67 | 3.400/33 | 5.467/66 | 8.278/66 | **0.467/12** |
+| Unifraktur `W` | 18.471/118 | 17.182/121 | 15.512/85 | 15.868/85 | 4.992/37 | 8.810/54 | 14.884/64 | **1.669/13** |
+| Rubik Dirt `R` | 15.736/93 | 24.382/148 | 17.745/91 | 18.973/91 | **7.600/92** | 30.491/185 | 18.318/68 | 10.109/76 |
+| IPA Gothic `語` | 28.569/127 | 27.340/150 | 25.729/109 | 21.500/72 | 6.472/41 | 15.417/77 | 20.431/64 | **0.882/6** |
+| **Sum** | 100.126/647 | 96.610/704 | 87.739/535 | 88.088/495 | 29.464/286 | 72.142/478 | 83.751/392 | **13.664/113** |
 
-Mesh wins all six mean-error cases. Among sampled atlases, combined SDF+SAT
-beats both scalar SDF and the coverage pyramid on aggregate MAE and maximum
-error. Rubik Dirt remains its weakest case and confirms that finite source
-resolution loses disconnected decorative detail.
+Scanline strips win five of six mean-error cases and the aggregate by more than
+2× over mesh; Rubik Dirt is the exception. Among sampled atlases, combined
+SDF+SAT beats both scalar SDF and the coverage pyramid on aggregate MAE and
+maximum error.
 
 An ordinary 9,280-instance Dancing Script performance run supports the same
 direction: coverage pyramid measures 0.234 ms p50, versus bitmap 0.248 ms, SDF
@@ -233,6 +241,7 @@ tiny analytic tier, 220 to SDF, and 88 to the large analytic tier.
 | **Scale-aware LOD** | **0.321 ms** | **0.329 ms** | **1,093.1 KiB** | **2** |
 | Direct outline (2026-08-05) | 4.436 ms | 4.484 ms | 42.7 KiB | 1 |
 | Outline BVH (2026-08-05) | 6.970 ms | 7.134 ms | 106.7 KiB | 1 |
+| **Scanline strips (2026-08-05)** | **0.103 ms** | **0.104 ms** | **70.1 KiB** | **37** |
 
 The SDF-only row is fastest but remains finite-resolution at 256 px and 1,024
 px. LOD is 2.5× faster than analytic-only rendering for this mixed workload,
@@ -245,7 +254,8 @@ trade-off because every instance executes both fill and fringe triangles.
 
 Against the independent CPU reference, mesh edge MAE is 9.828–11.689 for `A`
 and 17.751–49.689 for `S`. Its 8 px corpus aggregate is 29.464/286, far better
-than every atlas method, although dense geometry remains substantially slower.
+than every atlas method. Scanline strips improve those ranges to 0.612–1.538
+for `A`, 14.222–42.660 for `S`, and 13.664/113 for the tiny corpus.
 
 ## Quality and scalability evidence
 
@@ -270,6 +280,7 @@ The suite verifies:
 15. Implicit-quadratic geometry preserves holes, remains within a bounded magnified edge error, and must beat bitmap and scalar SDF on aggregate 8 px corpus MAE and maximum error.
 16. A 16×/32× cropped convergence test validates the independent CPU oracle. Combined SDF+SAT must beat scalar SDF and the coverage pyramid on both four-size and six-font aggregate MAE/maximum error, and must improve scalar SDF in all six magnification cases.
 17. Packed SDF+SAT must remain close to the R32F combined atlas on tiny, corpus, and magnification metrics; a unit test validates high/low prefix reconstruction.
+18. Scanline strips preserve `O` counters, beat mesh aggregate MAE and maximum error across the six-font 8 px corpus, stay below 12/120 aggregate error across 4–10 px, and remain within five edge-alpha levels of mesh through 768 px. Monotonic splitting and strip merging have unit coverage.
 
 At 192 px, the continuous-outline SDF differs from Slug by 0.964 mean 8-bit alpha levels within the tested glyph region. At extreme magnification, any finite single-channel SDF eventually exposes its bilinear sampling grid; Slug and CSAC instead continue evaluating the original font-unit curves without rebuilding scale-dependent resources.
 
@@ -291,6 +302,7 @@ candidates, with a maximum of 1,111.
 | Slug bands | 63.078 ms | 63.633 ms | 1,047.5 KiB | 4.946 ms |
 | Cell-seeded analytic | 162.055 ms | 162.994 ms | 1,219.5 KiB | 3.579 ms |
 | Scale-aware LOD | 0.205 ms | 0.245 ms | 757.0 KiB | 246.193 ms |
+| Scanline strips (2026-08-05) | 36.204 ms | 36.403 ms | 1,850.5 KiB | 20.488 ms |
 
 This means the current grid reduces typical outline work but does not place a
 useful upper bound on highly detailed glyphs. An adaptive subdivision or
@@ -300,7 +312,9 @@ reduce GPU p50 from fixed Slug's 63.078 ms to 28.122 ms and CSAC's 162.055 ms,
 while using 1,032.5 KiB. The remaining 28 ms cost confirms that direct analytic
 coverage is still unsuitable as the default renderer for this pathological
 9,280-instance workload. Mesh geometry also expands to 20.85 million submitted
-triangles and 13.256 ms. The sampled coverage approaches remain fast: the
+triangles and 13.256 ms. Merged scanline geometry reduces its initial 41.3
+million triangles / 110 ms to 12.8 million / 36.2 ms, but remains slower than
+mesh for this font. The sampled coverage approaches remain fast: the
 pyramid is 0.180 ms and also won the rough-font 8 px quality comparison.
 Scale-aware LOD routes this 16 px workload entirely through SDF and measures 0.205 ms p50 with
 757.0 KiB, while retaining the analytic fallback for later extreme scaling.

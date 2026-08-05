@@ -28,6 +28,7 @@ use lod_renderer::LodRenderer;
 use mesh_renderer::MeshRenderer;
 use outline_bvh_renderer::BvhOutlineRenderer;
 use packed_sdf_sat_renderer::PackedSdfSatRenderer;
+use scanline_strip_renderer::ScanlineStripRenderer;
 use sdf_renderer::SdfRenderer;
 use sdf_sat_renderer::SdfSatRenderer;
 use slug_renderer::SlugRenderer;
@@ -272,6 +273,15 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         0,
         "outline BVH must preserve direct-outline coverage"
     );
+
+    let scanline_strips = ScanlineStripRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let scanline_pixels = render_and_read(&gl, || {
+        scanline_strips.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("scanline strips", &scanline_pixels);
+    assert_gpu_timer(&gl, || {
+        scanline_strips.render([WIDTH as f32, HEIGHT as f32])
+    });
 
     // A missing or partial texture upload produces a dramatically sparse frame.
     let bitmap_covered = covered_pixel_count(&bitmap_pixels);
@@ -525,8 +535,8 @@ fn all_renderers_produce_valid_pixels_offscreen() {
 }
 
 fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
-    let mut mae_totals = [0.0_f32; 8];
-    let mut maximum_totals = [0_u16; 8];
+    let mut mae_totals = [0.0_f32; 9];
+    let mut maximum_totals = [0_u16; 9];
     for (name, sample) in [
         ("DejaVuSans.ttf", 'S'),
         ("DejaVuSerif-Italic.ttf", 'S'),
@@ -586,6 +596,10 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         let implicit_pixels = render_and_read(gl, || {
             implicit.render([WIDTH as f32, HEIGHT as f32]);
         });
+        let scanline = ScanlineStripRenderer::new(gl.clone(), &font, &layout).unwrap();
+        let scanline_pixels = render_and_read(gl, || {
+            scanline.render([WIDTH as f32, HEIGHT as f32]);
+        });
         let scale = glyph_px / f32::from(font.summary().units_per_em);
         let rect = [
             glyph_x + f32::from(bounds.x_min) * scale - 2.0,
@@ -607,6 +621,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         let sat_score = score(&sat_pixels);
         let mesh_score = score(&mesh_pixels);
         let implicit_score = score(&implicit_pixels);
+        let scanline_score = score(&scanline_pixels);
         for (index, score) in [
             bitmap_score,
             sdf_score,
@@ -616,6 +631,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
             implicit_score,
             sdf_sat_score,
             packed_sdf_sat_score,
+            scanline_score,
         ]
         .into_iter()
         .enumerate()
@@ -624,7 +640,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
             maximum_totals[index] += u16::from(score.1);
         }
         eprintln!(
-            "8px {name} {sample} MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}, implicit {:.3}/{}, SDF+SAT {:.3}/{}, packed {:.3}/{}",
+            "8px {name} {sample} MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}, implicit {:.3}/{}, SDF+SAT {:.3}/{}, packed {:.3}/{}, strips {:.3}/{}",
             bitmap_score.0,
             bitmap_score.1,
             sdf_score.0,
@@ -641,6 +657,8 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
             sdf_sat_score.1,
             packed_sdf_sat_score.0,
             packed_sdf_sat_score.1,
+            scanline_score.0,
+            scanline_score.1,
         );
         assert!(
             [
@@ -651,7 +669,8 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
                 mesh_score.0,
                 implicit_score.0,
                 sdf_sat_score.0,
-                packed_sdf_sat_score.0
+                packed_sdf_sat_score.0,
+                scanline_score.0
             ]
             .iter()
             .all(|value| value.is_finite()),
@@ -659,7 +678,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         );
     }
     eprintln!(
-        "8px corpus totals MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}, implicit {:.3}/{}, SDF+SAT {:.3}/{}, packed {:.3}/{}",
+        "8px corpus totals MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}, implicit {:.3}/{}, SDF+SAT {:.3}/{}, packed {:.3}/{}, strips {:.3}/{}",
         mae_totals[0],
         maximum_totals[0],
         mae_totals[1],
@@ -676,6 +695,8 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         maximum_totals[6],
         mae_totals[7],
         maximum_totals[7],
+        mae_totals[8],
+        maximum_totals[8],
     );
     assert!(
         mae_totals[2] < mae_totals[0]
@@ -710,11 +731,21 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         mae_totals[6],
         maximum_totals[6]
     );
+    assert!(
+        mae_totals[8] < mae_totals[4] && maximum_totals[8] < maximum_totals[4],
+        "scanline strips must improve on mesh aggregate tiny quality: strips {:.3}/{}, mesh {:.3}/{}",
+        mae_totals[8],
+        maximum_totals[8],
+        mae_totals[4],
+        maximum_totals[4]
+    );
 }
 
 fn validate_direct_outline(gl: &Arc<glow::Context>) {
     let mut tiny_total = 0.0;
     let mut large_total = 0.0;
+    let mut strip_tiny_total = 0.0;
+    let mut strip_large_total = 0.0;
     for (name, sample) in [
         ("DejaVuSans.ttf", 'S'),
         ("DancingScript[wght].ttf", 'g'),
@@ -753,6 +784,10 @@ fn validate_direct_outline(gl: &Arc<glow::Context>) {
                 0,
                 "outline BVH changed direct coverage for {name} {sample} at {glyph_px}px"
             );
+            let scanline = ScanlineStripRenderer::new(gl.clone(), &font, &layout).unwrap();
+            let scanline_pixels = render_and_read(gl, || {
+                scanline.render([WIDTH as f32, HEIGHT as f32]);
+            });
             let covered = covered_pixel_count(&pixels);
             eprintln!("direct outline {name} {sample} {glyph_px}px covered pixels: {covered}");
             assert!(
@@ -768,8 +803,12 @@ fn validate_direct_outline(gl: &Arc<glow::Context>) {
             ];
             let mae = alpha_mean_absolute_difference_in_rect(&pixels, &reference, rect);
             let maximum = alpha_maximum_difference_in_rect(&pixels, &reference, rect);
+            let strip_mae =
+                alpha_mean_absolute_difference_in_rect(&scanline_pixels, &reference, rect);
+            let strip_maximum =
+                alpha_maximum_difference_in_rect(&scanline_pixels, &reference, rect);
             eprintln!(
-                "direct outline {name} {sample} {glyph_px}px CPU-reference MAE/max: {mae:.3}/{maximum}"
+                "direct/strip {name} {sample} {glyph_px}px CPU-reference MAE/max: {mae:.3}/{maximum}, {strip_mae:.3}/{strip_maximum}"
             );
             assert!(
                 mae.is_finite() && mae < 40.0,
@@ -777,13 +816,19 @@ fn validate_direct_outline(gl: &Arc<glow::Context>) {
             );
             if glyph_px <= 8.0 {
                 tiny_total += mae;
+                strip_tiny_total += strip_mae;
             } else {
                 large_total += mae;
+                strip_large_total += strip_mae;
             }
         }
     }
     eprintln!(
-        "direct outline four-font CPU-reference totals: 8px {tiny_total:.3}, 192px {large_total:.3}"
+        "direct/strip four-font CPU-reference totals: 8px {tiny_total:.3}/{strip_tiny_total:.3}, 192px {large_total:.3}/{strip_large_total:.3}"
+    );
+    assert!(
+        strip_tiny_total < 60.0 && strip_large_total < 40.0,
+        "scanline-strip quality is implausible: {strip_tiny_total:.3}/{strip_large_total:.3}"
     );
 
     let font = FontData::load(corpus_font("DejaVuSans.ttf"), 0).unwrap();
@@ -812,6 +857,15 @@ fn validate_direct_outline(gl: &Arc<glow::Context>) {
         alpha_at_screen_point(&pixels, center_x, center_y),
         0,
         "direct outline must preserve O's counter"
+    );
+    let scanline = ScanlineStripRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let scanline_pixels = render_and_read(gl, || {
+        scanline.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_eq!(
+        alpha_at_screen_point(&scanline_pixels, center_x, center_y),
+        0,
+        "scanline strips must preserve O's counter"
     );
 }
 
@@ -870,6 +924,10 @@ fn validate_gradient_sdf_zoom(gl: &Arc<glow::Context>, font: &FontData) {
             let implicit_pixels = render_and_read(gl, || {
                 implicit.render([WIDTH as f32, HEIGHT as f32]);
             });
+            let scanline = ScanlineStripRenderer::new(gl.clone(), font, &layout).unwrap();
+            let scanline_pixels = render_and_read(gl, || {
+                scanline.render([WIDTH as f32, HEIGHT as f32]);
+            });
             let scalar_error = alpha_edge_mean_absolute_difference(&sdf_pixels, &analytic_pixels);
             let sdf_sat_error =
                 alpha_edge_mean_absolute_difference(&sdf_sat_pixels, &analytic_pixels);
@@ -883,8 +941,10 @@ fn validate_gradient_sdf_zoom(gl: &Arc<glow::Context>, font: &FontData) {
             let mesh_error = alpha_edge_mean_absolute_difference(&mesh_pixels, &analytic_pixels);
             let implicit_error =
                 alpha_edge_mean_absolute_difference(&implicit_pixels, &analytic_pixels);
+            let scanline_error =
+                alpha_edge_mean_absolute_difference(&scanline_pixels, &analytic_pixels);
             eprintln!(
-                "{sample} {glyph_px}px edge MAE: scalar {scalar_error:.3}, SDF+SAT {sdf_sat_error:.3}, packed {packed_sdf_sat_error:.3}, cubic {cubic_error:.3}, gradient {gradient_error:.3}, curvature {curvature_error:.3}, mesh {mesh_error:.3}, implicit {implicit_error:.3}"
+                "{sample} {glyph_px}px edge MAE: scalar {scalar_error:.3}, SDF+SAT {sdf_sat_error:.3}, packed {packed_sdf_sat_error:.3}, cubic {cubic_error:.3}, gradient {gradient_error:.3}, curvature {curvature_error:.3}, mesh {mesh_error:.3}, implicit {implicit_error:.3}, strips {scanline_error:.3}"
             );
             assert!(
                 sdf_sat_error < scalar_error,
@@ -903,6 +963,10 @@ fn validate_gradient_sdf_zoom(gl: &Arc<glow::Context>, font: &FontData) {
             assert!(
                 implicit_error < 55.0,
                 "implicit quadratics regressed {sample} at {glyph_px}px: edge MAE {implicit_error:.3}"
+            );
+            assert!(
+                scanline_error < mesh_error + 5.0,
+                "scanline strips regressed versus mesh for {sample} at {glyph_px}px: strips {scanline_error:.3}, mesh {mesh_error:.3}"
             );
         }
     }
@@ -964,6 +1028,8 @@ fn validate_tiny_lod(gl: &Arc<glow::Context>, font: &FontData) {
     let mut sat_max_total = 0_u16;
     let mut sdf_sat_max_total = 0_u16;
     let mut packed_sdf_sat_max_total = 0_u16;
+    let mut strip_total = 0.0;
+    let mut strip_max_total = 0_u16;
     for glyph_px in [4.0, 6.0, 8.0, 10.0] {
         let glyph_x = 120.0;
         let baseline_y = 180.0;
@@ -1008,6 +1074,10 @@ fn validate_tiny_lod(gl: &Arc<glow::Context>, font: &FontData) {
         let implicit = ImplicitQuadraticRenderer::new(gl.clone(), font, &layout).unwrap();
         let implicit_pixels = render_and_read(gl, || {
             implicit.render([WIDTH as f32, HEIGHT as f32]);
+        });
+        let scanline = ScanlineStripRenderer::new(gl.clone(), font, &layout).unwrap();
+        let scanline_pixels = render_and_read(gl, || {
+            scanline.render([WIDTH as f32, HEIGHT as f32]);
         });
         let summed_area_table = SummedAreaTableRenderer::new(gl.clone(), font, &layout).unwrap();
         let sat_pixels = render_and_read(gl, || {
@@ -1070,6 +1140,9 @@ fn validate_tiny_lod(gl: &Arc<glow::Context>, font: &FontData) {
             alpha_mean_absolute_difference_in_rect(&implicit_pixels, &reference_pixels, rect);
         let implicit_max =
             alpha_maximum_difference_in_rect(&implicit_pixels, &reference_pixels, rect);
+        let strip_error =
+            alpha_mean_absolute_difference_in_rect(&scanline_pixels, &reference_pixels, rect);
+        let strip_max = alpha_maximum_difference_in_rect(&scanline_pixels, &reference_pixels, rect);
         let sat_error =
             alpha_mean_absolute_difference_in_rect(&sat_pixels, &reference_pixels, rect);
         let sat_max = alpha_maximum_difference_in_rect(&sat_pixels, &reference_pixels, rect);
@@ -1081,8 +1154,10 @@ fn validate_tiny_lod(gl: &Arc<glow::Context>, font: &FontData) {
         bitmap_max_total += u16::from(bitmap_max);
         sdf_max_total += u16::from(sdf_max);
         pyramid_max_total += u16::from(pyramid_max);
+        strip_total += strip_error;
+        strip_max_total += u16::from(strip_max);
         eprintln!(
-            "tiny S {glyph_px}px cropped MAE/max: bitmap {bitmap_error:.3}/{bitmap_max}, SDF {sdf_error:.3}/{sdf_max}, SDF+SAT {sdf_sat_error:.3}/{sdf_sat_max}, packed {packed_sdf_sat_error:.3}/{packed_sdf_sat_max}, pyramid {pyramid_error:.3}/{pyramid_max}, summed_area_table {sat_error:.3}/{sat_max}, mesh {mesh_error:.3}/{mesh_max}, implicit {implicit_error:.3}/{implicit_max}"
+            "tiny S {glyph_px}px cropped MAE/max: bitmap {bitmap_error:.3}/{bitmap_max}, SDF {sdf_error:.3}/{sdf_max}, SDF+SAT {sdf_sat_error:.3}/{sdf_sat_max}, packed {packed_sdf_sat_error:.3}/{packed_sdf_sat_max}, pyramid {pyramid_error:.3}/{pyramid_max}, summed_area_table {sat_error:.3}/{sat_max}, mesh {mesh_error:.3}/{mesh_max}, implicit {implicit_error:.3}/{implicit_max}, strips {strip_error:.3}/{strip_max}"
         );
         assert!(
             alpha_maximum_difference_in_rect(&lod_pixels, &analytic_pixels, rect) == 0,
@@ -1112,6 +1187,10 @@ fn validate_tiny_lod(gl: &Arc<glow::Context>, font: &FontData) {
         packed_sdf_sat_total <= sdf_sat_total + 2.0
             && packed_sdf_sat_max_total <= sdf_sat_max_total + 40,
         "packed SDF/SAT lost too much quality: packed {packed_sdf_sat_total:.3}/{packed_sdf_sat_max_total}, R32F {sdf_sat_total:.3}/{sdf_sat_max_total}"
+    );
+    assert!(
+        strip_total < 12.0 && strip_max_total < 120,
+        "scanline-strip aggregate tiny quality regressed: {strip_total:.3}/{strip_max_total}"
     );
 }
 

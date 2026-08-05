@@ -15,6 +15,7 @@ use hybrid_renderer::HybridRenderer;
 use implicit_quadratic_renderer::ImplicitQuadraticRenderer;
 use lod_renderer::LodRenderer;
 use mesh_renderer::MeshRenderer;
+use scanline_strip_renderer::ScanlineStripRenderer;
 use sdf_renderer::SdfRenderer;
 use sdf_sat_renderer::SdfSatRenderer;
 use slug_renderer::SlugRenderer;
@@ -83,7 +84,7 @@ struct LabApp {
     layout: Layout,
     layout_micros: u128,
     scale: f32,
-    visible_renderers: [bool; 13],
+    visible_renderers: [bool; 14],
     font_status: Option<String>,
     bitmap: Arc<Mutex<BitmapRenderer>>,
     bitmap_metrics: Arc<Mutex<FrameMetrics>>,
@@ -93,6 +94,8 @@ struct LabApp {
     mesh_metrics: Arc<Mutex<FrameMetrics>>,
     implicit: Arc<Mutex<ImplicitQuadraticRenderer>>,
     implicit_metrics: Arc<Mutex<FrameMetrics>>,
+    scanline_strips: Arc<Mutex<ScanlineStripRenderer>>,
+    scanline_strips_metrics: Arc<Mutex<FrameMetrics>>,
     summed_area_table: Arc<Mutex<SummedAreaTableRenderer>>,
     sat_metrics: Arc<Mutex<FrameMetrics>>,
     sdf: Arc<Mutex<SdfRenderer>>,
@@ -145,6 +148,11 @@ impl LabApp {
             &font,
             &layout,
         )?));
+        let scanline_strips = Arc::new(Mutex::new(ScanlineStripRenderer::new(
+            gl.clone(),
+            &font,
+            &layout,
+        )?));
         let summed_area_table = Arc::new(Mutex::new(SummedAreaTableRenderer::new(
             gl.clone(),
             &font,
@@ -184,7 +192,7 @@ impl LabApp {
             // outlines can make them too expensive to enable by default.
             visible_renderers: [
                 true, true, false, false, false, true, false, false, false, false, false, false,
-                false,
+                false, true,
             ],
             font_status: None,
             bitmap,
@@ -195,6 +203,8 @@ impl LabApp {
             mesh_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
             implicit,
             implicit_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
+            scanline_strips,
+            scanline_strips_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
             summed_area_table,
             sat_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
             sdf,
@@ -244,6 +254,11 @@ impl LabApp {
         self.implicit
             .lock()
             .expect("implicit-quadratic renderer lock poisoned")
+            .prepare(&self.font, &self.layout)
+            .expect("validated font should remain renderable");
+        self.scanline_strips
+            .lock()
+            .expect("scanline-strip renderer lock poisoned")
             .prepare(&self.font, &self.layout)
             .expect("validated font should remain renderable");
         self.summed_area_table
@@ -301,6 +316,7 @@ impl LabApp {
         let pyramid = CoveragePyramidRenderer::new(self.gl.clone(), &font, &layout)?;
         let mesh = MeshRenderer::new(self.gl.clone(), &font, &layout)?;
         let implicit = ImplicitQuadraticRenderer::new(self.gl.clone(), &font, &layout)?;
+        let scanline_strips = ScanlineStripRenderer::new(self.gl.clone(), &font, &layout)?;
         let summed_area_table = SummedAreaTableRenderer::new(self.gl.clone(), &font, &layout)?;
         let sdf = SdfRenderer::new(self.gl.clone(), &font, &layout)?;
         let sdf_sat = SdfSatRenderer::new(self.gl.clone(), &font, &layout)?;
@@ -318,6 +334,7 @@ impl LabApp {
         self.pyramid = Arc::new(Mutex::new(pyramid));
         self.mesh = Arc::new(Mutex::new(mesh));
         self.implicit = Arc::new(Mutex::new(implicit));
+        self.scanline_strips = Arc::new(Mutex::new(scanline_strips));
         self.summed_area_table = Arc::new(Mutex::new(summed_area_table));
         self.sdf = Arc::new(Mutex::new(sdf));
         self.sdf_sat = Arc::new(Mutex::new(sdf_sat));
@@ -331,6 +348,7 @@ impl LabApp {
         self.pyramid_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.mesh_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.implicit_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
+        self.scanline_strips_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.sat_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.sdf_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.sdf_sat_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
@@ -416,6 +434,7 @@ impl eframe::App for LabApp {
                 ui.checkbox(&mut self.visible_renderers[7], "Coverage pyramid");
                 ui.checkbox(&mut self.visible_renderers[8], "Tessellated mesh");
                 ui.checkbox(&mut self.visible_renderers[11], "Implicit quadratics");
+                ui.checkbox(&mut self.visible_renderers[13], "Scanline strips");
                 ui.checkbox(&mut self.visible_renderers[9], "Summed Area Table");
                 ui.separator();
                 ui.heading("Current input");
@@ -477,6 +496,18 @@ impl eframe::App for LabApp {
                             ImplicitQuadraticRenderer::info().description,
                             self.implicit.clone(),
                             self.implicit_metrics.clone(),
+                            None,
+                            |renderer, viewport| renderer.render(viewport),
+                        );
+                        column += 1;
+                    }
+                    if self.visible_renderers[13] {
+                        renderer_panel(
+                            &mut renderers[column],
+                            "Scanline strips",
+                            ScanlineStripRenderer::info().description,
+                            self.scanline_strips.clone(),
+                            self.scanline_strips_metrics.clone(),
                             None,
                             |renderer, viewport| renderer.render(viewport),
                         );

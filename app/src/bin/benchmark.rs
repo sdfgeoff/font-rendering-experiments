@@ -29,6 +29,7 @@ use lod_renderer::LodRenderer;
 use mesh_renderer::MeshRenderer;
 use outline_bvh_renderer::BvhOutlineRenderer;
 use packed_sdf_sat_renderer::PackedSdfSatRenderer;
+use scanline_strip_renderer::ScanlineStripRenderer;
 use sdf_renderer::SdfRenderer;
 use sdf_sat_renderer::SdfSatRenderer;
 use slug_renderer::SlugRenderer;
@@ -97,6 +98,9 @@ fn main() -> Result<()> {
     let started = Instant::now();
     let outline_bvh = BvhOutlineRenderer::new(gl.clone(), &font, &layout)?;
     let outline_bvh_build = started.elapsed();
+    let started = Instant::now();
+    let scanline_strips = ScanlineStripRenderer::new(gl.clone(), &font, &layout)?;
+    let scanline_strips_build = started.elapsed();
     let started = Instant::now();
     let sdf = SdfRenderer::new(gl.clone(), &font, &layout)?;
     let sdf_build = started.elapsed();
@@ -186,6 +190,9 @@ fn main() -> Result<()> {
         benchmark(&gl, "Outline BVH", || {
             outline_bvh.render([WIDTH as f32, HEIGHT as f32])
         }),
+        benchmark(&gl, "Scanline strips", || {
+            scanline_strips.render([WIDTH as f32, HEIGHT as f32])
+        }),
     ];
 
     println!("Font: {} ({})", font.summary().family, font_path.display());
@@ -248,6 +255,7 @@ fn main() -> Result<()> {
         ("Implicit quadratics", implicit_build),
         ("Direct outline", direct_build),
         ("Outline BVH", outline_bvh_build),
+        ("Scanline strips", scanline_strips_build),
         ("SDF atlas", sdf_build),
         ("SDF + SAT atlas", sdf_sat_build),
         ("Packed SDF + SAT", packed_sdf_sat_build),
