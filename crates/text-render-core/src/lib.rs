@@ -14,4 +14,4 @@ pub use renderer::{Renderer, RendererInfo};
 pub use scene::{
     Camera, GlyphScene, RenderFrame, SceneGlyph, identity_matrix, layout_scene, orthographic_camera,
 };
-pub use workload::{Workload, WorkloadKind};
+pub use workload::{TextRun, Workload, WorkloadKind};

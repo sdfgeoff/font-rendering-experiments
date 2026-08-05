@@ -51,7 +51,7 @@ cargo run --release -p text-render-lab --bin benchmark -- 'test-fonts/DancingScr
 
 The default font search covers common Linux, macOS, and Windows locations.
 
-The application shows any selected approaches side-by-side in horizontally scrollable, equal-width columns. SDF and projective scanline strips start enabled; every distinct implemented technique is available in the sidebar. Shared scene cases cover front-facing text, per-glyph 2D rotation, a camera-projected 3D plane, coloured overlapping glyphs, opaque-scene occlusion, and animated transforms/colours. Each column keeps font preparation, scene upload, CPU submission, GPU time, draw count, triangle count, and VRAM statistics at its bottom. Drop a `.ttf` file onto the window to rebuild every renderer from that one font face.
+The application shows any selected approaches side-by-side in horizontally scrollable, equal-width columns. SDF and projective scanline strips start enabled; every distinct implemented technique is available in the sidebar. Shared scene cases cover front-facing text, per-glyph 2D rotation, a camera-projected 3D plane, coloured overlapping glyphs, opaque-scene occlusion, animated transforms/colours, a four-paragraph lorem workload, and an 8–80 px multi-size comparison. Each column keeps font preparation, scene upload, CPU submission, GPU time, draw count, triangle count, and VRAM statistics at its bottom. Drop a `.ttf` file onto the window to rebuild every renderer from that one font face.
 
 ## Measurement contract
 

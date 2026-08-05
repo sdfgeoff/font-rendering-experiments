@@ -29,7 +29,7 @@ use strip_cell_renderer::StripCellRenderer;
 use summed_area_table_renderer::SummedAreaTableRenderer;
 use text_render_core::{
     Camera, FontData, FrameMetrics, GlyphScene, Layout, LayoutEngine, LayoutOptions, RenderFrame,
-    Renderer, SceneGlyph, Workload,
+    Renderer, SceneGlyph, TextRun, Workload, WorkloadKind,
 };
 
 const DEFAULT_FONT_CANDIDATES: &[&str] = &[
@@ -48,16 +48,20 @@ enum SceneCase {
     Overlap,
     Occlusion,
     Animated,
+    Lorem,
+    MultiSize,
 }
 
 impl SceneCase {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 8] = [
         Self::Flat,
         Self::Rotation,
         Self::Perspective,
         Self::Overlap,
         Self::Occlusion,
         Self::Animated,
+        Self::Lorem,
+        Self::MultiSize,
     ];
 
     fn name(self) -> &'static str {
@@ -68,6 +72,8 @@ impl SceneCase {
             Self::Overlap => "Coloured overlap",
             Self::Occlusion => "Scene occlusion",
             Self::Animated => "Animated transforms",
+            Self::Lorem => "Lots of lorem ipsum",
+            Self::MultiSize => "Multi-size comparison",
         }
     }
 }
@@ -187,9 +193,10 @@ impl LabApp {
                 gl.get_parameter_string(glow::VERSION)
             )
         };
-        let layout = build_layout(&font, 1.0);
+        let layout = build_layout(&font, 1.0, SceneCase::Perspective);
         let scene = build_scene(&font, &layout, SceneCase::Perspective, 0.0);
-        let techniques = build_techniques(gl.clone(), &font, &layout, &scene)?;
+        let preparation_layout = build_preparation_layout(&font);
+        let techniques = build_techniques(gl.clone(), &font, &preparation_layout, &scene)?;
         let scene_geometry = Arc::new(SceneGeometry::new(gl.clone())?);
         Ok(Self {
             gl,
@@ -208,7 +215,7 @@ impl LabApp {
     }
 
     fn rebuild_scene(&mut self) {
-        self.layout = build_layout(&self.font, self.scale);
+        self.layout = build_layout(&self.font, self.scale, self.scene_case);
         self.scene = build_scene(
             &self.font,
             &self.layout,
@@ -228,14 +235,15 @@ impl LabApp {
 
     fn load_font(&mut self, path: PathBuf) -> Result<()> {
         let font = FontData::load(&path, 0)?;
-        let layout = build_layout(&font, self.scale);
+        let layout = build_layout(&font, self.scale, self.scene_case);
         let scene = build_scene(
             &font,
             &layout,
             self.scene_case,
             self.started.elapsed().as_secs_f32(),
         );
-        let techniques = build_techniques(self.gl.clone(), &font, &layout, &scene)?;
+        let preparation_layout = build_preparation_layout(&font);
+        let techniques = build_techniques(self.gl.clone(), &font, &preparation_layout, &scene)?;
         self.font_path = path;
         self.font = font;
         self.layout = layout;
@@ -466,10 +474,39 @@ fn build_techniques(
     Ok(result)
 }
 
-fn build_layout(font: &FontData, scale: f32) -> Layout {
-    let mut workload = Workload::lorem(1, 46.0 * scale);
-    workload.runs[0].text =
-        "Fancy Fq overlap · Sphinx of black quartz\nPerspective curves 0123456789\nThin strokes · counters · colour".to_owned();
+fn build_layout(font: &FontData, scale: f32, case: SceneCase) -> Layout {
+    let workload = match case {
+        SceneCase::Lorem => Workload::lorem(4, 20.0 * scale),
+        SceneCase::MultiSize => Workload {
+            name: "Multi-size comparison",
+            kind: WorkloadKind::SizeLadder,
+            runs: [8.0, 10.0, 14.0, 20.0, 28.0, 40.0, 56.0, 80.0]
+                .into_iter()
+                .map(|px| TextRun {
+                    text: format!("{px:>2.0} px — Sphinx 0123456789"),
+                    px: px * scale,
+                })
+                .collect(),
+        },
+        _ => {
+            let mut workload = Workload::lorem(1, 46.0 * scale);
+            workload.runs[0].text = "Fancy Fq overlap · Sphinx of black quartz\nPerspective curves 0123456789\nThin strokes · counters · colour".to_owned();
+            workload
+        }
+    };
+    LayoutEngine.layout(
+        font,
+        &workload,
+        LayoutOptions {
+            max_width: 720.0,
+            ..LayoutOptions::default()
+        },
+    )
+}
+
+fn build_preparation_layout(font: &FontData) -> Layout {
+    let mut workload = Workload::lorem(1, 46.0);
+    workload.runs[0].text = "ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz 0123456789\n.,:;!?—· Åßﬁ العربية 日本語".to_owned();
     LayoutEngine.layout(
         font,
         &workload,
