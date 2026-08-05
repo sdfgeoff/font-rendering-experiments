@@ -98,8 +98,8 @@ impl ProjectiveStripRenderer {
 
     pub fn info() -> RendererInfo {
         RendererInfo {
-            name: "3D projective strips",
-            description: "one projected quad per glyph with analytic strip coverage",
+            name: "Scanline strips",
+            description: "analytic curve-bounded strips evaluated through one transformed quad per glyph",
             resolution_independent: true,
         }
     }

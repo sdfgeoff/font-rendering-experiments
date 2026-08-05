@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -6,7 +7,7 @@ use std::{
 
 use adaptive_renderer::AdaptiveRenderer;
 use anyhow::{Context as _, Result, bail};
-use bitmap_renderer::{BitmapRenderer, ScaleCacheRenderer};
+use bitmap_renderer::BitmapRenderer;
 use cell_axial_renderer::CellAxialRenderer;
 use coverage_pyramid_renderer::CoveragePyramidRenderer;
 use cubic_sdf_renderer::CubicSdfRenderer;
@@ -21,6 +22,7 @@ use lod_renderer::LodRenderer;
 use mesh_renderer::MeshRenderer;
 use outline_bvh_renderer::BvhOutlineRenderer;
 use packed_sdf_sat_renderer::PackedSdfSatRenderer;
+use scale_cache_renderer::ScaleCacheRenderer;
 use scanline_strip_renderer::ScanlineStripRenderer;
 use sdf_renderer::SdfRenderer;
 use sdf_sat_renderer::SdfSatRenderer;
@@ -80,17 +82,78 @@ impl SceneCase {
 }
 
 struct TechniqueEntry {
+    id: &'static str,
     name: &'static str,
     description: &'static str,
     visible: bool,
     factory: RendererFactory,
     renderer: Option<Arc<Mutex<Box<dyn Renderer>>>>,
     build_error: Option<String>,
-    metrics: Arc<Mutex<FrameMetrics>>,
+    metrics: Arc<Mutex<MetricWindow>>,
     font_prepare: Duration,
     scene_update: Duration,
     scene_revision: u64,
     layout_revision: u64,
+}
+
+#[derive(Clone)]
+struct TimingSample {
+    recorded_at: Instant,
+    cpu_submit: Duration,
+    gpu_elapsed: Option<Duration>,
+}
+
+#[derive(Default)]
+struct MetricWindow {
+    latest: FrameMetrics,
+    samples: VecDeque<TimingSample>,
+}
+
+impl MetricWindow {
+    const DURATION: Duration = Duration::from_secs(1);
+
+    fn record(&mut self, metrics: FrameMetrics) {
+        let now = Instant::now();
+        self.latest = metrics.clone();
+        self.samples.push_back(TimingSample {
+            recorded_at: now,
+            cpu_submit: metrics.cpu_submit,
+            gpu_elapsed: metrics.gpu_elapsed,
+        });
+        self.expire(now);
+    }
+
+    fn snapshot(&mut self) -> (FrameMetrics, Duration, Option<Duration>, usize) {
+        self.expire(Instant::now());
+        let sample_count = self.samples.len();
+        let cpu_average = average_duration(self.samples.iter().map(|sample| sample.cpu_submit));
+        let gpu_average =
+            average_duration(self.samples.iter().filter_map(|sample| sample.gpu_elapsed));
+        (
+            self.latest.clone(),
+            cpu_average.unwrap_or_default(),
+            gpu_average,
+            sample_count,
+        )
+    }
+
+    fn expire(&mut self, now: Instant) {
+        while self.samples.front().is_some_and(|sample| {
+            now.saturating_duration_since(sample.recorded_at) > Self::DURATION
+        }) {
+            self.samples.pop_front();
+        }
+    }
+}
+
+fn average_duration(values: impl Iterator<Item = Duration>) -> Option<Duration> {
+    let mut total = 0.0;
+    let mut count = 0_u32;
+    for value in values {
+        total += value.as_secs_f64();
+        count += 1;
+    }
+    (count > 0).then(|| Duration::from_secs_f64(total / f64::from(count)))
 }
 
 type RendererFactory = fn(Arc<glow::Context>, &FontData, &Layout) -> Result<Box<dyn Renderer>>;
@@ -111,15 +174,20 @@ impl Default for ViewNavigation {
 }
 
 impl TechniqueEntry {
-    fn new(info: text_render_core::RendererInfo, factory: RendererFactory) -> Self {
+    fn new(
+        id: &'static str,
+        info: text_render_core::RendererInfo,
+        factory: RendererFactory,
+    ) -> Self {
         Self {
+            id,
             name: info.name,
             description: info.description,
-            visible: matches!(info.name, "SDF atlas" | "3D projective strips"),
+            visible: matches!(id, "sdf" | "scanline-strips"),
             factory,
             renderer: None,
             build_error: None,
-            metrics: Arc::new(Mutex::new(FrameMetrics::default())),
+            metrics: Arc::new(Mutex::new(MetricWindow::default())),
             font_prepare: Duration::ZERO,
             scene_update: Duration::ZERO,
             scene_revision: 0,
@@ -134,7 +202,7 @@ impl TechniqueEntry {
         self.scene_update = Duration::ZERO;
         self.scene_revision = 0;
         self.layout_revision = 0;
-        *self.metrics.lock().expect("metrics lock poisoned") = FrameMetrics::default();
+        *self.metrics.lock().expect("metrics lock poisoned") = MetricWindow::default();
     }
 }
 
@@ -359,6 +427,7 @@ impl LabApp {
 
 impl eframe::App for LabApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        ui.ctx().request_repaint_after(Duration::from_millis(16));
         let dropped = ui.ctx().input(|input| {
             input
                 .raw
@@ -429,8 +498,11 @@ impl eframe::App for LabApp {
                         ui.heading("Techniques");
                         for technique in &mut self.techniques {
                             let changed = ui
-                                .checkbox(&mut technique.visible, technique.name)
-                                .on_hover_text(technique.description)
+                                .checkbox(&mut technique.visible, technique.id)
+                                .on_hover_text(format!(
+                                    "{} — {}",
+                                    technique.name, technique.description
+                                ))
                                 .changed();
                             if changed && technique.visible {
                                 technique.build_error = None;
@@ -505,8 +577,9 @@ fn render_panel(
     navigation: &mut ViewNavigation,
     light_background: bool,
 ) {
-    ui.heading(technique.name)
-        .on_hover_text(technique.description);
+    ui.heading(technique.id)
+        .on_hover_text(format!("{} — {}", technique.name, technique.description));
+    ui.small(technique.name);
     let render_size = egui::vec2(
         ui.available_width().max(1.0),
         (ui.available_height() - 112.0).max(120.0),
@@ -598,7 +671,10 @@ fn render_panel(
                     geometry.gl.depth_mask(true);
                     geometry.gl.disable(glow::DEPTH_TEST);
                 }
-                *metrics.lock().expect("metrics lock poisoned") = measured;
+                metrics
+                    .lock()
+                    .expect("metrics lock poisoned")
+                    .record(measured);
             })),
         });
     } else {
@@ -614,11 +690,11 @@ fn render_panel(
         );
     }
 
-    let measured = technique
+    let (measured, average_cpu_submit, average_gpu, timing_samples) = technique
         .metrics
         .lock()
         .expect("metrics lock poisoned")
-        .clone();
+        .snapshot();
     ui.separator();
     ui.small(format!(
         "font prep {:>7.2} ms · scene upload {:>7.2} µs",
@@ -626,9 +702,9 @@ fn render_panel(
         technique.scene_update.as_secs_f64() * 1_000_000.0
     ));
     ui.small(format!(
-        "submit {:>7.2} µs · GPU {}",
-        measured.cpu_submit.as_secs_f64() * 1_000_000.0,
-        measured.gpu_elapsed.map_or_else(
+        "{timing_samples}f/1s avg · submit {:>7.2} µs · GPU {}",
+        average_cpu_submit.as_secs_f64() * 1_000_000.0,
+        average_gpu.map_or_else(
             || "warming up".to_owned(),
             |elapsed| format!("{:.3} ms", elapsed.as_secs_f64() * 1000.0)
         )
@@ -645,8 +721,9 @@ fn render_panel(
 fn technique_registry() -> Vec<TechniqueEntry> {
     let mut result = Vec::new();
     macro_rules! add {
-        ($renderer:ty) => {{
+        ($id:literal, $renderer:ty) => {{
             result.push(TechniqueEntry::new(
+                $id,
                 <$renderer>::info(),
                 |gl, font, layout| {
                     Ok(Box::new(<$renderer>::new(gl, font, layout)?) as Box<dyn Renderer>)
@@ -654,28 +731,28 @@ fn technique_registry() -> Vec<TechniqueEntry> {
             ));
         }};
     }
-    add!(BitmapRenderer);
-    add!(ScaleCacheRenderer);
-    add!(CoveragePyramidRenderer);
-    add!(SummedAreaTableRenderer);
-    add!(SdfRenderer);
-    add!(SdfSatRenderer);
-    add!(PackedSdfSatRenderer);
-    add!(CubicSdfRenderer);
-    add!(GradientSdfRenderer);
-    add!(CurvatureSdfRenderer);
-    add!(SlugRenderer);
-    add!(HybridRenderer);
-    add!(CellAxialRenderer);
-    add!(AdaptiveRenderer);
-    add!(LodRenderer);
-    add!(MeshRenderer);
-    add!(DirectOutlineRenderer);
-    add!(BvhOutlineRenderer);
-    add!(ImplicitQuadraticRenderer);
-    add!(QuadratureImplicitRenderer);
-    add!(StripCellRenderer);
-    add!(ScanlineStripRenderer);
+    add!("bitmap", BitmapRenderer);
+    add!("scale-cache", ScaleCacheRenderer);
+    add!("coverage-pyramid", CoveragePyramidRenderer);
+    add!("summed-area-table", SummedAreaTableRenderer);
+    add!("sdf", SdfRenderer);
+    add!("sdf-sat", SdfSatRenderer);
+    add!("packed-sdf-sat", PackedSdfSatRenderer);
+    add!("cubic-sdf", CubicSdfRenderer);
+    add!("gradient-sdf", GradientSdfRenderer);
+    add!("curvature-sdf", CurvatureSdfRenderer);
+    add!("slug", SlugRenderer);
+    add!("hybrid", HybridRenderer);
+    add!("cell-axial", CellAxialRenderer);
+    add!("adaptive", AdaptiveRenderer);
+    add!("lod", LodRenderer);
+    add!("mesh", MeshRenderer);
+    add!("direct-outline", DirectOutlineRenderer);
+    add!("outline-bvh", BvhOutlineRenderer);
+    add!("implicit-quadratic", ImplicitQuadraticRenderer);
+    add!("implicit-quadrature", QuadratureImplicitRenderer);
+    add!("strip-cells", StripCellRenderer);
+    add!("scanline-strips", ScanlineStripRenderer);
     result
 }
 
@@ -973,6 +1050,31 @@ mod tests {
         assert_eq!(registry.len(), 22);
         assert_eq!(registry.iter().filter(|entry| entry.visible).count(), 2);
         assert!(registry.iter().all(|entry| entry.renderer.is_none()));
+    }
+
+    #[test]
+    fn technique_registry_matches_approach_directories() {
+        let mut registered: Vec<_> = technique_registry()
+            .into_iter()
+            .map(|entry| entry.id.to_owned())
+            .collect();
+        registered.sort();
+        let approaches = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../approaches");
+        let mut directories: Vec<_> = std::fs::read_dir(approaches)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.file_type().unwrap().is_dir())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        directories.sort();
+        assert_eq!(registered, directories);
+    }
+
+    #[test]
+    fn duration_average_uses_all_samples() {
+        let average =
+            average_duration([Duration::from_micros(100), Duration::from_micros(300)].into_iter());
+        assert_eq!(average, Some(Duration::from_micros(200)));
     }
 
     #[test]
