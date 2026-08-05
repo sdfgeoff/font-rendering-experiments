@@ -32,6 +32,7 @@ use scanline_strip_renderer::ScanlineStripRenderer;
 use sdf_renderer::SdfRenderer;
 use sdf_sat_renderer::SdfSatRenderer;
 use slug_renderer::SlugRenderer;
+use strip_cell_renderer::StripCellRenderer;
 use summed_area_table_renderer::SummedAreaTableRenderer;
 use text_render_core::{FontData, GlyphInstance, Layout, LayoutEngine, LayoutOptions, Workload};
 use winit::event_loop::EventLoop;
@@ -282,6 +283,17 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert_gpu_timer(&gl, || {
         scanline_strips.render([WIDTH as f32, HEIGHT as f32])
     });
+
+    let strip_cells = StripCellRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let strip_cell_pixels = render_and_read(&gl, || {
+        strip_cells.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("strip cells", &strip_cell_pixels);
+    assert_gpu_timer(&gl, || strip_cells.render([WIDTH as f32, HEIGHT as f32]));
+    assert!(
+        alpha_mean_absolute_difference(&scanline_pixels, &strip_cell_pixels) < 0.1,
+        "strip-cell programs must preserve scanline-strip coverage for non-overlapping text"
+    );
 
     // A missing or partial texture upload produces a dramatically sparse frame.
     let bitmap_covered = covered_pixel_count(&bitmap_pixels);

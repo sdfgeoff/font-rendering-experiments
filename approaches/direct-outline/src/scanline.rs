@@ -23,13 +23,13 @@ struct MonoSegment {
 }
 
 #[derive(Clone, Copy)]
-struct Strip {
-    left: Segment,
-    right: Segment,
-    y_min: f32,
-    y_max: f32,
-    x_min: f32,
-    x_max: f32,
+pub(super) struct Strip {
+    pub(super) left: Segment,
+    pub(super) right: Segment,
+    pub(super) y_min: f32,
+    pub(super) y_max: f32,
+    pub(super) x_min: f32,
+    pub(super) x_max: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -154,7 +154,7 @@ fn segment_key(segment: Segment) -> [u32; 7] {
     ]
 }
 
-fn build_strips(segments: &[Segment]) -> Vec<Strip> {
+pub(super) fn build_strips(segments: &[Segment]) -> Vec<Strip> {
     let segments = monotonic_segments(segments);
     let mut levels: Vec<f32> = segments.iter().flat_map(|s| [s.y_min, s.y_max]).collect();
     levels.sort_unstable_by(f32::total_cmp);

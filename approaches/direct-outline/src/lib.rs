@@ -19,6 +19,8 @@ mod bvh;
 pub use bvh::BvhOutlineRenderer;
 mod scanline;
 pub use scanline::ScanlineStripRenderer;
+mod programs;
+pub use programs::StripCellRenderer;
 
 #[derive(Clone, Copy)]
 enum Command {

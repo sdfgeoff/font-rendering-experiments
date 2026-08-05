@@ -33,6 +33,7 @@ use scanline_strip_renderer::ScanlineStripRenderer;
 use sdf_renderer::SdfRenderer;
 use sdf_sat_renderer::SdfSatRenderer;
 use slug_renderer::SlugRenderer;
+use strip_cell_renderer::StripCellRenderer;
 use summed_area_table_renderer::SummedAreaTableRenderer;
 use text_render_core::{FontData, FrameMetrics, LayoutEngine, LayoutOptions, Workload};
 use winit::event_loop::EventLoop;
@@ -101,6 +102,9 @@ fn main() -> Result<()> {
     let started = Instant::now();
     let scanline_strips = ScanlineStripRenderer::new(gl.clone(), &font, &layout)?;
     let scanline_strips_build = started.elapsed();
+    let started = Instant::now();
+    let strip_cells = StripCellRenderer::new(gl.clone(), &font, &layout)?;
+    let strip_cells_build = started.elapsed();
     let started = Instant::now();
     let sdf = SdfRenderer::new(gl.clone(), &font, &layout)?;
     let sdf_build = started.elapsed();
@@ -193,6 +197,9 @@ fn main() -> Result<()> {
         benchmark(&gl, "Scanline strips", || {
             scanline_strips.render([WIDTH as f32, HEIGHT as f32])
         }),
+        benchmark(&gl, "Strip cells", || {
+            strip_cells.render([WIDTH as f32, HEIGHT as f32])
+        }),
     ];
 
     println!("Font: {} ({})", font.summary().family, font_path.display());
@@ -256,6 +263,7 @@ fn main() -> Result<()> {
         ("Direct outline", direct_build),
         ("Outline BVH", outline_bvh_build),
         ("Scanline strips", scanline_strips_build),
+        ("Strip cells", strip_cells_build),
         ("SDF atlas", sdf_build),
         ("SDF + SAT atlas", sdf_sat_build),
         ("Packed SDF + SAT", packed_sdf_sat_build),

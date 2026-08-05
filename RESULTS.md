@@ -1,6 +1,6 @@
 # GPU text rendering results
 
-Results captured on 2026-08-04. They are a point-in-time comparison on one GPU, not universal performance claims.
+Results captured on 2026-08-04–05. They are a point-in-time comparison on one GPU, not universal performance claims.
 
 ## Methods compared
 
@@ -22,6 +22,7 @@ Results captured on 2026-08-04. They are a point-in-time comparison on one GPU, 
 16. **Direct outline:** stores original TTF segments in a floating-point texture and evaluates winding and closest quadratic distance directly in each glyph-quad fragment. It has no atlas resolution or tessellation tolerance and submits every glyph in one draw.
 17. **Outline BVH:** a stackless per-glyph hierarchy that jointly prunes curve groups unable to improve closest distance or cross the winding ray. It reproduces direct-outline pixels exactly without a fixed grid.
 18. **Analytic scanline strips:** splits quadratics at vertical extrema and decomposes non-zero-winding interiors into spans bounded by two original curves. Adjacent spans with the same boundaries merge. Each fragment clips the strip to the pixel and applies two-point Gaussian integration to analytic horizontal coverage.
+19. **Random-access strip cells:** stores the same strips once, then maps each glyph fragment through an 8×8 object-space grid to a local strip-index program. It emits one complete glyph alpha from one bounding-box quad, so normal source-over blending replaces additive per-strip compositing. This adapts the cell-program structure of [Nehab and Hoppe](https://www.microsoft.com/en-us/research/publication/random-access-rendering-of-general-vector-graphics/) to analytic span integrals.
 
 ## Large-text benchmark
 
@@ -60,6 +61,7 @@ Configuration:
 | Direct outline (2026-08-05) | 6.969 ms | 7.004 ms | 0.012 ms | 230.4 KiB | 1 | 15,680 |
 | Outline BVH (2026-08-05) | 11.917 ms | 11.998 ms | 0.010 ms | 278.4 KiB | 1 | 15,680 |
 | **Scanline strips (2026-08-05)** | **1.034 ms** | **1.053 ms** | **0.009 ms** | **154.5 KiB** | **24** | **211,280** |
+| Strip cells (2026-08-05) | 2.529 ms | 2.578 ms | 0.006 ms | 475.1 KiB | 1 | 15,680 |
 
 One-time renderer construction is measured separately from frame submission:
 
@@ -81,6 +83,7 @@ One-time renderer construction is measured separately from frame submission:
 | Direct outline (2026-08-05) | 0.815 ms |
 | Outline BVH (2026-08-05) | 0.621 ms |
 | Scanline strips (2026-08-05) | 0.729 ms |
+| Strip cells (2026-08-05) | 6.604 ms |
 
 The continuous SDF builder uses scanline winding and spatially binned distance
 candidates. It does not run during `render()`, and layout changes containing
@@ -107,6 +110,7 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 14. A conventional stackless BVH is not that acceleration: it costs 11.917 ms on ordinary DejaVu versus 7.000 ms brute force, and 173.106 ms on Rubik Dirt versus 149.989 ms. Even with 22,032 unique rough-font segments, divergent traversal and node traffic outweigh curve pruning. The BVH remains useful as a precise negative boundary.
 15. Analytic scanline strips are the strongest new single representation. They beat the mesh's quality at 8 px and magnification, cut ordinary dense triangles by 92.7%, halve VRAM, build in under a millisecond, and render 39% faster. Unlike an atlas, their curve boundaries do not lose precision when enlarged beyond the screen.
 16. Their remaining complexity failure is Rubik Dirt: 12.8 million repeated strip triangles cost 36.2 ms versus mesh's 13.3 ms. Exact merging improved the initial strip result from 41.3 million triangles and 110 ms, but a better repeated-geometry batching strategy is still needed for pathological outlines.
+17. Random-access strip cells remove the geometry explosion but not the work. Ordinary geometry falls from 211,280 to 15,680 triangles and 24 draws become one, yet cell-program traversal costs 2.529 ms and 475.1 KiB versus 0.973 ms and 154.5 KiB for geometry-driven strips in the paired run. On Rubik Dirt it costs 62.918 ms and 3,764.8 KiB versus strips at 37.200 ms and 1,850.5 KiB. Broad filled spans duplicate indices across cells, while divergent loops and texture indirection outweigh rasterization savings.
 
 ## Practical selection
 
@@ -171,6 +175,7 @@ analytic coverage.
 | Tessellated mesh | 0.746 ms | 0.763 ms | 388.0 KiB | 24 |
 | Direct outline (2026-08-05) | 5.051 ms | 5.109 ms | 230.4 KiB | 1 |
 | Scanline strips (2026-08-05) | 0.986 ms | 1.017 ms | 154.5 KiB | 24 |
+| Strip cells (2026-08-05) | 2.235 ms | 2.306 ms | 495.5 KiB | 1 |
 
 The small tier deliberately spends about 2.7 ms more than SDF on this dense
 stress case. This reflects visual inspection: local stroke and edge errors are
@@ -242,6 +247,7 @@ tiny analytic tier, 220 to SDF, and 88 to the large analytic tier.
 | Direct outline (2026-08-05) | 4.436 ms | 4.484 ms | 42.7 KiB | 1 |
 | Outline BVH (2026-08-05) | 6.970 ms | 7.134 ms | 106.7 KiB | 1 |
 | **Scanline strips (2026-08-05)** | **0.103 ms** | **0.104 ms** | **70.1 KiB** | **37** |
+| Strip cells (2026-08-05) | 0.780 ms | 0.798 ms | 247.9 KiB | 1 |
 
 The SDF-only row is fastest but remains finite-resolution at 256 px and 1,024
 px. LOD is 2.5× faster than analytic-only rendering for this mixed workload,
@@ -273,6 +279,7 @@ The suite verifies:
 8. The same routing checks cover Rubik Dirt, IPA Gothic, serif italic, script, and blackletter fonts.
 9. Compound TrueType outlines are exercised with `Å`, and exact line/quadratic contour closure is unit-tested.
 10. Gradient SDF preserves the counter of `O`; magnification diagnostics remain reported without asserting the formerly biased always-better claim.
+11. Random-access strip-cell output stays within 0.1 mean alpha levels of geometry-driven strips on the non-overlapping size ladder, while using a single source-over glyph draw.
 11. Coverage-pyramid tests use cropped MAE and maximum local error at 4, 6, 8, and 10 px, require aggregate improvement over bitmap and SDF, preserve `O`, and render complex CJK and rough decorative outlines.
 12. Tessellated mesh tests run against an 8-sample pbuffer, preserve `O`, cover complex CJK and rough decorative outlines, and report tiny and magnified CPU-reference error.
 13. Summed Area Table must improve aggregate maximum local error over the coverage pyramid, while preserving holes and rendering complex CJK and rough decorative outlines.

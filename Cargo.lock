@@ -2542,6 +2542,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6637bab7722d379c8b41ba849228d680cc12d0a45ba1fa2b48f2a30577a06731"
 
 [[package]]
+name = "strip-cell-renderer"
+version = "0.1.0"
+dependencies = [
+ "direct-outline-renderer",
+]
+
+[[package]]
 name = "summed-area-table-renderer"
 version = "0.1.0"
 dependencies = [
@@ -2618,6 +2625,7 @@ dependencies = [
  "sdf-renderer",
  "sdf-sat-renderer",
  "slug-renderer",
+ "strip-cell-renderer",
  "summed-area-table-renderer",
  "text-render-core",
  "ttf-parser",
