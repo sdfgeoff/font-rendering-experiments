@@ -2,6 +2,8 @@
 pub enum WorkloadKind {
     SizeLadder,
     LoremIpsum,
+    Rotation2D,
+    Perspective3D,
 }
 
 #[derive(Clone, Debug)]
@@ -50,6 +52,29 @@ impl Workload {
             runs: vec![TextRun {
                 text: PARAGRAPH.repeat(paragraphs),
                 px,
+            }],
+        }
+    }
+
+    pub fn rotation_test() -> Self {
+        Self {
+            name: "2D rotation test",
+            kind: WorkloadKind::Rotation2D,
+            runs: vec![TextRun {
+                text: "Rotated quadratic text\nThin strokes · counters · curves\nSphinx of black quartz 0123456789".to_owned(),
+                px: 48.0,
+            }],
+        }
+    }
+
+    pub fn perspective_test() -> Self {
+        Self {
+            name: "3D perspective test",
+            kind: WorkloadKind::Perspective3D,
+            runs: vec![TextRun {
+                text: "Perspective text plane\nNear edge / far edge\nHamburgefontsiv 0123456789"
+                    .to_owned(),
+                px: 52.0,
             }],
         }
     }

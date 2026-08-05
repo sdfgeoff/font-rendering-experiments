@@ -29,9 +29,11 @@ summed-area-table-renderer = { path = "../approaches/summed-area-table" }
 lod-renderer = { path = "../approaches/lod" }
 mesh-renderer = { path = "../approaches/mesh" }
 packed-sdf-sat-renderer = { path = "../approaches/packed-sdf-sat" }
+projective-strip-renderer = { path = "../approaches/projective-strips" }
 sdf-renderer = { path = "../approaches/sdf" }
 sdf-sat-renderer = { path = "../approaches/sdf-sat" }
 scanline-strip-renderer = { path = "../approaches/scanline-strips" }
+scale-cache-renderer = { path = "../approaches/scale-cache" }
 strip-cell-renderer = { path = "../approaches/strip-cells" }
 slug-renderer = { path = "../approaches/slug" }
 text-render-core = { path = "../crates/text-render-core" }

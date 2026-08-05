@@ -326,8 +326,8 @@ alpha = area * verticalScale;</pre>
       <div class="shell">
         <div class="section-head"><div class="label">06 / Rotation</div><h2>Does it work when the text is not axis-aligned?</h2></div>
         <div class="answer">
-          <article><span class="chip">Current code</span><h3>No—not correctly yet.</h3><p>The implemented shader assumes uniform axis-aligned scale. It treats a screen pixel as an axis-aligned square in glyph space and integrates horizontal spans. Simply rotating the strip boxes would give the wrong filter footprint.</p></article>
-          <article><span class="chip">Technique</span><h3>Yes—with a generalized integrator.</h3><p>Under an affine transform, the original quadratics remain quadratics and each strip remains a valid curved region. Map the screen pixel back through the inverse transform, then integrate its parallelogram intersection with that region.</p></article>
+          <article><span class="chip">Current code</span><h3>Yes, through a renderer-style 3D path.</h3><p>The transform experiment submits one bounding-box quad per glyph, then applies model, camera-view, and perspective-projection matrices. Perspective-correct glyph coordinates let each fragment test a 4 × 4 screen-space sample pattern against the original strips.</p></article>
+          <article><span class="chip">Analytic extension</span><h3>A generalized integrator could go further.</h3><p>Under an affine transform, the original quadratics remain quadratics and each strip remains a valid curved region. Mapping the pixel footprint back and integrating its parallelogram intersection would replace fixed supersampling with analytic coverage.</p></article>
         </div>
         <div class="rotation-grid" style="margin-top:58px">
           <div>
@@ -380,7 +380,7 @@ alpha = area * verticalScale;</pre>
           <article><span class="step-no">01</span><h3>Detailed fonts</h3><p>Rough outlines create many strips. Rubik Dirt reaches 12.8 million repeated triangles and roughly 36 ms.</p></article>
           <article><span class="step-no">02</span><h3>Overlapping glyphs</h3><p>Per-strip additive blending can overestimate partially covered edges when separate glyph instances overlap.</p></article>
           <article><span class="step-no">03</span><h3>Intersections</h3><p>Pathological self-intersections may need curve–curve intersection y levels to guarantee stable ordering throughout a slab.</p></article>
-          <article><span class="step-no">04</span><h3>Transforms</h3><p>The current shader supports axis-aligned uniform scale only. Rotation and perspective need the footprint work described above.</p></article>
+          <article><span class="step-no">04</span><h3>Transform cost</h3><p>The projective prototype handles rotation and perspective robustly with 16 tests per fragment. Exact parallelogram–strip integration remains future work.</p></article>
         </div>
       </div>
     </section>

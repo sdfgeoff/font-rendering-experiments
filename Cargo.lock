@@ -2142,6 +2142,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
+name = "projective-strip-renderer"
+version = "0.1.0"
+dependencies = [
+ "direct-outline-renderer",
+]
+
+[[package]]
 name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2292,6 +2299,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
 dependencies = [
  "winapi-util",
+]
+
+[[package]]
+name = "scale-cache-renderer"
+version = "0.1.0"
+dependencies = [
+ "bitmap-renderer",
 ]
 
 [[package]]
@@ -2629,6 +2643,8 @@ dependencies = [
  "mesh-renderer",
  "outline-bvh-renderer",
  "packed-sdf-sat-renderer",
+ "projective-strip-renderer",
+ "scale-cache-renderer",
  "scanline-strip-renderer",
  "sdf-renderer",
  "sdf-sat-renderer",

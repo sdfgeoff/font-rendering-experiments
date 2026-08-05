@@ -381,8 +381,12 @@ impl SlugRenderer {
                     .uniform_2_f32(Some(&location), viewport_points[0], viewport_points[1]);
             }
             self.gl.enable(glow::BLEND);
-            self.gl
-                .blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+            self.gl.blend_func_separate(
+                glow::SRC_ALPHA,
+                glow::ONE_MINUS_SRC_ALPHA,
+                glow::ONE,
+                glow::ONE_MINUS_SRC_ALPHA,
+            );
             self.gl
                 .draw_arrays_instanced(glow::TRIANGLES, 0, 6, self.instances.len() as i32);
             self.gl.active_texture(glow::TEXTURE0);

@@ -15,12 +15,15 @@ use hybrid_renderer::HybridRenderer;
 use implicit_quadratic_renderer::ImplicitQuadraticRenderer;
 use lod_renderer::LodRenderer;
 use mesh_renderer::MeshRenderer;
+use projective_strip_renderer::ProjectiveStripRenderer;
 use scanline_strip_renderer::ScanlineStripRenderer;
 use sdf_renderer::SdfRenderer;
 use sdf_sat_renderer::SdfSatRenderer;
 use slug_renderer::SlugRenderer;
 use summed_area_table_renderer::SummedAreaTableRenderer;
-use text_render_core::{FontData, FrameMetrics, Layout, LayoutEngine, LayoutOptions, Workload};
+use text_render_core::{
+    FontData, FrameMetrics, Layout, LayoutEngine, LayoutOptions, Workload, WorkloadKind,
+};
 
 const DEFAULT_FONT_CANDIDATES: &[&str] = &[
     "/usr/share/fonts/TTF/DejaVuSans.ttf",
@@ -80,11 +83,11 @@ struct LabApp {
     font_path: PathBuf,
     font: FontData,
     workload_index: usize,
-    workloads: [Workload; 2],
+    workloads: [Workload; 4],
     layout: Layout,
     layout_micros: u128,
     scale: f32,
-    visible_renderers: [bool; 14],
+    visible_renderers: [bool; 15],
     font_status: Option<String>,
     bitmap: Arc<Mutex<BitmapRenderer>>,
     bitmap_metrics: Arc<Mutex<FrameMetrics>>,
@@ -96,6 +99,8 @@ struct LabApp {
     implicit_metrics: Arc<Mutex<FrameMetrics>>,
     scanline_strips: Arc<Mutex<ScanlineStripRenderer>>,
     scanline_strips_metrics: Arc<Mutex<FrameMetrics>>,
+    projective_strips: Arc<Mutex<ProjectiveStripRenderer>>,
+    projective_strips_metrics: Arc<Mutex<FrameMetrics>>,
     summed_area_table: Arc<Mutex<SummedAreaTableRenderer>>,
     sat_metrics: Arc<Mutex<FrameMetrics>>,
     sdf: Arc<Mutex<SdfRenderer>>,
@@ -134,7 +139,12 @@ impl LabApp {
                 gl.get_parameter_string(glow::SHADING_LANGUAGE_VERSION)
             )
         };
-        let workloads = [Workload::size_ladder(), Workload::lorem(40, 16.0)];
+        let workloads = [
+            Workload::size_ladder(),
+            Workload::lorem(40, 16.0),
+            Workload::rotation_test(),
+            Workload::perspective_test(),
+        ];
         let (layout, layout_micros) = build_layout(&font, &workloads[0]);
         let bitmap = Arc::new(Mutex::new(BitmapRenderer::new(gl.clone(), &font, &layout)?));
         let pyramid = Arc::new(Mutex::new(CoveragePyramidRenderer::new(
@@ -149,6 +159,11 @@ impl LabApp {
             &layout,
         )?));
         let scanline_strips = Arc::new(Mutex::new(ScanlineStripRenderer::new(
+            gl.clone(),
+            &font,
+            &layout,
+        )?));
+        let projective_strips = Arc::new(Mutex::new(ProjectiveStripRenderer::new(
             gl.clone(),
             &font,
             &layout,
@@ -192,7 +207,7 @@ impl LabApp {
             // outlines can make them too expensive to enable by default.
             visible_renderers: [
                 true, true, false, false, false, true, false, false, false, false, false, false,
-                false, true,
+                false, true, false,
             ],
             font_status: None,
             bitmap,
@@ -205,6 +220,8 @@ impl LabApp {
             implicit_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
             scanline_strips,
             scanline_strips_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
+            projective_strips,
+            projective_strips_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
             summed_area_table,
             sat_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
             sdf,
@@ -229,6 +246,10 @@ impl LabApp {
     fn select_workload(&mut self, index: usize) {
         if self.workload_index != index {
             self.workload_index = index;
+            if index >= 2 {
+                self.visible_renderers.fill(false);
+                self.visible_renderers[14] = true;
+            }
             self.rebuild_layout();
         }
     }
@@ -259,6 +280,11 @@ impl LabApp {
         self.scanline_strips
             .lock()
             .expect("scanline-strip renderer lock poisoned")
+            .prepare(&self.font, &self.layout)
+            .expect("validated font should remain renderable");
+        self.projective_strips
+            .lock()
+            .expect("projective-strip renderer lock poisoned")
             .prepare(&self.font, &self.layout)
             .expect("validated font should remain renderable");
         self.summed_area_table
@@ -317,6 +343,7 @@ impl LabApp {
         let mesh = MeshRenderer::new(self.gl.clone(), &font, &layout)?;
         let implicit = ImplicitQuadraticRenderer::new(self.gl.clone(), &font, &layout)?;
         let scanline_strips = ScanlineStripRenderer::new(self.gl.clone(), &font, &layout)?;
+        let projective_strips = ProjectiveStripRenderer::new(self.gl.clone(), &font, &layout)?;
         let summed_area_table = SummedAreaTableRenderer::new(self.gl.clone(), &font, &layout)?;
         let sdf = SdfRenderer::new(self.gl.clone(), &font, &layout)?;
         let sdf_sat = SdfSatRenderer::new(self.gl.clone(), &font, &layout)?;
@@ -335,6 +362,7 @@ impl LabApp {
         self.mesh = Arc::new(Mutex::new(mesh));
         self.implicit = Arc::new(Mutex::new(implicit));
         self.scanline_strips = Arc::new(Mutex::new(scanline_strips));
+        self.projective_strips = Arc::new(Mutex::new(projective_strips));
         self.summed_area_table = Arc::new(Mutex::new(summed_area_table));
         self.sdf = Arc::new(Mutex::new(sdf));
         self.sdf_sat = Arc::new(Mutex::new(sdf_sat));
@@ -349,6 +377,7 @@ impl LabApp {
         self.mesh_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.implicit_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.scanline_strips_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
+        self.projective_strips_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.sat_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.sdf_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
         self.sdf_sat_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
@@ -364,7 +393,14 @@ impl LabApp {
 
 fn build_layout(font: &FontData, workload: &Workload) -> (Layout, u128) {
     let started = Instant::now();
-    let layout = LayoutEngine.layout(font, workload, LayoutOptions::default());
+    let options = match workload.kind {
+        WorkloadKind::Rotation2D | WorkloadKind::Perspective3D => LayoutOptions {
+            max_width: 560.0,
+            ..LayoutOptions::default()
+        },
+        _ => LayoutOptions::default(),
+    };
+    let layout = LayoutEngine.layout(font, workload, options);
     (layout, started.elapsed().as_micros())
 }
 
@@ -435,6 +471,7 @@ impl eframe::App for LabApp {
                 ui.checkbox(&mut self.visible_renderers[8], "Tessellated mesh");
                 ui.checkbox(&mut self.visible_renderers[11], "Implicit quadratics");
                 ui.checkbox(&mut self.visible_renderers[13], "Scanline strips");
+                ui.checkbox(&mut self.visible_renderers[14], "3D projective strips");
                 ui.checkbox(&mut self.visible_renderers[9], "Summed Area Table");
                 ui.separator();
                 ui.heading("Current input");
@@ -509,6 +546,18 @@ impl eframe::App for LabApp {
                             self.scanline_strips.clone(),
                             self.scanline_strips_metrics.clone(),
                             None,
+                            |renderer, viewport| renderer.render(viewport),
+                        );
+                        column += 1;
+                    }
+                    if self.visible_renderers[14] {
+                        renderer_panel(
+                            &mut renderers[column],
+                            "3D projective strips",
+                            ProjectiveStripRenderer::info().description,
+                            self.projective_strips.clone(),
+                            self.projective_strips_metrics.clone(),
+                            Some("one instanced quad per glyph · model/view/projection".to_owned()),
                             |renderer, viewport| renderer.render(viewport),
                         );
                         column += 1;

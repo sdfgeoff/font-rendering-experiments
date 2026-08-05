@@ -30,6 +30,7 @@ use lod_renderer::LodRenderer;
 use mesh_renderer::MeshRenderer;
 use outline_bvh_renderer::BvhOutlineRenderer;
 use packed_sdf_sat_renderer::PackedSdfSatRenderer;
+use scale_cache_renderer::ScaleCacheRenderer;
 use scanline_strip_renderer::ScanlineStripRenderer;
 use sdf_renderer::SdfRenderer;
 use sdf_sat_renderer::SdfSatRenderer;
@@ -82,6 +83,9 @@ fn main() -> Result<()> {
     let started = Instant::now();
     let bitmap = BitmapRenderer::new(gl.clone(), &font, &layout)?;
     let bitmap_build = started.elapsed();
+    let started = Instant::now();
+    let scale_cache = ScaleCacheRenderer::new(gl.clone(), &font, &layout)?;
+    let scale_cache_build = started.elapsed();
     let started = Instant::now();
     let pyramid = CoveragePyramidRenderer::new(gl.clone(), &font, &layout)?;
     let pyramid_build = started.elapsed();
@@ -146,6 +150,9 @@ fn main() -> Result<()> {
     let results = [
         benchmark(&gl, "Bitmap atlas", || {
             bitmap.render([WIDTH as f32, HEIGHT as f32])
+        }),
+        benchmark(&gl, "Scale-keyed raster cache", || {
+            scale_cache.render([WIDTH as f32, HEIGHT as f32])
         }),
         benchmark(&gl, "Coverage pyramid", || {
             pyramid.render([WIDTH as f32, HEIGHT as f32])
@@ -263,6 +270,7 @@ fn main() -> Result<()> {
     println!("|---|---:|");
     for (name, elapsed) in [
         ("Bitmap atlas", bitmap_build),
+        ("Scale-keyed raster cache", scale_cache_build),
         ("Coverage pyramid", pyramid_build),
         ("Summed Area Table", sat_build),
         ("Tessellated mesh", mesh_build),

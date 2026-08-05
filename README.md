@@ -33,6 +33,7 @@ See [test-fonts/](test-fonts/) for the redistributable font corpus, including ro
 19. `approaches/scanline-strips`: splits outlines into vertically monotone curve pairs and renders analytic interior strips. Exact vertical clipping plus two-point Gaussian integration gives the best measured tiny and magnified quality, while merged strips use far fewer triangles than tessellated meshes. It is exposed in the GUI as the leading all-scale vector candidate.
 20. `approaches/strip-cells`: a random-access program experiment over the same analytic strips. One glyph quad selects an 8×8 cell-local strip list, fixing per-strip overlap compositing and reducing the ordinary workload to one draw and 15,680 triangles. Indirection, repeated indices, and divergent fragment loops make it slower and larger than geometry-driven strips, so it is retained as a measured negative result.
 21. `approaches/implicit-quadrature`: evaluates the sparse implicit curve-correction shader at a 4×4 subpixel quadrature. Concentrating extra arithmetic on boundaries costs essentially nothing on the dense benchmark, but does not improve the independent-reference error because chord coverage and multi-pass correction composition dominate. It is retained as a negative result.
+22. `approaches/projective-strips`: the transformed-text extension of scanline strips. It follows a conventional 3D renderer layout—one instanced bounding-box quad per glyph, model/view/projection matrices, and perspective-correct glyph coordinates—then evaluates a 4×4 screen-space footprint against the glyph's analytic strips in one draw.
 
 The comparison shell loads a TTF, builds deterministic size-ladder and large Lorem Ipsum workloads, initializes a `glow` OpenGL context, and reports the GL implementation plus common input metrics.
 
@@ -50,7 +51,7 @@ cargo run --release -p text-render-lab --bin benchmark -- 'test-fonts/DancingScr
 
 The default font search covers common Linux, macOS, and Windows locations.
 
-The application shows enabled approaches side-by-side. Bitmap and SDF start enabled; the more expensive analytic renderers are opt-in. Controls select the size-ladder or large Lorem workload, scale the complete workload from 0.25× through 4×, and toggle individual renderers. Drop a `.ttf` file onto the window to rebuild every renderer from that font.
+The application shows enabled approaches side-by-side. Bitmap and SDF start enabled; the more expensive analytic renderers are opt-in. Controls include the size ladder, large Lorem workload, 2D rotation, and a camera-projected 3D text plane. Selecting either transformed case isolates the projective-strip renderer. The complete workload scales from 0.25× through 4×. Drop a `.ttf` file onto the window to rebuild every renderer from that font.
 
 ## Measurement contract
 

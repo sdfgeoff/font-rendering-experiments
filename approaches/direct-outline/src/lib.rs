@@ -21,6 +21,8 @@ mod scanline;
 pub use scanline::ScanlineStripRenderer;
 mod programs;
 pub use programs::StripCellRenderer;
+mod projective;
+pub use projective::ProjectiveStripRenderer;
 
 #[derive(Clone, Copy)]
 enum Command {

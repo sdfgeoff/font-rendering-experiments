@@ -18,6 +18,9 @@ use text_render_core::{
     FontData, FrameMetrics, Layout, RendererInfo, ResourceKind, ResourceLedger,
 };
 
+mod scale_cache;
+pub use scale_cache::ScaleCacheRenderer;
+
 const BITMAP_DESIGN_PX: f32 = 48.0;
 const BITMAP_ATLAS_WIDTH: usize = 1024;
 const PYRAMID_DESIGN_PX: f32 = 192.0;
@@ -336,8 +339,12 @@ impl BitmapRenderer {
                     .uniform_2_f32(Some(&location), viewport_points[0], viewport_points[1]);
             }
             self.gl.enable(glow::BLEND);
-            self.gl
-                .blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+            self.gl.blend_func_separate(
+                glow::SRC_ALPHA,
+                glow::ONE_MINUS_SRC_ALPHA,
+                glow::ONE,
+                glow::ONE_MINUS_SRC_ALPHA,
+            );
             self.gl
                 .draw_arrays_instanced(glow::TRIANGLES, 0, 6, self.instances.len() as i32);
         }

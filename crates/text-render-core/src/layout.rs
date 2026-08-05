@@ -16,6 +16,20 @@ pub struct Layout {
     pub width: f32,
     pub height: f32,
     pub missing_glyphs: usize,
+    pub transform: LayoutTransform,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum LayoutTransform {
+    #[default]
+    Identity,
+    Rotation2D {
+        radians: f32,
+    },
+    Perspective3D {
+        pitch_radians: f32,
+        yaw_radians: f32,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -85,6 +99,16 @@ impl LayoutEngine {
         }
         result.width = max_x;
         result.height = baseline_y + options.origin[1];
+        result.transform = match workload.kind {
+            crate::WorkloadKind::Rotation2D => LayoutTransform::Rotation2D {
+                radians: 28.0_f32.to_radians(),
+            },
+            crate::WorkloadKind::Perspective3D => LayoutTransform::Perspective3D {
+                pitch_radians: -24.0_f32.to_radians(),
+                yaw_radians: 38.0_f32.to_radians(),
+            },
+            _ => LayoutTransform::Identity,
+        };
         result
     }
 }

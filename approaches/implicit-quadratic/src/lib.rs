@@ -533,8 +533,7 @@ impl ImplicitQuadraticRenderer {
             self.draw_pass(|r| (r.add_start, r.add_count));
             self.gl.blend_func(glow::ZERO, glow::ONE_MINUS_SRC_ALPHA);
             self.draw_pass(|r| (r.subtract_start, r.subtract_count));
-            self.gl
-                .blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+            self.gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
             self.gl.use_program(Some(self.line_add_program));
             set_viewport(&self.gl, self.line_add_program, viewport);
             self.draw_pass(|r| (r.line_add_start, r.line_add_count));
@@ -542,8 +541,7 @@ impl ImplicitQuadraticRenderer {
             self.gl.use_program(Some(self.line_subtract_program));
             set_viewport(&self.gl, self.line_subtract_program, viewport);
             self.draw_pass(|r| (r.line_subtract_start, r.line_subtract_count));
-            self.gl
-                .blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+            self.gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
         }
         timer.end();
         let triangles = self

@@ -382,8 +382,12 @@ impl MeshRenderer {
             // boundary. Opaque fill keeps the glyph interior stable.
             self.gl.enable(glow::MULTISAMPLE);
             self.gl.enable(glow::BLEND);
-            self.gl
-                .blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+            self.gl.blend_func_separate(
+                glow::SRC_ALPHA,
+                glow::ONE_MINUS_SRC_ALPHA,
+                glow::ONE,
+                glow::ONE_MINUS_SRC_ALPHA,
+            );
             self.gl
                 .bind_buffer(glow::ARRAY_BUFFER, Some(self.instance_buffer));
             for draw in &self.draws {
