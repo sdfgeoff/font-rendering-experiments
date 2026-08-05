@@ -85,6 +85,7 @@ struct TechniqueEntry {
     id: &'static str,
     name: &'static str,
     description: &'static str,
+    summary: &'static str,
     visible: bool,
     factory: RendererFactory,
     renderer: Option<Arc<Mutex<Box<dyn Renderer>>>>,
@@ -183,6 +184,7 @@ impl TechniqueEntry {
             id,
             name: info.name,
             description: info.description,
+            summary: approach_summary(id),
             visible: matches!(id, "sdf" | "scanline-strips"),
             factory,
             renderer: None,
@@ -582,7 +584,7 @@ fn render_panel(
     ui.small(technique.name);
     let render_size = egui::vec2(
         ui.available_width().max(1.0),
-        (ui.available_height() - 112.0).max(120.0),
+        (ui.available_height() - 205.0).max(120.0),
     );
     let (rect, response) = ui.allocate_exact_size(render_size, egui::Sense::drag());
     if response.dragged() {
@@ -690,12 +692,13 @@ fn render_panel(
         );
     }
 
+    ui.separator();
+    ui.small(technique.summary);
     let (measured, average_cpu_submit, average_gpu, timing_samples) = technique
         .metrics
         .lock()
         .expect("metrics lock poisoned")
         .snapshot();
-    ui.separator();
     ui.small(format!(
         "font prep {:>7.2} ms · scene upload {:>7.2} µs",
         technique.font_prepare.as_secs_f64() * 1000.0,
@@ -716,6 +719,78 @@ fn render_panel(
         measured.triangles,
         measured.gpu_bytes as f64 / 1024.0
     ));
+}
+
+fn approach_summary(id: &str) -> &'static str {
+    match id {
+        "bitmap" => {
+            "Rasterizes each glyph once into a grayscale coverage atlas. Glyph quads sample that fixed-resolution image, making it fast but increasingly blurry when enlarged."
+        }
+        "scale-cache" => {
+            "Rasterizes glyphs at several requested display scales and caches the results. It avoids stretching one bitmap across every size, trading sharper output for cache memory and regeneration work."
+        }
+        "coverage-pyramid" => {
+            "Stores ordinary glyph coverage together with a complete mip pyramid. Trilinear sampling selects prefiltered coverage for small text, while magnification remains limited by the source bitmap."
+        }
+        "summed-area-table" => {
+            "Stores a two-dimensional prefix sum of glyph coverage. Four texture reads integrate an axis-aligned source rectangle, giving accurate reduction across arbitrary minification ratios."
+        }
+        "sdf" => {
+            "Stores signed distance to the original outline in a single-channel atlas. A derivative-scaled threshold reconstructs the edge cheaply, although fine features can be lost during strong minification."
+        }
+        "sdf-sat" => {
+            "Packs an SDF and a coverage Summed Area Table into one spatial atlas. The shader uses SDF reconstruction for enlargement and switches to integrated coverage for reduction."
+        }
+        "packed-sdf-sat" => {
+            "Combines half-float SDF data with a split high/low SAT encoding in one RGB texture. It reduces storage relative to the spatial SDF+SAT representation at the cost of extra decoding work."
+        }
+        "cubic-sdf" => {
+            "Prefilters the scalar distance atlas into cubic B-spline coefficients. Four filtered reads reconstruct a smoother distance surface during magnification without adding another atlas channel."
+        }
+        "gradient-sdf" => {
+            "Adds the closest-edge gradient direction beside each scalar distance sample. The shader reconstructs a local tangent plane, improving enlarged curves and corners over bilinear distance interpolation."
+        }
+        "curvature-sdf" => {
+            "Estimates second-order distance variation from neighbouring gradient directions. It explores curvature-aware reconstruction, but its extra samples can amplify direction discontinuities."
+        }
+        "slug" => {
+            "Partitions original outline curves into horizontal and vertical bands. Fragments inspect nearby curves and analytically estimate pixel coverage using the Slug-style two-axis formulation."
+        }
+        "hybrid" => {
+            "Builds a compact cell grid containing winding state and nearby curve lists. Interior cells resolve immediately, while boundary cells evaluate only the locally relevant original curves."
+        }
+        "cell-axial" => {
+            "Uses the hybrid cell grid to seed horizontal and vertical analytic coverage integrals. This preserves original curves but performs more boundary work than the simpler cell-seeded method."
+        }
+        "adaptive" => {
+            "Uses Slug-style analytic curve bands with band counts selected for each glyph. More detailed outlines receive finer partitions to limit the number of candidate curves per fragment."
+        }
+        "lod" => {
+            "Chooses between adaptive analytic coverage and an SDF according to projected glyph size. Analytic paths handle tiny and extreme scales, while the SDF covers the common middle range."
+        }
+        "mesh" => {
+            "Tessellates each outline into cached fill triangles and analytic fringe geometry. It is atlas-free and transform-friendly, but complex glyphs require many vertices and draw submissions."
+        }
+        "direct-outline" => {
+            "Stores the original line and quadratic segments and searches them directly in each glyph-quad fragment. It is accurate and simple to prepare, but dense text makes the brute-force fragment loop expensive."
+        }
+        "outline-bvh" => {
+            "Organizes direct-outline segments into a stackless bounding-volume hierarchy. The hierarchy rejects distant curves, although divergent traversal and extra fetches can outweigh that reduction."
+        }
+        "implicit-quadratic" => {
+            "Fills chord-based outline geometry and applies sparse implicit Bézier correction triangles at curved boundaries. Analytic line fringes provide antialiasing without an atlas or MSAA."
+        }
+        "implicit-quadrature" => {
+            "Evaluates the implicit quadratic boundary correction at a 4×4 subpixel pattern. It spends extra arithmetic only around curves, testing whether denser integration improves the base implicit mesh."
+        }
+        "strip-cells" => {
+            "Indexes analytic scanline strips through an 8×8 cell program for each glyph. A fragment visits only strips referenced by its cell, avoiding separate strip geometry and overlap compositing."
+        }
+        "scanline-strips" => {
+            "Decomposes each outline into horizontal interiors bounded by original curves. One transformed glyph quad evaluates those strips with a screen-space sample pattern, supporting rotation and perspective without a raster atlas."
+        }
+        _ => "No technique summary is available.",
+    }
 }
 
 fn technique_registry() -> Vec<TechniqueEntry> {
@@ -1068,6 +1143,17 @@ mod tests {
             .collect();
         directories.sort();
         assert_eq!(registered, directories);
+    }
+
+    #[test]
+    fn every_technique_has_a_multi_sentence_summary() {
+        for technique in technique_registry() {
+            assert!(
+                technique.summary.matches('.').count() >= 2,
+                "{}",
+                technique.id
+            );
+        }
     }
 
     #[test]
