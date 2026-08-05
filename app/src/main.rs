@@ -44,41 +44,48 @@ const DEFAULT_FONT_CANDIDATES: &[&str] = &[
 const MOBY_DICK_EXCERPT: &str = include_str!("../assets/moby-dick-loomings.txt");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SceneCase {
-    Flat,
-    Rotation,
-    Perspective,
-    Overlap,
-    Occlusion,
-    Animated,
-    Lorem,
+enum ContentCase {
+    Ascii,
+    MobyDick,
     MultiSize,
 }
 
-impl SceneCase {
-    const ALL: [Self; 8] = [
-        Self::Flat,
-        Self::Rotation,
-        Self::Perspective,
-        Self::Overlap,
-        Self::Occlusion,
-        Self::Animated,
-        Self::Lorem,
-        Self::MultiSize,
-    ];
+impl ContentCase {
+    const ALL: [Self; 3] = [Self::Ascii, Self::MobyDick, Self::MultiSize];
 
     fn name(self) -> &'static str {
         match self {
-            Self::Flat => "Front-facing",
-            Self::Rotation => "Per-glyph 2D rotation",
-            Self::Perspective => "3D perspective plane",
-            Self::Overlap => "Coloured overlap",
-            Self::Occlusion => "Scene occlusion",
-            Self::Animated => "Animated transforms",
-            Self::Lorem => "Lots of text — Moby-Dick",
+            Self::Ascii => "Printable ASCII table",
+            Self::MobyDick => "Moby-Dick pages",
             Self::MultiSize => "Multi-size comparison",
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ViewCase {
+    Front,
+    Perspective,
+}
+
+impl ViewCase {
+    const ALL: [Self; 2] = [Self::Front, Self::Perspective];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Front => "Front-facing",
+            Self::Perspective => "3D perspective plane",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SceneModifiers {
+    per_glyph_rotation: bool,
+    coloured: bool,
+    animated: bool,
+    overlap: bool,
+    occluder: bool,
 }
 
 struct TechniqueEntry {
@@ -258,7 +265,9 @@ struct LabApp {
     preparation_layout: Layout,
     layout: Layout,
     scene: GlyphScene,
-    scene_case: SceneCase,
+    content: ContentCase,
+    view: ViewCase,
+    modifiers: SceneModifiers,
     text_scale: f32,
     light_background: bool,
     navigation: ViewNavigation,
@@ -303,8 +312,11 @@ impl LabApp {
                 gl.get_parameter_string(glow::VERSION)
             )
         };
-        let layout = build_layout(&font, SceneCase::Perspective);
-        let scene = build_scene(&font, &layout, SceneCase::Perspective, 1.0, 0.0, false);
+        let content = ContentCase::Ascii;
+        let view = ViewCase::Front;
+        let modifiers = SceneModifiers::default();
+        let layout = build_layout(&font, content);
+        let scene = build_scene(&font, &layout, content, view, modifiers, 1.0, 0.0, false);
         let preparation_layout = build_preparation_layout(&font);
         let techniques = technique_registry();
         let scene_geometry = Arc::new(SceneGeometry::new(gl.clone())?);
@@ -316,7 +328,9 @@ impl LabApp {
             preparation_layout,
             layout,
             scene,
-            scene_case: SceneCase::Perspective,
+            content,
+            view,
+            modifiers,
             text_scale: 1.0,
             light_background: false,
             navigation: ViewNavigation::default(),
@@ -335,7 +349,9 @@ impl LabApp {
         self.scene = build_scene(
             &self.font,
             &self.layout,
-            self.scene_case,
+            self.content,
+            self.view,
+            self.modifiers,
             self.text_scale,
             self.started.elapsed().as_secs_f32(),
             self.light_background,
@@ -345,18 +361,20 @@ impl LabApp {
     }
 
     fn rebuild_layout(&mut self) {
-        self.layout = build_layout(&self.font, self.scene_case);
+        self.layout = build_layout(&self.font, self.content);
         self.layout_revision = self.layout_revision.wrapping_add(1).max(1);
         self.update_scene();
     }
 
     fn load_font(&mut self, path: PathBuf) -> Result<()> {
         let font = FontData::load(&path, 0)?;
-        let layout = build_layout(&font, self.scene_case);
+        let layout = build_layout(&font, self.content);
         let scene = build_scene(
             &font,
             &layout,
-            self.scene_case,
+            self.content,
+            self.view,
+            self.modifiers,
             self.text_scale,
             self.started.elapsed().as_secs_f32(),
             self.light_background,
@@ -445,7 +463,7 @@ impl eframe::App for LabApp {
             });
         }
 
-        if self.scene_case == SceneCase::Animated {
+        if self.modifiers.animated {
             self.update_scene();
             ui.ctx().request_repaint();
         }
@@ -461,15 +479,37 @@ impl eframe::App for LabApp {
                         ui.heading("3D text bench");
                         ui.small(&self.gl_summary);
                         ui.separator();
-                        ui.heading("Scene");
-                        for case in SceneCase::ALL {
+                        ui.heading("Content");
+                        for content in ContentCase::ALL {
                             if ui
-                                .selectable_label(self.scene_case == case, case.name())
+                                .selectable_label(self.content == content, content.name())
                                 .clicked()
                             {
-                                self.scene_case = case;
+                                self.content = content;
                                 self.rebuild_layout();
                             }
+                        }
+                        ui.separator();
+                        ui.heading("View");
+                        for view in ViewCase::ALL {
+                            if ui
+                                .selectable_label(self.view == view, view.name())
+                                .clicked()
+                            {
+                                self.view = view;
+                                self.update_scene();
+                            }
+                        }
+                        ui.separator();
+                        ui.heading("Modifiers");
+                        let old_modifiers = self.modifiers;
+                        ui.checkbox(&mut self.modifiers.per_glyph_rotation, "Per-glyph rotation");
+                        ui.checkbox(&mut self.modifiers.coloured, "Coloured glyphs");
+                        ui.checkbox(&mut self.modifiers.animated, "Animated transforms");
+                        ui.checkbox(&mut self.modifiers.overlap, "Overlapping glyphs");
+                        ui.checkbox(&mut self.modifiers.occluder, "Scene occluder");
+                        if self.modifiers != old_modifiers {
+                            self.update_scene();
                         }
                         let old_scale = self.text_scale;
                         ui.add(
@@ -535,7 +575,7 @@ impl eframe::App for LabApp {
                 return;
             }
             let visible_count = visible.len();
-            let scene_case = self.scene_case;
+            let occluder = self.modifiers.occluder;
             let geometry = self.scene_geometry.clone();
             let navigation = &mut self.navigation;
             let light_background = self.light_background;
@@ -557,7 +597,7 @@ impl eframe::App for LabApp {
                                     render_panel(
                                         ui,
                                         technique,
-                                        scene_case,
+                                        occluder,
                                         geometry.clone(),
                                         navigation,
                                         light_background,
@@ -574,7 +614,7 @@ impl eframe::App for LabApp {
 fn render_panel(
     ui: &mut egui::Ui,
     technique: &mut TechniqueEntry,
-    scene_case: SceneCase,
+    occluder: bool,
     geometry: Arc<SceneGeometry>,
     navigation: &mut ViewNavigation,
     light_background: bool,
@@ -653,7 +693,7 @@ fn render_panel(
                     geometry.gl.blend_equation(glow::FUNC_ADD);
                     geometry.gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
                 }
-                if scene_case == SceneCase::Occlusion {
+                if occluder {
                     geometry.draw_occluder(camera);
                 }
                 unsafe {
@@ -831,9 +871,17 @@ fn technique_registry() -> Vec<TechniqueEntry> {
     result
 }
 
-fn build_layout(font: &FontData, case: SceneCase) -> Layout {
-    let workload = match case {
-        SceneCase::Lorem => Workload {
+fn build_layout(font: &FontData, content: ContentCase) -> Layout {
+    let workload = match content {
+        ContentCase::Ascii => Workload {
+            name: "Printable ASCII table",
+            kind: WorkloadKind::LoremIpsum,
+            runs: vec![TextRun {
+                text: ascii_table_text(),
+                px: 30.0,
+            }],
+        },
+        ContentCase::MobyDick => Workload {
             name: "Moby-Dick pages",
             kind: WorkloadKind::LoremIpsum,
             runs: vec![TextRun {
@@ -841,7 +889,7 @@ fn build_layout(font: &FontData, case: SceneCase) -> Layout {
                 px: 20.0,
             }],
         },
-        SceneCase::MultiSize => Workload {
+        ContentCase::MultiSize => Workload {
             name: "Multi-size comparison",
             kind: WorkloadKind::SizeLadder,
             runs: [8.0, 10.0, 14.0, 20.0, 28.0, 40.0, 56.0, 80.0]
@@ -852,11 +900,6 @@ fn build_layout(font: &FontData, case: SceneCase) -> Layout {
                 })
                 .collect(),
         },
-        _ => {
-            let mut workload = Workload::lorem(1, 46.0);
-            workload.runs[0].text = "Fancy Fq overlap · Sphinx of black quartz\nPerspective curves 0123456789\nThin strokes · counters · colour".to_owned();
-            workload
-        }
     };
     LayoutEngine.layout(
         font,
@@ -868,9 +911,29 @@ fn build_layout(font: &FontData, case: SceneCase) -> Layout {
     )
 }
 
+fn ascii_table_text() -> String {
+    let mut table = String::from("PRINTABLE ASCII TABLE\n     0 1 2 3 4 5 6 7 8 9 A B C D E F\n");
+    for row in 0x2_u8..=0x7 {
+        table.push_str(&format!("0x{row:X}0 "));
+        for column in 0x0_u8..=0xF {
+            let code = row * 16 + column;
+            if code == 0x20 {
+                table.push_str("  ");
+            } else if code <= 0x7E {
+                table.push(char::from(code));
+                table.push(' ');
+            }
+        }
+        if row != 0x7 {
+            table.push('\n');
+        }
+    }
+    table
+}
+
 fn build_preparation_layout(font: &FontData) -> Layout {
     let mut workload = Workload::lorem(1, 46.0);
-    workload.runs[0].text = "ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz 0123456789\n.,:;!?—·’“” Åßﬁ العربية 日本語".to_owned();
+    workload.runs[0].text = format!("{}\n—·’“” Åßﬁ العربية 日本語", ascii_table_text());
     LayoutEngine.layout(
         font,
         &workload,
@@ -884,13 +947,15 @@ fn build_preparation_layout(font: &FontData) -> Layout {
 fn build_scene(
     font: &FontData,
     layout: &Layout,
-    case: SceneCase,
+    content: ContentCase,
+    view: ViewCase,
+    modifiers: SceneModifiers,
     text_scale: f32,
     time: f32,
     light_background: bool,
 ) -> GlyphScene {
     let units = f32::from(font.summary().units_per_em);
-    let extent = if case == SceneCase::Lorem {
+    let extent = if content == ContentCase::MobyDick {
         layout.width.max(1.0)
     } else {
         layout.width.max(layout.height).max(1.0)
@@ -898,7 +963,7 @@ fn build_scene(
     let world_per_pixel = 2.7 / extent;
     let center = [
         layout.width * 0.5,
-        if case == SceneCase::Lorem {
+        if content == ContentCase::MobyDick {
             layout.width * 0.55
         } else {
             layout.height * 0.5
@@ -910,13 +975,12 @@ fn build_scene(
         [0.74, 0.58, 1.0, 0.95],
         [1.0, 0.78, 0.34, 1.0],
     ];
-    let global = match case {
-        SceneCase::Rotation => rotation_z(28.0_f32.to_radians()),
-        SceneCase::Perspective | SceneCase::Occlusion => multiply(
+    let global = match view {
+        ViewCase::Perspective => multiply(
             rotation_y(38.0_f32.to_radians()),
             rotation_x(-24.0_f32.to_radians()),
         ),
-        _ => identity(),
+        ViewCase::Front => identity(),
     };
     GlyphScene {
         glyphs: layout
@@ -924,7 +988,7 @@ fn build_scene(
             .iter()
             .enumerate()
             .map(|(index, glyph)| {
-                let overlap = if case == SceneCase::Overlap {
+                let overlap = if modifiers.overlap {
                     -((index % 7) as f32) * glyph.px * 0.08
                 } else {
                     0.0
@@ -933,10 +997,10 @@ fn build_scene(
                 let y = (center[1] - glyph.baseline_y) * world_per_pixel * text_scale;
                 let mut z = 0.0;
                 let mut local_rotation = identity();
-                if case == SceneCase::Rotation {
+                if modifiers.per_glyph_rotation {
                     local_rotation = rotation_z(((index % 5) as f32 - 2.0) * 0.055);
                 }
-                if case == SceneCase::Animated {
+                if modifiers.animated {
                     let phase = time * 1.7 + index as f32 * 0.23;
                     z = phase.sin() * 0.24;
                     local_rotation = multiply(
@@ -952,14 +1016,14 @@ fn build_scene(
                         multiply(local_rotation, uniform_scale(glyph_scale)),
                     ),
                 );
-                let mut color = if matches!(case, SceneCase::Overlap | SceneCase::Animated) {
+                let mut color = if modifiers.coloured {
                     palette[index % palette.len()]
                 } else if light_background {
                     [0.04, 0.04, 0.04, 1.0]
                 } else {
                     [0.94, 0.94, 0.94, 1.0]
                 };
-                if case == SceneCase::Animated {
+                if modifiers.animated && modifiers.coloured {
                     color[3] = 0.72 + 0.28 * (time + index as f32 * 0.31).sin().abs();
                 }
                 SceneGlyph {
@@ -1180,5 +1244,69 @@ mod tests {
     fn long_text_fixture_is_several_pages() {
         assert!(MOBY_DICK_EXCERPT.split_whitespace().count() > 1_000);
         assert!(MOBY_DICK_EXCERPT.starts_with("MOBY-DICK"));
+    }
+
+    #[test]
+    fn ascii_content_contains_every_printable_character() {
+        let table = ascii_table_text();
+        for code in 0x21_u8..=0x7E {
+            assert!(
+                table.contains(char::from(code)),
+                "missing ASCII 0x{code:02X}"
+            );
+        }
+    }
+
+    #[test]
+    fn ascii_content_fits_as_an_eight_line_table() {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../test-fonts/DejaVuSans.ttf");
+        let font = FontData::load(path, 0).unwrap();
+        let layout = build_layout(&font, ContentCase::Ascii);
+        let mut baselines: Vec<_> = layout
+            .glyphs
+            .iter()
+            .map(|glyph| glyph.baseline_y.to_bits())
+            .collect();
+        baselines.sort_unstable();
+        baselines.dedup();
+        assert_eq!(baselines.len(), 8);
+        assert!(layout.glyphs.len() > 120);
+        assert_eq!(layout.missing_glyphs, 0);
+    }
+
+    #[test]
+    fn view_and_modifiers_reuse_the_same_content_layout() {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../test-fonts/DejaVuSans.ttf");
+        let font = FontData::load(path, 0).unwrap();
+        let layout = build_layout(&font, ContentCase::Ascii);
+        let front = build_scene(
+            &font,
+            &layout,
+            ContentCase::Ascii,
+            ViewCase::Front,
+            SceneModifiers::default(),
+            1.0,
+            0.0,
+            false,
+        );
+        let perspective = build_scene(
+            &font,
+            &layout,
+            ContentCase::Ascii,
+            ViewCase::Perspective,
+            SceneModifiers {
+                coloured: true,
+                per_glyph_rotation: true,
+                ..SceneModifiers::default()
+            },
+            1.0,
+            0.0,
+            false,
+        );
+        assert_eq!(front.glyphs.len(), perspective.glyphs.len());
+        assert_ne!(front.glyphs[0].model, perspective.glyphs[0].model);
+        assert_ne!(front.glyphs[0].color, perspective.glyphs[0].color);
     }
 }
