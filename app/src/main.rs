@@ -82,11 +82,16 @@ struct TechniqueEntry {
     name: &'static str,
     description: &'static str,
     visible: bool,
-    renderer: Arc<Mutex<Box<dyn Renderer>>>,
+    factory: RendererFactory,
+    renderer: Option<Arc<Mutex<Box<dyn Renderer>>>>,
+    build_error: Option<String>,
     metrics: Arc<Mutex<FrameMetrics>>,
     font_prepare: Duration,
     scene_update: Duration,
+    scene_revision: u64,
 }
+
+type RendererFactory = fn(Arc<glow::Context>, &FontData, &Layout) -> Result<Box<dyn Renderer>>;
 
 #[derive(Clone, Copy, Debug)]
 struct ViewNavigation {
@@ -104,17 +109,28 @@ impl Default for ViewNavigation {
 }
 
 impl TechniqueEntry {
-    fn new<T: Renderer + 'static>(renderer: T, font_prepare: Duration) -> Self {
-        let info = renderer.info();
+    fn new(info: text_render_core::RendererInfo, factory: RendererFactory) -> Self {
         Self {
             name: info.name,
             description: info.description,
             visible: matches!(info.name, "SDF atlas" | "3D projective strips"),
-            renderer: Arc::new(Mutex::new(Box::new(renderer))),
+            factory,
+            renderer: None,
+            build_error: None,
             metrics: Arc::new(Mutex::new(FrameMetrics::default())),
-            font_prepare,
+            font_prepare: Duration::ZERO,
             scene_update: Duration::ZERO,
+            scene_revision: 0,
         }
+    }
+
+    fn invalidate(&mut self) {
+        self.renderer = None;
+        self.build_error = None;
+        self.font_prepare = Duration::ZERO;
+        self.scene_update = Duration::ZERO;
+        self.scene_revision = 0;
+        *self.metrics.lock().expect("metrics lock poisoned") = FrameMetrics::default();
     }
 }
 
@@ -165,6 +181,7 @@ struct LabApp {
     gl_summary: String,
     font_path: PathBuf,
     font: FontData,
+    preparation_layout: Layout,
     layout: Layout,
     scene: GlyphScene,
     scene_case: SceneCase,
@@ -174,6 +191,7 @@ struct LabApp {
     techniques: Vec<TechniqueEntry>,
     scene_geometry: Arc<SceneGeometry>,
     font_status: Option<String>,
+    scene_revision: u64,
 }
 
 fn main() -> Result<()> {
@@ -212,13 +230,14 @@ impl LabApp {
         let layout = build_layout(&font, SceneCase::Perspective);
         let scene = build_scene(&font, &layout, SceneCase::Perspective, 1.0, 0.0);
         let preparation_layout = build_preparation_layout(&font);
-        let techniques = build_techniques(gl.clone(), &font, &preparation_layout, &scene)?;
+        let techniques = technique_registry();
         let scene_geometry = Arc::new(SceneGeometry::new(gl.clone())?);
-        Ok(Self {
+        let mut app = Self {
             gl,
             gl_summary,
             font_path,
             font,
+            preparation_layout,
             layout,
             scene,
             scene_case: SceneCase::Perspective,
@@ -228,7 +247,10 @@ impl LabApp {
             techniques,
             scene_geometry,
             font_status: None,
-        })
+            scene_revision: 1,
+        };
+        app.ensure_visible_techniques();
+        Ok(app)
     }
 
     fn update_scene(&mut self) {
@@ -239,15 +261,8 @@ impl LabApp {
             self.text_scale,
             self.started.elapsed().as_secs_f32(),
         );
-        for technique in &mut self.techniques {
-            let started = Instant::now();
-            technique
-                .renderer
-                .lock()
-                .expect("technique lock poisoned")
-                .update_scene(&self.scene);
-            technique.scene_update = started.elapsed();
-        }
+        self.scene_revision = self.scene_revision.wrapping_add(1).max(1);
+        self.ensure_visible_techniques();
     }
 
     fn rebuild_layout(&mut self) {
@@ -266,13 +281,49 @@ impl LabApp {
             self.started.elapsed().as_secs_f32(),
         );
         let preparation_layout = build_preparation_layout(&font);
-        let techniques = build_techniques(self.gl.clone(), &font, &preparation_layout, &scene)?;
         self.font_path = path;
         self.font = font;
+        self.preparation_layout = preparation_layout;
         self.layout = layout;
         self.scene = scene;
-        self.techniques = techniques;
+        self.scene_revision = self.scene_revision.wrapping_add(1).max(1);
+        for technique in &mut self.techniques {
+            technique.invalidate();
+        }
+        self.ensure_visible_techniques();
         Ok(())
+    }
+
+    fn ensure_visible_techniques(&mut self) {
+        for technique in &mut self.techniques {
+            if !technique.visible {
+                continue;
+            }
+            if technique.renderer.is_none() && technique.build_error.is_none() {
+                let started = Instant::now();
+                match (technique.factory)(self.gl.clone(), &self.font, &self.preparation_layout) {
+                    Ok(renderer) => {
+                        technique.font_prepare = started.elapsed();
+                        technique.renderer = Some(Arc::new(Mutex::new(renderer)));
+                    }
+                    Err(error) => {
+                        technique.build_error = Some(format!("{error:#}"));
+                        continue;
+                    }
+                }
+            }
+            if technique.scene_revision != self.scene_revision {
+                if let Some(renderer) = &technique.renderer {
+                    let started = Instant::now();
+                    renderer
+                        .lock()
+                        .expect("technique lock poisoned")
+                        .update_scene(&self.scene);
+                    technique.scene_update = started.elapsed();
+                    technique.scene_revision = self.scene_revision;
+                }
+            }
+        }
     }
 }
 
@@ -338,8 +389,13 @@ impl eframe::App for LabApp {
                         ui.separator();
                         ui.heading("Techniques");
                         for technique in &mut self.techniques {
-                            ui.checkbox(&mut technique.visible, technique.name)
-                                .on_hover_text(technique.description);
+                            let changed = ui
+                                .checkbox(&mut technique.visible, technique.name)
+                                .on_hover_text(technique.description)
+                                .changed();
+                            if changed && technique.visible {
+                                technique.build_error = None;
+                            }
                         }
                         ui.separator();
                         ui.heading("Input");
@@ -352,6 +408,8 @@ impl eframe::App for LabApp {
                         }
                     });
             });
+
+        self.ensure_visible_techniques();
 
         egui::CentralPanel::default().show(ui, |ui| {
             let visible: Vec<_> = self
@@ -440,59 +498,75 @@ fn render_panel(
     response.on_hover_cursor(egui::CursorIcon::Grab);
     ui.painter()
         .rect_filled(rect, 2.0, egui::Color32::from_gray(20));
-    let renderer = technique.renderer.clone();
-    let metrics = technique.metrics.clone();
-    let navigation = *navigation;
-    ui.painter().add(egui::PaintCallback {
-        rect,
-        callback: Arc::new(egui_glow::CallbackFn::new(move |info, _| {
-            let left = (info.viewport.left() * info.pixels_per_point).round() as i32;
-            let right = (info.viewport.right() * info.pixels_per_point).round() as i32;
-            let top = (info.viewport.top() * info.pixels_per_point).round() as i32;
-            let bottom = (info.viewport.bottom() * info.pixels_per_point).round() as i32;
-            let width = (right - left).max(1);
-            let height = (bottom - top).max(1);
-            let viewport = [width as u32, height as u32];
-            let camera = perspective_camera(viewport, navigation);
-            unsafe {
-                // egui clamps partially off-screen callback viewports to the window,
-                // which changes NDC-to-pixel scaling. Restore the full panel viewport;
-                // its existing scissor still clips painting to the visible region.
-                geometry
-                    .gl
-                    .viewport(left, info.screen_size_px[1] as i32 - bottom, width, height);
-                geometry.gl.disable(glow::MULTISAMPLE);
-                geometry.gl.enable(glow::DEPTH_TEST);
-                geometry.gl.depth_func(glow::LEQUAL);
-                geometry.gl.depth_mask(true);
-                geometry.gl.clear_depth_f32(1.0);
-                geometry.gl.clear(glow::DEPTH_BUFFER_BIT);
-                geometry.gl.enable(glow::BLEND);
-                geometry.gl.blend_equation(glow::FUNC_ADD);
-                geometry.gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
-            }
-            if scene_case == SceneCase::Occlusion {
-                geometry.draw_occluder(camera);
-            }
-            unsafe {
-                // Text is a transparent scene pass: test against opaque depth without
-                // letting transparent quad margins write depth.
-                geometry.gl.depth_mask(false);
-            }
-            let measured = renderer
-                .lock()
-                .expect("technique lock poisoned")
-                .render(RenderFrame {
-                    camera,
-                    viewport_px: viewport,
-                });
-            unsafe {
-                geometry.gl.depth_mask(true);
-                geometry.gl.disable(glow::DEPTH_TEST);
-            }
-            *metrics.lock().expect("metrics lock poisoned") = measured;
-        })),
-    });
+    if let Some(renderer) = technique.renderer.clone() {
+        let metrics = technique.metrics.clone();
+        let navigation = *navigation;
+        ui.painter().add(egui::PaintCallback {
+            rect,
+            callback: Arc::new(egui_glow::CallbackFn::new(move |info, _| {
+                let left = (info.viewport.left() * info.pixels_per_point).round() as i32;
+                let right = (info.viewport.right() * info.pixels_per_point).round() as i32;
+                let top = (info.viewport.top() * info.pixels_per_point).round() as i32;
+                let bottom = (info.viewport.bottom() * info.pixels_per_point).round() as i32;
+                let width = (right - left).max(1);
+                let height = (bottom - top).max(1);
+                let viewport = [width as u32, height as u32];
+                let camera = perspective_camera(viewport, navigation);
+                unsafe {
+                    // egui clamps partially off-screen callback viewports to the window,
+                    // which changes NDC-to-pixel scaling. Restore the full panel viewport;
+                    // its existing scissor still clips painting to the visible region.
+                    geometry.gl.viewport(
+                        left,
+                        info.screen_size_px[1] as i32 - bottom,
+                        width,
+                        height,
+                    );
+                    geometry.gl.disable(glow::MULTISAMPLE);
+                    geometry.gl.enable(glow::DEPTH_TEST);
+                    geometry.gl.depth_func(glow::LEQUAL);
+                    geometry.gl.depth_mask(true);
+                    geometry.gl.clear_depth_f32(1.0);
+                    geometry.gl.clear(glow::DEPTH_BUFFER_BIT);
+                    geometry.gl.enable(glow::BLEND);
+                    geometry.gl.blend_equation(glow::FUNC_ADD);
+                    geometry.gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+                }
+                if scene_case == SceneCase::Occlusion {
+                    geometry.draw_occluder(camera);
+                }
+                unsafe {
+                    // Text is a transparent scene pass: test against opaque depth without
+                    // letting transparent quad margins write depth.
+                    geometry.gl.depth_mask(false);
+                }
+                let measured =
+                    renderer
+                        .lock()
+                        .expect("technique lock poisoned")
+                        .render(RenderFrame {
+                            camera,
+                            viewport_px: viewport,
+                        });
+                unsafe {
+                    geometry.gl.depth_mask(true);
+                    geometry.gl.disable(glow::DEPTH_TEST);
+                }
+                *metrics.lock().expect("metrics lock poisoned") = measured;
+            })),
+        });
+    } else {
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            technique
+                .build_error
+                .as_deref()
+                .unwrap_or("Preparing technique…"),
+            egui::TextStyle::Body.resolve(ui.style()),
+            egui::Color32::LIGHT_RED,
+        );
+    }
 
     let measured = technique
         .metrics
@@ -522,45 +596,41 @@ fn render_panel(
     ));
 }
 
-fn build_techniques(
-    gl: Arc<glow::Context>,
-    font: &FontData,
-    layout: &Layout,
-    scene: &GlyphScene,
-) -> Result<Vec<TechniqueEntry>> {
+fn technique_registry() -> Vec<TechniqueEntry> {
     let mut result = Vec::new();
     macro_rules! add {
-        ($expression:expr) => {{
-            let started = Instant::now();
-            let mut renderer = $expression?;
-            let elapsed = started.elapsed();
-            Renderer::update_scene(&mut renderer, scene);
-            result.push(TechniqueEntry::new(renderer, elapsed));
+        ($renderer:ty) => {{
+            result.push(TechniqueEntry::new(
+                <$renderer>::info(),
+                |gl, font, layout| {
+                    Ok(Box::new(<$renderer>::new(gl, font, layout)?) as Box<dyn Renderer>)
+                },
+            ));
         }};
     }
-    add!(BitmapRenderer::new(gl.clone(), font, layout));
-    add!(ScaleCacheRenderer::new(gl.clone(), font, layout));
-    add!(CoveragePyramidRenderer::new(gl.clone(), font, layout));
-    add!(SummedAreaTableRenderer::new(gl.clone(), font, layout));
-    add!(SdfRenderer::new(gl.clone(), font, layout));
-    add!(SdfSatRenderer::new(gl.clone(), font, layout));
-    add!(PackedSdfSatRenderer::new(gl.clone(), font, layout));
-    add!(CubicSdfRenderer::new(gl.clone(), font, layout));
-    add!(GradientSdfRenderer::new(gl.clone(), font, layout));
-    add!(CurvatureSdfRenderer::new(gl.clone(), font, layout));
-    add!(SlugRenderer::new(gl.clone(), font, layout));
-    add!(HybridRenderer::new(gl.clone(), font, layout));
-    add!(CellAxialRenderer::new(gl.clone(), font, layout));
-    add!(AdaptiveRenderer::new(gl.clone(), font, layout));
-    add!(LodRenderer::new(gl.clone(), font, layout));
-    add!(MeshRenderer::new(gl.clone(), font, layout));
-    add!(DirectOutlineRenderer::new(gl.clone(), font, layout));
-    add!(BvhOutlineRenderer::new(gl.clone(), font, layout));
-    add!(ImplicitQuadraticRenderer::new(gl.clone(), font, layout));
-    add!(QuadratureImplicitRenderer::new(gl.clone(), font, layout));
-    add!(StripCellRenderer::new(gl.clone(), font, layout));
-    add!(ScanlineStripRenderer::new(gl, font, layout));
-    Ok(result)
+    add!(BitmapRenderer);
+    add!(ScaleCacheRenderer);
+    add!(CoveragePyramidRenderer);
+    add!(SummedAreaTableRenderer);
+    add!(SdfRenderer);
+    add!(SdfSatRenderer);
+    add!(PackedSdfSatRenderer);
+    add!(CubicSdfRenderer);
+    add!(GradientSdfRenderer);
+    add!(CurvatureSdfRenderer);
+    add!(SlugRenderer);
+    add!(HybridRenderer);
+    add!(CellAxialRenderer);
+    add!(AdaptiveRenderer);
+    add!(LodRenderer);
+    add!(MeshRenderer);
+    add!(DirectOutlineRenderer);
+    add!(BvhOutlineRenderer);
+    add!(ImplicitQuadraticRenderer);
+    add!(QuadratureImplicitRenderer);
+    add!(StripCellRenderer);
+    add!(ScanlineStripRenderer);
+    result
 }
 
 fn build_layout(font: &FontData, case: SceneCase) -> Layout {
@@ -823,5 +893,31 @@ out vec4 color;void main(){color=vec4(.06,.09,.13,1);}"#;
             );
         }
         Ok(program)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn technique_registry_is_lazy() {
+        let registry = technique_registry();
+        assert_eq!(registry.len(), 22);
+        assert_eq!(registry.iter().filter(|entry| entry.visible).count(), 2);
+        assert!(registry.iter().all(|entry| entry.renderer.is_none()));
+    }
+
+    #[test]
+    fn invalidation_preserves_visibility_but_drops_cached_state() {
+        let mut entry = technique_registry().remove(0);
+        entry.visible = true;
+        entry.font_prepare = Duration::from_millis(5);
+        entry.scene_revision = 9;
+        entry.invalidate();
+        assert!(entry.visible);
+        assert!(entry.renderer.is_none());
+        assert_eq!(entry.font_prepare, Duration::ZERO);
+        assert_eq!(entry.scene_revision, 0);
     }
 }
