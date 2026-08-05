@@ -88,6 +88,21 @@ struct TechniqueEntry {
     scene_update: Duration,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct ViewNavigation {
+    pan_ndc: [f32; 2],
+    zoom: f32,
+}
+
+impl Default for ViewNavigation {
+    fn default() -> Self {
+        Self {
+            pan_ndc: [0.0, 0.0],
+            zoom: 1.0,
+        }
+    }
+}
+
 impl TechniqueEntry {
     fn new<T: Renderer + 'static>(renderer: T, font_prepare: Duration) -> Self {
         let info = renderer.info();
@@ -154,6 +169,7 @@ struct LabApp {
     scene: GlyphScene,
     scene_case: SceneCase,
     text_scale: f32,
+    navigation: ViewNavigation,
     started: Instant,
     techniques: Vec<TechniqueEntry>,
     scene_geometry: Arc<SceneGeometry>,
@@ -207,6 +223,7 @@ impl LabApp {
             scene,
             scene_case: SceneCase::Perspective,
             text_scale: 1.0,
+            navigation: ViewNavigation::default(),
             started: Instant::now(),
             techniques,
             scene_geometry,
@@ -314,6 +331,10 @@ impl eframe::App for LabApp {
                         if self.text_scale != old_scale {
                             self.update_scene();
                         }
+                        if ui.button("Reset viewport").clicked() {
+                            self.navigation = ViewNavigation::default();
+                        }
+                        ui.small("Drag a viewport to pan · wheel to zoom");
                         ui.separator();
                         ui.heading("Techniques");
                         for technique in &mut self.techniques {
@@ -345,6 +366,7 @@ impl eframe::App for LabApp {
             let visible_count = visible.len();
             let scene_case = self.scene_case;
             let geometry = self.scene_geometry.clone();
+            let navigation = &mut self.navigation;
             egui::ScrollArea::horizontal()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
@@ -360,7 +382,13 @@ impl eframe::App for LabApp {
                                 |ui| {
                                     ui.set_min_width(column_width);
                                     ui.set_max_width(column_width);
-                                    render_panel(ui, technique, scene_case, geometry.clone());
+                                    render_panel(
+                                        ui,
+                                        technique,
+                                        scene_case,
+                                        geometry.clone(),
+                                        navigation,
+                                    );
                                 },
                             );
                         }
@@ -375,6 +403,7 @@ fn render_panel(
     technique: &mut TechniqueEntry,
     scene_case: SceneCase,
     geometry: Arc<SceneGeometry>,
+    navigation: &mut ViewNavigation,
 ) {
     ui.heading(technique.name)
         .on_hover_text(technique.description);
@@ -382,20 +411,56 @@ fn render_panel(
         ui.available_width().max(1.0),
         (ui.available_height() - 112.0).max(120.0),
     );
-    let (rect, _) = ui.allocate_exact_size(render_size, egui::Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(render_size, egui::Sense::drag());
+    if response.dragged() {
+        let delta = response.drag_delta();
+        navigation.pan_ndc[0] += 2.0 * delta.x / rect.width().max(1.0);
+        navigation.pan_ndc[1] -= 2.0 * delta.y / rect.height().max(1.0);
+        ui.ctx().request_repaint();
+    }
+    if response.hovered() {
+        let scroll = ui.input(|input| input.smooth_scroll_delta.y);
+        if scroll != 0.0 {
+            let old_zoom = navigation.zoom;
+            navigation.zoom = (navigation.zoom * (scroll * 0.0025).exp()).clamp(0.1, 20.0);
+            if let Some(pointer) = response.hover_pos() {
+                let cursor_ndc = [
+                    2.0 * (pointer.x - rect.left()) / rect.width().max(1.0) - 1.0,
+                    1.0 - 2.0 * (pointer.y - rect.top()) / rect.height().max(1.0),
+                ];
+                let ratio = navigation.zoom / old_zoom;
+                for (pan, cursor) in navigation.pan_ndc.iter_mut().zip(cursor_ndc) {
+                    *pan = cursor + (*pan - cursor) * ratio;
+                }
+            }
+            ui.input_mut(|input| input.smooth_scroll_delta = egui::Vec2::ZERO);
+            ui.ctx().request_repaint();
+        }
+    }
+    response.on_hover_cursor(egui::CursorIcon::Grab);
     ui.painter()
         .rect_filled(rect, 2.0, egui::Color32::from_gray(20));
     let renderer = technique.renderer.clone();
     let metrics = technique.metrics.clone();
+    let navigation = *navigation;
     ui.painter().add(egui::PaintCallback {
         rect,
         callback: Arc::new(egui_glow::CallbackFn::new(move |info, _| {
-            let viewport = [
-                info.viewport.width().max(1.0) as u32,
-                info.viewport.height().max(1.0) as u32,
-            ];
-            let camera = perspective_camera(viewport);
+            let left = (info.viewport.left() * info.pixels_per_point).round() as i32;
+            let right = (info.viewport.right() * info.pixels_per_point).round() as i32;
+            let top = (info.viewport.top() * info.pixels_per_point).round() as i32;
+            let bottom = (info.viewport.bottom() * info.pixels_per_point).round() as i32;
+            let width = (right - left).max(1);
+            let height = (bottom - top).max(1);
+            let viewport = [width as u32, height as u32];
+            let camera = perspective_camera(viewport, navigation);
             unsafe {
+                // egui clamps partially off-screen callback viewports to the window,
+                // which changes NDC-to-pixel scaling. Restore the full panel viewport;
+                // its existing scissor still clips painting to the visible region.
+                geometry
+                    .gl
+                    .viewport(left, info.screen_size_px[1] as i32 - bottom, width, height);
                 geometry.gl.disable(glow::MULTISAMPLE);
                 geometry.gl.enable(glow::DEPTH_TEST);
                 geometry.gl.depth_func(glow::LEQUAL);
@@ -619,9 +684,9 @@ fn build_scene(
     }
 }
 
-fn perspective_camera(viewport: [u32; 2]) -> Camera {
+fn perspective_camera(viewport: [u32; 2], navigation: ViewNavigation) -> Camera {
     let aspect = viewport[0].max(1) as f32 / viewport[1].max(1) as f32;
-    let f = 1.0 / (45.0_f32.to_radians() * 0.5).tan();
+    let f = navigation.zoom / (45.0_f32.to_radians() * 0.5).tan();
     let near = 0.1;
     let far = 100.0;
     let mut view = identity();
@@ -641,8 +706,8 @@ fn perspective_camera(viewport: [u32; 2]) -> Camera {
             0.0,
             (far + near) / (near - far),
             -1.0,
-            0.0,
-            0.0,
+            navigation.pan_ndc[0],
+            navigation.pan_ndc[1],
             2.0 * far * near / (near - far),
             0.0,
         ],
