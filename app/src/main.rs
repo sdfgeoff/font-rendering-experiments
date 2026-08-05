@@ -39,6 +39,7 @@ const DEFAULT_FONT_CANDIDATES: &[&str] = &[
     "/System/Library/Fonts/Supplemental/Arial.ttf",
     "C:\\Windows\\Fonts\\arial.ttf",
 ];
+const MOBY_DICK_EXCERPT: &str = include_str!("../assets/moby-dick-loomings.txt");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SceneCase {
@@ -72,7 +73,7 @@ impl SceneCase {
             Self::Overlap => "Coloured overlap",
             Self::Occlusion => "Scene occlusion",
             Self::Animated => "Animated transforms",
-            Self::Lorem => "Lots of lorem ipsum",
+            Self::Lorem => "Lots of text — Moby-Dick",
             Self::MultiSize => "Multi-size comparison",
         }
     }
@@ -635,7 +636,14 @@ fn technique_registry() -> Vec<TechniqueEntry> {
 
 fn build_layout(font: &FontData, case: SceneCase) -> Layout {
     let workload = match case {
-        SceneCase::Lorem => Workload::lorem(4, 20.0),
+        SceneCase::Lorem => Workload {
+            name: "Moby-Dick pages",
+            kind: WorkloadKind::LoremIpsum,
+            runs: vec![TextRun {
+                text: MOBY_DICK_EXCERPT.to_owned(),
+                px: 20.0,
+            }],
+        },
         SceneCase::MultiSize => Workload {
             name: "Multi-size comparison",
             kind: WorkloadKind::SizeLadder,
@@ -665,7 +673,7 @@ fn build_layout(font: &FontData, case: SceneCase) -> Layout {
 
 fn build_preparation_layout(font: &FontData) -> Layout {
     let mut workload = Workload::lorem(1, 46.0);
-    workload.runs[0].text = "ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz 0123456789\n.,:;!?—· Åßﬁ العربية 日本語".to_owned();
+    workload.runs[0].text = "ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz 0123456789\n.,:;!?—·’“” Åßﬁ العربية 日本語".to_owned();
     LayoutEngine.layout(
         font,
         &workload,
@@ -684,9 +692,20 @@ fn build_scene(
     time: f32,
 ) -> GlyphScene {
     let units = f32::from(font.summary().units_per_em);
-    let extent = layout.width.max(layout.height).max(1.0);
+    let extent = if case == SceneCase::Lorem {
+        layout.width.max(1.0)
+    } else {
+        layout.width.max(layout.height).max(1.0)
+    };
     let world_per_pixel = 2.7 / extent;
-    let center = [layout.width * 0.5, layout.height * 0.5];
+    let center = [
+        layout.width * 0.5,
+        if case == SceneCase::Lorem {
+            layout.width * 0.55
+        } else {
+            layout.height * 0.5
+        },
+    ];
     let palette = [
         [0.35, 0.88, 1.0, 1.0],
         [1.0, 0.48, 0.38, 0.92],
@@ -919,5 +938,11 @@ mod tests {
         assert!(entry.renderer.is_none());
         assert_eq!(entry.font_prepare, Duration::ZERO);
         assert_eq!(entry.scene_revision, 0);
+    }
+
+    #[test]
+    fn long_text_fixture_is_several_pages() {
+        assert!(MOBY_DICK_EXCERPT.split_whitespace().count() > 1_000);
+        assert!(MOBY_DICK_EXCERPT.starts_with("MOBY-DICK"));
     }
 }
