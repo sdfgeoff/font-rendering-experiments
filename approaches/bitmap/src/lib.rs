@@ -5,6 +5,7 @@
 
 use std::{
     collections::HashMap,
+    mem::size_of,
     sync::{Arc, Mutex},
     time::Instant,
 };
@@ -15,7 +16,8 @@ use fontdue::{Font, FontSettings, Metrics};
 use gl_timer::GpuTimer;
 use glow::{HasContext, PixelUnpackData};
 use text_render_core::{
-    FontData, FrameMetrics, Layout, RendererInfo, ResourceKind, ResourceLedger,
+    FontData, FrameMetrics, GlyphScene, Layout, RenderFrame, RendererInfo, ResourceKind,
+    ResourceLedger, layout_scene, orthographic_camera,
 };
 
 mod scale_cache;
@@ -141,6 +143,8 @@ impl Atlas {
 struct Instance {
     rect: [f32; 4],
     uv: [f32; 4],
+    model: [f32; 16],
+    color: [f32; 4],
 }
 
 pub struct BitmapRenderer {
@@ -159,6 +163,7 @@ pub struct BitmapRenderer {
     padding: usize,
     mipmapped: bool,
     summed_area_table: bool,
+    units_per_em: f32,
 }
 
 impl BitmapRenderer {
@@ -192,14 +197,14 @@ impl BitmapRenderer {
             let texture = gl.create_texture().map_err(anyhow::Error::msg)?;
             gl.bind_vertex_array(Some(vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(instance_buffer));
-            for location in 0..2 {
+            for location in 0..7 {
                 gl.enable_vertex_attrib_array(location);
                 gl.vertex_attrib_pointer_f32(
                     location,
                     4,
                     glow::FLOAT,
                     false,
-                    32,
+                    size_of::<Instance>() as i32,
                     location as i32 * 16,
                 );
                 gl.vertex_attrib_divisor(location, 1);
@@ -240,6 +245,7 @@ impl BitmapRenderer {
             padding: variant.padding,
             mipmapped: variant.mipmapped,
             summed_area_table: variant.summed_area_table,
+            units_per_em: f32::from(font.summary().units_per_em),
         };
         renderer.prepare(font, layout)?;
         Ok(renderer)
@@ -277,24 +283,35 @@ impl BitmapRenderer {
                 );
             }
         }
+        self.units_per_em = f32::from(font.summary().units_per_em);
+        self.update_scene(&layout_scene(font, layout));
+        self.prepare_micros = started.elapsed().as_micros();
+        Ok(())
+    }
+
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        let started = Instant::now();
         self.instances.clear();
-        self.instances.reserve(layout.glyphs.len());
-        for glyph in &layout.glyphs {
+        self.instances.reserve(scene.glyphs.len());
+        for glyph in &scene.glyphs {
             let Some(atlas_glyph) = self.atlas.glyphs.get(&glyph.glyph_id) else {
                 continue;
             };
             if atlas_glyph.metrics.width == 0 || atlas_glyph.metrics.height == 0 {
                 continue;
             }
-            let scale = glyph.px / self.design_px;
-            let width = atlas_glyph.metrics.width as f32 * scale;
-            let height = atlas_glyph.metrics.height as f32 * scale;
-            let x = glyph.x + atlas_glyph.metrics.xmin as f32 * scale;
-            let y = glyph.baseline_y
-                - (atlas_glyph.metrics.ymin + atlas_glyph.metrics.height as i32) as f32 * scale;
+            let design_to_units = self.units_per_em / self.design_px;
             self.instances.push(Instance {
-                rect: [x, y, width, height],
+                rect: [
+                    atlas_glyph.metrics.xmin as f32 * design_to_units,
+                    (atlas_glyph.metrics.ymin + atlas_glyph.metrics.height as i32) as f32
+                        * design_to_units,
+                    atlas_glyph.metrics.width as f32 * design_to_units,
+                    -(atlas_glyph.metrics.height as f32) * design_to_units,
+                ],
                 uv: atlas_glyph.uv,
+                model: glyph.model,
+                color: glyph.color,
             });
         }
         unsafe {
@@ -323,10 +340,22 @@ impl BitmapRenderer {
             self.instances.len() * size_of::<Instance>(),
         );
         self.prepare_micros = started.elapsed().as_micros();
-        Ok(())
     }
 
     pub fn render(&self, viewport_points: [f32; 2]) -> FrameMetrics {
+        self.render_frame(RenderFrame {
+            camera: orthographic_camera([
+                viewport_points[0].max(1.0) as u32,
+                viewport_points[1].max(1.0) as u32,
+            ]),
+            viewport_px: [
+                viewport_points[0].max(1.0) as u32,
+                viewport_points[1].max(1.0) as u32,
+            ],
+        })
+    }
+
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
         let started = Instant::now();
         let mut timer = self.timer.lock().expect("GPU timer lock poisoned");
         timer.begin();
@@ -334,17 +363,15 @@ impl BitmapRenderer {
             self.gl.use_program(Some(self.program));
             self.gl.bind_vertex_array(Some(self.vao));
             self.gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
-            if let Some(location) = self.gl.get_uniform_location(self.program, "u_viewport") {
-                self.gl
-                    .uniform_2_f32(Some(&location), viewport_points[0], viewport_points[1]);
+            for (name, matrix) in [
+                ("u_view", &frame.camera.view),
+                ("u_projection", &frame.camera.projection),
+            ] {
+                if let Some(location) = self.gl.get_uniform_location(self.program, name) {
+                    self.gl
+                        .uniform_matrix_4_f32_slice(Some(&location), false, matrix);
+                }
             }
-            self.gl.enable(glow::BLEND);
-            self.gl.blend_func_separate(
-                glow::SRC_ALPHA,
-                glow::ONE_MINUS_SRC_ALPHA,
-                glow::ONE,
-                glow::ONE_MINUS_SRC_ALPHA,
-            );
             self.gl
                 .draw_arrays_instanced(glow::TRIANGLES, 0, 6, self.instances.len() as i32);
         }
@@ -392,6 +419,14 @@ impl CoveragePyramidRenderer {
         self.inner.render(viewport_points)
     }
 
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        self.inner.update_scene(scene);
+    }
+
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
+        self.inner.render_frame(frame)
+    }
+
     pub fn gpu_bytes(&self) -> usize {
         self.inner.gpu_bytes()
     }
@@ -422,6 +457,14 @@ impl SummedAreaTableRenderer {
 
     pub fn render(&self, viewport_points: [f32; 2]) -> FrameMetrics {
         self.inner.render(viewport_points)
+    }
+
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        self.inner.update_scene(scene);
+    }
+
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
+        self.inner.render_frame(frame)
     }
 
     pub fn gpu_bytes(&self) -> usize {
@@ -508,25 +551,15 @@ unsafe fn upload_atlas(
 }
 
 unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
-    const VERTEX: &str = r#"#version 330 core
-layout(location=0) in vec4 i_rect;
-layout(location=1) in vec4 i_uv;
-uniform vec2 u_viewport;
-out vec2 v_uv;
-const vec2 CORNERS[6] = vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
-void main() {
-    vec2 corner = CORNERS[gl_VertexID];
-    vec2 p = i_rect.xy + corner * i_rect.zw;
-    gl_Position = vec4(p.x / u_viewport.x * 2.0 - 1.0, 1.0 - p.y / u_viewport.y * 2.0, 0.0, 1.0);
-    v_uv = mix(i_uv.xy, i_uv.zw, corner);
-}"#;
+    const VERTEX: &str = SCENE_VERTEX;
     const FRAGMENT: &str = r#"#version 330 core
 in vec2 v_uv;
+in vec4 v_color;
 out vec4 color;
 uniform sampler2D u_atlas;
 void main() {
-    float coverage = texture(u_atlas, v_uv).r;
-    color = vec4(vec3(0.92), coverage);
+    float alpha = texture(u_atlas, v_uv).r * v_color.a;
+    color = vec4(v_color.rgb * alpha, alpha);
 }"#;
     unsafe {
         let program = gl.create_program().map_err(anyhow::Error::msg)?;
@@ -556,26 +589,38 @@ void main() {
     }
 }
 
-unsafe fn create_pyramid_program(gl: &glow::Context) -> Result<glow::Program> {
-    const VERTEX: &str = r#"#version 330 core
+const SCENE_VERTEX: &str = r#"#version 330 core
 layout(location=0) in vec4 i_rect;
 layout(location=1) in vec4 i_uv;
-uniform vec2 u_viewport;
+layout(location=2) in vec4 i_model0;
+layout(location=3) in vec4 i_model1;
+layout(location=4) in vec4 i_model2;
+layout(location=5) in vec4 i_model3;
+layout(location=6) in vec4 i_color;
+uniform mat4 u_view;
+uniform mat4 u_projection;
 out vec2 v_uv;
+out vec4 v_color;
 const vec2 CORNERS[6] = vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
 void main() {
     vec2 corner = CORNERS[gl_VertexID];
     vec2 p = i_rect.xy + corner * i_rect.zw;
-    gl_Position = vec4(p.x / u_viewport.x * 2.0 - 1.0, 1.0 - p.y / u_viewport.y * 2.0, 0.0, 1.0);
+    mat4 model=mat4(i_model0,i_model1,i_model2,i_model3);
+    gl_Position = u_projection * u_view * model * vec4(p,0.0,1.0);
     v_uv = mix(i_uv.xy, i_uv.zw, corner);
+    v_color = i_color;
 }"#;
+
+unsafe fn create_pyramid_program(gl: &glow::Context) -> Result<glow::Program> {
+    const VERTEX: &str = SCENE_VERTEX;
     const FRAGMENT: &str = r#"#version 330 core
 in vec2 v_uv;
+in vec4 v_color;
 out vec4 color;
 uniform sampler2D u_atlas;
 void main() {
-    float coverage = texture(u_atlas, v_uv, -1.0).r;
-    color = vec4(vec3(0.92), coverage);
+    float alpha = texture(u_atlas, v_uv, -1.0).r * v_color.a;
+    color = vec4(v_color.rgb * alpha, alpha);
 }"#;
     unsafe {
         let program = gl.create_program().map_err(anyhow::Error::msg)?;
@@ -606,20 +651,10 @@ void main() {
 }
 
 unsafe fn create_summed_area_table_program(gl: &glow::Context) -> Result<glow::Program> {
-    const VERTEX: &str = r#"#version 330 core
-layout(location=0) in vec4 i_rect;
-layout(location=1) in vec4 i_uv;
-uniform vec2 u_viewport;
-out vec2 v_uv;
-const vec2 CORNERS[6] = vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
-void main() {
-    vec2 corner = CORNERS[gl_VertexID];
-    vec2 p = i_rect.xy + corner * i_rect.zw;
-    gl_Position = vec4(p.x / u_viewport.x * 2.0 - 1.0, 1.0 - p.y / u_viewport.y * 2.0, 0.0, 1.0);
-    v_uv = mix(i_uv.xy, i_uv.zw, corner);
-}"#;
+    const VERTEX: &str = SCENE_VERTEX;
     const FRAGMENT: &str = r#"#version 330 core
 in vec2 v_uv;
+in vec4 v_color;
 out vec4 color;
 uniform sampler2D u_atlas;
 float summedAt(vec2 p) {
@@ -637,7 +672,8 @@ void main() {
     float sum = summedAt(b) - summedAt(vec2(a.x, b.y))
               - summedAt(vec2(b.x, a.y)) + summedAt(a);
     float coverage = clamp(sum / (footprint.x * footprint.y), 0.0, 1.0);
-    color = vec4(vec3(0.92), coverage);
+    float alpha = coverage * v_color.a;
+    color = vec4(v_color.rgb * alpha, alpha);
 }"#;
     unsafe {
         let program = gl.create_program().map_err(anyhow::Error::msg)?;

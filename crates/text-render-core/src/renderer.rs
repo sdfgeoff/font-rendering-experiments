@@ -1,6 +1,6 @@
 use anyhow::Result;
 
-use crate::{FontData, FrameMetrics, Layout, ResourceLedger};
+use crate::{FontData, FrameMetrics, GlyphScene, RenderFrame, ResourceLedger};
 
 #[derive(Clone, Copy, Debug)]
 pub struct RenderContext {
@@ -15,13 +15,15 @@ pub struct RendererInfo {
     pub resolution_independent: bool,
 }
 
-/// Common contract used by every comparison approach.
+/// Common lifecycle used by every comparison technique.
 ///
-/// GPU handles remain implementation details. This keeps the core crate portable
-/// and makes byte accounting explicit rather than dependent on driver estimates.
+/// The bench owns layout, scene transforms, camera, framebuffer, depth state,
+/// blending, and timing boundaries. Implementations own font-derived resources,
+/// geometry generation, shaders, batching, and draw submission.
 pub trait Renderer {
     fn info(&self) -> RendererInfo;
-    fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()>;
-    fn render(&mut self, context: RenderContext) -> Result<FrameMetrics>;
+    fn prepare_font(&mut self, font: &FontData, glyph_ids: &[u16]) -> Result<()>;
+    fn update_scene(&mut self, scene: &GlyphScene) -> Result<()>;
+    fn render(&mut self, frame: RenderFrame) -> Result<FrameMetrics>;
     fn resources(&self) -> &ResourceLedger;
 }
