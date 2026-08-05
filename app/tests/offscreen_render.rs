@@ -6,6 +6,7 @@ use std::{
 };
 
 use adaptive_renderer::AdaptiveRenderer;
+use analytic_outline::{OutlineStore, Segment};
 use bitmap_renderer::BitmapRenderer;
 use cell_axial_renderer::CellAxialRenderer;
 use coverage_pyramid_renderer::CoveragePyramidRenderer;
@@ -112,34 +113,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
             ..LayoutOptions::default()
         },
     );
-    let mut event_loop_builder = EventLoop::builder();
-    #[cfg(target_os = "linux")]
-    event_loop_builder.with_any_thread(true);
-    let event_loop = event_loop_builder.build().unwrap();
-    let template = ConfigTemplateBuilder::new().with_alpha_size(8);
-    let (_window, config) = DisplayBuilder::new()
-        .build(&event_loop, template, |configs| {
-            configs
-                .min_by_key(|config| config.num_samples())
-                .expect("at least one GL configuration")
-        })
-        .unwrap();
-    let display = config.display();
-    let context_attributes = ContextAttributesBuilder::new()
-        .with_context_api(ContextApi::OpenGl(Some(Version::new(3, 3))))
-        .build(None);
-    let context = unsafe { display.create_context(&config, &context_attributes) }.unwrap();
-    let surface_attributes = SurfaceAttributesBuilder::<PbufferSurface>::new().build(
-        NonZeroU32::new(WIDTH as u32).unwrap(),
-        NonZeroU32::new(HEIGHT as u32).unwrap(),
-    );
-    let surface = unsafe { display.create_pbuffer_surface(&config, &surface_attributes) }.unwrap();
-    let _current_context = context.make_current(&surface).unwrap();
-    let gl = Arc::new(unsafe {
-        glow::Context::from_loader_function(|name| {
-            display.get_proc_address(&CString::new(name).unwrap())
-        })
-    });
+    let (gl, _current_context, _surface) = create_offscreen_context();
     let samples = unsafe { gl.get_parameter_i32(glow::SAMPLES) };
     eprintln!("offscreen framebuffer samples: {samples}");
     assert_eq!(samples, 0, "the rendering contract must not depend on MSAA");
@@ -633,6 +607,17 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     validate_styled_font_lod(&gl);
 }
 
+#[test]
+fn gpu_reference_matches_cpu_at_32x() {
+    let (gl, _current_context, _surface) = create_offscreen_context();
+    unsafe {
+        gl.viewport(0, 0, WIDTH as i32, HEIGHT as i32);
+        gl.clear_color(0.0, 0.0, 0.0, 0.0);
+    }
+    let font = FontData::load(corpus_font("DejaVuSans.ttf"), 0).unwrap();
+    validate_matched_reference_32x(&gl, &font);
+}
+
 fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
     let mut mae_totals = [0.0_f32; 9];
     let mut maximum_totals = [0_u16; 9];
@@ -871,6 +856,40 @@ fn validate_reference_renderer(gl: &Arc<glow::Context>) {
     assert!(
         difference < 2.0,
         "GPU outline reference disagrees with independent CPU reference: {difference:.4}"
+    );
+}
+
+fn validate_matched_reference_32x(gl: &Arc<glow::Context>, font: &FontData) {
+    let glyph_id = font.face().glyph_index('S').unwrap().0;
+    let bounds = font
+        .face()
+        .glyph_bounding_box(ttf_parser::GlyphId(glyph_id))
+        .unwrap();
+    let glyph = GlyphInstance {
+        glyph_id,
+        x: 120.25,
+        baseline_y: 220.375,
+        px: 48.0,
+    };
+    let layout = Layout {
+        glyphs: vec![glyph],
+        ..Layout::default()
+    };
+    let gpu_32x = gpu_reference_with_grid(gl, font, &layout, 32);
+    let cpu_32x = cpu_outline_sampled_glyph(font, &glyph, 32);
+    let scale = glyph.px / f32::from(font.summary().units_per_em);
+    let rect = [
+        glyph.x + f32::from(bounds.x_min) * scale - 2.0,
+        glyph.baseline_y - f32::from(bounds.y_max) * scale - 2.0,
+        glyph.x + f32::from(bounds.x_max) * scale + 2.0,
+        glyph.baseline_y - f32::from(bounds.y_min) * scale + 2.0,
+    ];
+    let mean = alpha_mean_absolute_difference_in_rect(&gpu_32x, &cpu_32x, rect);
+    let maximum = alpha_maximum_difference_in_rect(&gpu_32x, &cpu_32x, rect);
+    eprintln!("matched CPU/GPU 32× outline reference MAE/max: {mean:.6}/{maximum}");
+    assert!(
+        mean < 0.05 && maximum <= 1,
+        "32× GPU outline evaluation disagrees with the matched CPU implementation: {mean:.6}/{maximum}"
     );
 }
 
@@ -1805,6 +1824,42 @@ fn matrix_rotation_y(radians: f32) -> [f32; 16] {
     ]
 }
 
+fn create_offscreen_context() -> (
+    Arc<glow::Context>,
+    glutin::context::PossiblyCurrentContext,
+    glutin::surface::Surface<PbufferSurface>,
+) {
+    let mut event_loop_builder = EventLoop::builder();
+    #[cfg(target_os = "linux")]
+    event_loop_builder.with_any_thread(true);
+    let event_loop = event_loop_builder.build().unwrap();
+    let template = ConfigTemplateBuilder::new().with_alpha_size(8);
+    let (_window, config) = DisplayBuilder::new()
+        .build(&event_loop, template, |configs| {
+            configs
+                .min_by_key(|config| config.num_samples())
+                .expect("at least one GL configuration")
+        })
+        .unwrap();
+    let display = config.display();
+    let context_attributes = ContextAttributesBuilder::new()
+        .with_context_api(ContextApi::OpenGl(Some(Version::new(3, 3))))
+        .build(None);
+    let context = unsafe { display.create_context(&config, &context_attributes) }.unwrap();
+    let surface_attributes = SurfaceAttributesBuilder::<PbufferSurface>::new().build(
+        NonZeroU32::new(WIDTH as u32).unwrap(),
+        NonZeroU32::new(HEIGHT as u32).unwrap(),
+    );
+    let surface = unsafe { display.create_pbuffer_surface(&config, &surface_attributes) }.unwrap();
+    let current_context = context.make_current(&surface).unwrap();
+    let gl = Arc::new(unsafe {
+        glow::Context::from_loader_function(|name| {
+            display.get_proc_address(&CString::new(name).unwrap())
+        })
+    });
+    (gl, current_context, surface)
+}
+
 fn render_and_read(gl: &glow::Context, render: impl FnOnce()) -> Vec<u8> {
     unsafe {
         gl.clear(glow::COLOR_BUFFER_BIT);
@@ -1827,10 +1882,132 @@ fn render_and_read(gl: &glow::Context, render: impl FnOnce()) -> Vec<u8> {
 }
 
 fn gpu_reference(gl: &Arc<glow::Context>, font: &FontData, layout: &Layout) -> Vec<u8> {
-    let renderer = ReferenceRenderer::new(gl.clone(), font, layout).unwrap();
+    gpu_reference_with_grid(gl, font, layout, reference_renderer::SAMPLE_GRID)
+}
+
+fn gpu_reference_with_grid(
+    gl: &Arc<glow::Context>,
+    font: &FontData,
+    layout: &Layout,
+    sample_grid: usize,
+) -> Vec<u8> {
+    let renderer =
+        ReferenceRenderer::new_with_sample_grid(gl.clone(), font, layout, sample_grid).unwrap();
     render_and_read(gl, || {
         renderer.render([WIDTH as f32, HEIGHT as f32]);
     })
+}
+
+fn cpu_outline_sampled_glyph(
+    font: &FontData,
+    glyph: &GlyphInstance,
+    sample_grid: usize,
+) -> Vec<u8> {
+    let outlines = OutlineStore::build(font, [glyph.glyph_id]);
+    let outline = outlines.glyphs[&glyph.glyph_id];
+    let segments =
+        &outlines.segments[outline.segment_start..outline.segment_start + outline.segment_count];
+    let units = f32::from(font.summary().units_per_em);
+    let scale = glyph.px / units;
+    let bounds = outline.bounds;
+    let min_x = (glyph.x + bounds[0] * scale - 1.0).floor().max(0.0) as usize;
+    let max_x = (glyph.x + (bounds[0] + bounds[2]) * scale + 1.0)
+        .ceil()
+        .min(WIDTH as f32) as usize;
+    let min_y = (glyph.baseline_y - (bounds[1] + bounds[3]) * scale - 1.0)
+        .floor()
+        .max(0.0) as usize;
+    let max_y = (glyph.baseline_y - bounds[1] * scale + 1.0)
+        .ceil()
+        .min(HEIGHT as f32) as usize;
+    let sample_count = sample_grid * sample_grid;
+    let mut pixels = vec![0_u8; WIDTH * HEIGHT * 4];
+    for screen_y in min_y..max_y {
+        for screen_x in min_x..max_x {
+            let mut covered = 0_usize;
+            for sample_y in 0..sample_grid {
+                for sample_x in 0..sample_grid {
+                    let x = screen_x as f32 + (sample_x as f32 + 0.5) / sample_grid as f32;
+                    let y = screen_y as f32 + (sample_y as f32 + 0.5) / sample_grid as f32;
+                    let font_point = [(x - glyph.x) / scale, (glyph.baseline_y - y) / scale];
+                    covered += usize::from(cpu_inside_outline(font_point, segments));
+                }
+            }
+            let alpha = (covered as f32 / sample_count as f32 * 255.0).round() as u8;
+            let output_y = HEIGHT - 1 - screen_y;
+            pixels[(output_y * WIDTH + screen_x) * 4 + 3] = alpha;
+        }
+    }
+    pixels
+}
+
+fn cpu_inside_outline(point: [f32; 2], segments: &[Segment]) -> bool {
+    segments
+        .iter()
+        .copied()
+        .map(|segment| cpu_segment_winding(point, segment))
+        .sum::<i32>()
+        != 0
+}
+
+fn cpu_segment_winding(point: [f32; 2], segment: Segment) -> i32 {
+    let a = segment.p0();
+    let b = segment.control();
+    let c = segment.p2();
+    let low_y = a[1].min(b[1]).min(c[1]);
+    let high_y = a[1].max(b[1]).max(c[1]);
+    if point[1] < low_y || point[1] > high_y {
+        return 0;
+    }
+    if !segment.is_quadratic() {
+        if (a[1] > point[1]) != (c[1] > point[1]) {
+            let x = a[0] + (c[0] - a[0]) * (point[1] - a[1]) / (c[1] - a[1]);
+            if x > point[0] {
+                return if c[1] > a[1] { 1 } else { -1 };
+            }
+        }
+        return 0;
+    }
+    let qa = a[1] - 2.0 * b[1] + c[1];
+    let qb = 2.0 * (b[1] - a[1]);
+    let qc = a[1] - point[1];
+    let mut winding = 0;
+    let mut visit_root = |t: f32| {
+        let dy = 2.0 * qa * t + qb;
+        if cpu_uses_root(t, dy) {
+            let u = 1.0 - t;
+            let x = u * u * a[0] + 2.0 * u * t * b[0] + t * t * c[0];
+            if x > point[0] && dy.abs() > 1.0e-7 {
+                winding += if dy > 0.0 { 1 } else { -1 };
+            }
+        }
+    };
+    if qa.abs() < 1.0e-8 {
+        if qb.abs() > 1.0e-8 {
+            visit_root(-qc / qb);
+        }
+    } else {
+        let discriminant = qb * qb - 4.0 * qa * qc;
+        if discriminant >= 0.0 {
+            let root = discriminant.sqrt();
+            visit_root((-qb - root) / (2.0 * qa));
+            visit_root((-qb + root) / (2.0 * qa));
+        }
+    }
+    winding
+}
+
+fn cpu_uses_root(t: f32, dy: f32) -> bool {
+    const EPSILON: f32 = 1.0e-6;
+    if t > EPSILON && t < 1.0 - EPSILON {
+        true
+    } else if t.abs() <= EPSILON {
+        dy > 0.0
+    } else if (t - 1.0).abs() <= EPSILON {
+        dy < 0.0
+    } else {
+        false
+    }
 }
 
 fn cpu_supersampled_glyph(font: &FontData, glyph: &GlyphInstance, supersample: u32) -> Vec<u8> {

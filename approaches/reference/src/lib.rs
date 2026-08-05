@@ -51,8 +51,24 @@ pub struct ReferenceRenderer {
 
 impl ReferenceRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Self::new_with_sample_grid(gl, font, layout, SAMPLE_GRID)
+    }
+
+    /// Builds a reference renderer with a fixed square sampling grid.
+    ///
+    /// The UI uses 8×8. Higher values are intended for convergence and CPU/GPU
+    /// agreement tests, not interactive rendering.
+    pub fn new_with_sample_grid(
+        gl: Arc<glow::Context>,
+        font: &FontData,
+        layout: &Layout,
+        sample_grid: usize,
+    ) -> Result<Self> {
+        if !(1..=32).contains(&sample_grid) {
+            bail!("reference sample grid must be between 1 and 32");
+        }
         let (program, vao, instance_buffer, segment_texture) = unsafe {
-            let program = create_program(&gl)?;
+            let program = create_program(&gl, sample_grid)?;
             let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
             let buffer = gl.create_buffer().map_err(anyhow::Error::msg)?;
             let texture = gl.create_texture().map_err(anyhow::Error::msg)?;
@@ -329,19 +345,22 @@ float insideGlyph(vec2 p){int winding=0;
     return float(winding!=0);
 }
 void main(){vec2 dx=dFdx(v_font_pos),dy=dFdy(v_font_pos);float coverage=0.0;
-    for(int sy=0;sy<8;sy++)for(int sx=0;sx<8;sx++){
-        vec2 offset=(vec2(sx,sy)+vec2(0.5))/8.0-vec2(0.5);
+    for(int sy=0;sy<__SAMPLE_GRID__;sy++)for(int sx=0;sx<__SAMPLE_GRID__;sx++){
+        vec2 offset=(vec2(sx,sy)+vec2(0.5))/float(__SAMPLE_GRID__)-vec2(0.5);
         coverage+=insideGlyph(v_font_pos+dx*offset.x+dy*offset.y);
     }
-    float alpha=coverage/64.0*v_color.a;color=vec4(v_color.rgb*alpha,alpha);
+    float alpha=coverage/float(__SAMPLE_COUNT__)*v_color.a;color=vec4(v_color.rgb*alpha,alpha);
 }"#;
 
-unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
+unsafe fn create_program(gl: &glow::Context, sample_grid: usize) -> Result<glow::Program> {
     unsafe {
         let program = gl.create_program().map_err(anyhow::Error::msg)?;
+        let fragment = FRAGMENT
+            .replace("__SAMPLE_GRID__", &sample_grid.to_string())
+            .replace("__SAMPLE_COUNT__", &(sample_grid * sample_grid).to_string());
         for (kind, source) in [
             (glow::VERTEX_SHADER, VERTEX),
-            (glow::FRAGMENT_SHADER, FRAGMENT),
+            (glow::FRAGMENT_SHADER, fragment.as_str()),
         ] {
             let shader = gl.create_shader(kind).map_err(anyhow::Error::msg)?;
             gl.shader_source(shader, source);
@@ -372,6 +391,6 @@ mod tests {
     #[test]
     fn reference_uses_sixty_four_subpixel_samples() {
         assert_eq!(SAMPLE_GRID * SAMPLE_GRID, 64);
-        assert!(FRAGMENT.contains("coverage/64.0"));
+        assert!(FRAGMENT.contains("__SAMPLE_COUNT__"));
     }
 }

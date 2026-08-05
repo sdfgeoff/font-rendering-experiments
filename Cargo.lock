@@ -2627,6 +2627,7 @@ name = "text-render-lab"
 version = "0.1.0"
 dependencies = [
  "adaptive-renderer",
+ "analytic-outline",
  "anyhow",
  "bitmap-renderer",
  "cell-axial-renderer",

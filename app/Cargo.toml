@@ -40,5 +40,6 @@ text-render-core = { path = "../crates/text-render-core" }
 winit = "0.30"
 
 [dev-dependencies]
+analytic-outline = { path = "../crates/analytic-outline" }
 fontdue.workspace = true
 ttf-parser.workspace = true
