@@ -38,7 +38,7 @@ use strip_cell_renderer::StripCellRenderer;
 use summed_area_table_renderer::SummedAreaTableRenderer;
 use text_render_core::{
     Camera, FontData, GlyphInstance, GlyphScene, Layout, LayoutEngine, LayoutOptions, RenderFrame,
-    Renderer, SceneGlyph, Workload,
+    Renderer, SceneGlyph, Workload, layout_scene,
 };
 use winit::event_loop::EventLoop;
 #[cfg(target_os = "linux")]
@@ -280,7 +280,35 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         implicit_quadrature.render([WIDTH as f32, HEIGHT as f32])
     });
 
-    let direct = DirectOutlineRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let mut direct = DirectOutlineRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let mut moby_workload = Workload::lorem(1, 20.0);
+    moby_workload.runs[0].text = include_str!("../assets/moby-dick-loomings.txt").to_owned();
+    let moby_layout = LayoutEngine.layout(
+        &font,
+        &moby_workload,
+        LayoutOptions {
+            max_width: 720.0,
+            ..LayoutOptions::default()
+        },
+    );
+    direct.prepare(&font, &moby_layout).unwrap();
+    direct.update_scene(&layout_scene(&font, &moby_layout));
+    let mut added_glyph_workload = Workload::lorem(1, 192.0);
+    added_glyph_workload.runs[0].text = "#-".to_owned();
+    let added_glyph_layout = LayoutEngine.layout(
+        &font,
+        &added_glyph_workload,
+        LayoutOptions {
+            max_width: WIDTH as f32,
+            ..LayoutOptions::default()
+        },
+    );
+    direct.update_scene(&layout_scene(&font, &added_glyph_layout));
+    let added_glyph_pixels = render_and_read(&gl, || {
+        direct.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("direct outline incremental glyphs", &added_glyph_pixels);
+    direct.update_scene(&layout_scene(&font, &layout));
     let direct_pixels = render_and_read(&gl, || {
         direct.render([WIDTH as f32, HEIGHT as f32]);
     });

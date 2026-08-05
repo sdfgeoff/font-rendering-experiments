@@ -207,7 +207,9 @@ impl BvhOutlineRenderer {
         let started = Instant::now();
         self.instances.clear();
         for glyph in &scene.glyphs {
-            let range = self.ranges[&glyph.glyph_id];
+            let Some(range) = self.ranges.get(&glyph.glyph_id).copied() else {
+                continue;
+            };
             if range.start == range.end {
                 continue;
             }
@@ -359,6 +361,9 @@ impl Drop for BvhOutlineRenderer {
 impl Renderer for BvhOutlineRenderer {
     fn info(&self) -> RendererInfo {
         Self::info()
+    }
+    fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        Self::prepare(self, font, layout)
     }
     fn update_scene(&mut self, scene: &GlyphScene) {
         Self::update_scene(self, scene);

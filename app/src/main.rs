@@ -90,6 +90,7 @@ struct TechniqueEntry {
     font_prepare: Duration,
     scene_update: Duration,
     scene_revision: u64,
+    layout_revision: u64,
 }
 
 type RendererFactory = fn(Arc<glow::Context>, &FontData, &Layout) -> Result<Box<dyn Renderer>>;
@@ -122,6 +123,7 @@ impl TechniqueEntry {
             font_prepare: Duration::ZERO,
             scene_update: Duration::ZERO,
             scene_revision: 0,
+            layout_revision: 0,
         }
     }
 
@@ -131,6 +133,7 @@ impl TechniqueEntry {
         self.font_prepare = Duration::ZERO;
         self.scene_update = Duration::ZERO;
         self.scene_revision = 0;
+        self.layout_revision = 0;
         *self.metrics.lock().expect("metrics lock poisoned") = FrameMetrics::default();
     }
 }
@@ -187,12 +190,14 @@ struct LabApp {
     scene: GlyphScene,
     scene_case: SceneCase,
     text_scale: f32,
+    light_background: bool,
     navigation: ViewNavigation,
     started: Instant,
     techniques: Vec<TechniqueEntry>,
     scene_geometry: Arc<SceneGeometry>,
     font_status: Option<String>,
     scene_revision: u64,
+    layout_revision: u64,
 }
 
 fn main() -> Result<()> {
@@ -229,7 +234,7 @@ impl LabApp {
             )
         };
         let layout = build_layout(&font, SceneCase::Perspective);
-        let scene = build_scene(&font, &layout, SceneCase::Perspective, 1.0, 0.0);
+        let scene = build_scene(&font, &layout, SceneCase::Perspective, 1.0, 0.0, false);
         let preparation_layout = build_preparation_layout(&font);
         let techniques = technique_registry();
         let scene_geometry = Arc::new(SceneGeometry::new(gl.clone())?);
@@ -243,12 +248,14 @@ impl LabApp {
             scene,
             scene_case: SceneCase::Perspective,
             text_scale: 1.0,
+            light_background: false,
             navigation: ViewNavigation::default(),
             started: Instant::now(),
             techniques,
             scene_geometry,
             font_status: None,
             scene_revision: 1,
+            layout_revision: 1,
         };
         app.ensure_visible_techniques();
         Ok(app)
@@ -261,6 +268,7 @@ impl LabApp {
             self.scene_case,
             self.text_scale,
             self.started.elapsed().as_secs_f32(),
+            self.light_background,
         );
         self.scene_revision = self.scene_revision.wrapping_add(1).max(1);
         self.ensure_visible_techniques();
@@ -268,6 +276,7 @@ impl LabApp {
 
     fn rebuild_layout(&mut self) {
         self.layout = build_layout(&self.font, self.scene_case);
+        self.layout_revision = self.layout_revision.wrapping_add(1).max(1);
         self.update_scene();
     }
 
@@ -280,6 +289,7 @@ impl LabApp {
             self.scene_case,
             self.text_scale,
             self.started.elapsed().as_secs_f32(),
+            self.light_background,
         );
         let preparation_layout = build_preparation_layout(&font);
         self.font_path = path;
@@ -288,6 +298,7 @@ impl LabApp {
         self.layout = layout;
         self.scene = scene;
         self.scene_revision = self.scene_revision.wrapping_add(1).max(1);
+        self.layout_revision = self.layout_revision.wrapping_add(1).max(1);
         for technique in &mut self.techniques {
             technique.invalidate();
         }
@@ -310,6 +321,24 @@ impl LabApp {
                     Err(error) => {
                         technique.build_error = Some(format!("{error:#}"));
                         continue;
+                    }
+                }
+            }
+            if technique.layout_revision != self.layout_revision {
+                if let Some(renderer) = &technique.renderer {
+                    let started = Instant::now();
+                    let result = renderer
+                        .lock()
+                        .expect("technique lock poisoned")
+                        .prepare(&self.font, &self.layout);
+                    technique.font_prepare += started.elapsed();
+                    match result {
+                        Ok(()) => technique.layout_revision = self.layout_revision,
+                        Err(error) => {
+                            technique.build_error = Some(format!("{error:#}"));
+                            technique.renderer = None;
+                            continue;
+                        }
                     }
                 }
             }
@@ -386,6 +415,15 @@ impl eframe::App for LabApp {
                         if ui.button("Reset viewport").clicked() {
                             self.navigation = ViewNavigation::default();
                         }
+                        let background_label = if self.light_background {
+                            "Use dark background"
+                        } else {
+                            "Use white background"
+                        };
+                        if ui.button(background_label).clicked() {
+                            self.light_background = !self.light_background;
+                            self.update_scene();
+                        }
                         ui.small("Drag a viewport to pan · wheel to zoom");
                         ui.separator();
                         ui.heading("Techniques");
@@ -426,6 +464,7 @@ impl eframe::App for LabApp {
             let scene_case = self.scene_case;
             let geometry = self.scene_geometry.clone();
             let navigation = &mut self.navigation;
+            let light_background = self.light_background;
             egui::ScrollArea::horizontal()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
@@ -447,6 +486,7 @@ impl eframe::App for LabApp {
                                         scene_case,
                                         geometry.clone(),
                                         navigation,
+                                        light_background,
                                     );
                                 },
                             );
@@ -463,6 +503,7 @@ fn render_panel(
     scene_case: SceneCase,
     geometry: Arc<SceneGeometry>,
     navigation: &mut ViewNavigation,
+    light_background: bool,
 ) {
     ui.heading(technique.name)
         .on_hover_text(technique.description);
@@ -497,8 +538,12 @@ fn render_panel(
         }
     }
     response.on_hover_cursor(egui::CursorIcon::Grab);
-    ui.painter()
-        .rect_filled(rect, 2.0, egui::Color32::from_gray(20));
+    let background = if light_background {
+        egui::Color32::WHITE
+    } else {
+        egui::Color32::from_gray(20)
+    };
+    ui.painter().rect_filled(rect, 2.0, background);
     if let Some(renderer) = technique.renderer.clone() {
         let metrics = technique.metrics.clone();
         let navigation = *navigation;
@@ -690,6 +735,7 @@ fn build_scene(
     case: SceneCase,
     text_scale: f32,
     time: f32,
+    light_background: bool,
 ) -> GlyphScene {
     let units = f32::from(font.summary().units_per_em);
     let extent = if case == SceneCase::Lorem {
@@ -756,6 +802,8 @@ fn build_scene(
                 );
                 let mut color = if matches!(case, SceneCase::Overlap | SceneCase::Animated) {
                     palette[index % palette.len()]
+                } else if light_background {
+                    [0.04, 0.04, 0.04, 1.0]
                 } else {
                     [0.94, 0.94, 0.94, 1.0]
                 };
