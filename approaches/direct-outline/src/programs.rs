@@ -9,7 +9,8 @@ use anyhow::{Result, bail};
 use gl_timer::GpuTimer;
 use glow::HasContext as _;
 use text_render_core::{
-    FontData, FrameMetrics, Layout, RendererInfo, ResourceKind, ResourceLedger,
+    FontData, FrameMetrics, GlyphScene, Layout, RenderFrame, Renderer, RendererInfo, ResourceKind,
+    ResourceLedger, layout_scene, orthographic_camera,
 };
 
 use crate::{
@@ -34,9 +35,10 @@ struct Program {
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Instance {
-    transform: [f32; 4],
     bounds: [f32; 4],
     metadata: [f32; 4],
+    model: [f32; 16],
+    color: [f32; 4],
 }
 
 pub struct StripCellRenderer {
@@ -50,6 +52,7 @@ pub struct StripCellRenderer {
     strips_by_glyph: HashMap<u16, Vec<Strip>>,
     strip_ranges: HashMap<u16, Range>,
     strips: Vec<Strip>,
+    programs: HashMap<u16, Program>,
     instances: Vec<Instance>,
     rendered_glyphs: usize,
     ledger: ResourceLedger,
@@ -69,9 +72,16 @@ impl StripCellRenderer {
             gl.bind_vertex_array(Some(vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
             let stride = size_of::<Instance>() as i32;
-            for (location, offset) in [(0, 0), (1, 16), (2, 32)] {
+            for location in 0..7 {
                 gl.enable_vertex_attrib_array(location);
-                gl.vertex_attrib_pointer_f32(location, 4, glow::FLOAT, false, stride, offset);
+                gl.vertex_attrib_pointer_f32(
+                    location,
+                    4,
+                    glow::FLOAT,
+                    false,
+                    stride,
+                    location as i32 * 16,
+                );
                 gl.vertex_attrib_divisor(location, 1);
             }
             (program, vao, buffer, strips, cells, indices)
@@ -88,6 +98,7 @@ impl StripCellRenderer {
             strips_by_glyph: HashMap::new(),
             strip_ranges: HashMap::new(),
             strips: Vec::new(),
+            programs: HashMap::new(),
             instances: Vec::new(),
             rendered_glyphs: 0,
             ledger: ResourceLedger::default(),
@@ -129,17 +140,26 @@ impl StripCellRenderer {
         }
         let units = f32::from(font.summary().units_per_em);
         let (programs, cells, indices) = self.build_cells(&minimum_px, units);
+        self.programs = programs;
         self.upload_programs(&cells, &indices)?;
 
+        self.update_scene(&layout_scene(font, layout));
+        self.prepare_micros = started.elapsed().as_micros();
+        Ok(())
+    }
+
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        let started = Instant::now();
         self.instances.clear();
-        for glyph in &layout.glyphs {
-            let Some(program) = programs.get(&glyph.glyph_id) else {
+        for glyph in &scene.glyphs {
+            let Some(program) = self.programs.get(&glyph.glyph_id) else {
                 continue;
             };
             self.instances.push(Instance {
-                transform: [glyph.x, glyph.baseline_y, glyph.px / units, glyph.px],
                 bounds: program.bounds,
                 metadata: [program.cell_start as f32, 0.0, 0.0, 0.0],
+                model: glyph.model,
+                color: glyph.color,
             });
         }
         self.rendered_glyphs = self.instances.len();
@@ -158,7 +178,6 @@ impl StripCellRenderer {
             self.instances.len() * size_of::<Instance>(),
         );
         self.prepare_micros = started.elapsed().as_micros();
-        Ok(())
     }
 
     fn rebuild_strips(&mut self) -> Result<()> {
@@ -272,6 +291,13 @@ impl StripCellRenderer {
     }
 
     pub fn render(&self, viewport: [f32; 2]) -> FrameMetrics {
+        self.render_frame(RenderFrame {
+            camera: orthographic_camera([viewport[0] as u32, viewport[1] as u32]),
+            viewport_px: [viewport[0] as u32, viewport[1] as u32],
+        })
+    }
+
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
         let started = Instant::now();
         let mut timer = self.timer.lock().expect("GPU timer lock poisoned");
         timer.begin();
@@ -290,13 +316,15 @@ impl StripCellRenderer {
                         .uniform_1_i32(Some(&location), (unit - glow::TEXTURE0) as i32);
                 }
             }
-            if let Some(location) = self.gl.get_uniform_location(self.program, "u_viewport") {
-                self.gl
-                    .uniform_2_f32(Some(&location), viewport[0], viewport[1]);
+            for (name, matrix) in [
+                ("u_view", &frame.camera.view),
+                ("u_projection", &frame.camera.projection),
+            ] {
+                if let Some(location) = self.gl.get_uniform_location(self.program, name) {
+                    self.gl
+                        .uniform_matrix_4_f32_slice(Some(&location), false, matrix);
+                }
             }
-            self.gl.enable(glow::BLEND);
-            self.gl.blend_equation(glow::FUNC_ADD);
-            self.gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
             self.gl
                 .draw_arrays_instanced(glow::TRIANGLES, 0, 6, self.instances.len() as i32);
         }
@@ -327,6 +355,18 @@ impl Drop for StripCellRenderer {
             self.gl.delete_texture(self.cell_texture);
             self.gl.delete_texture(self.index_texture);
         }
+    }
+}
+
+impl Renderer for StripCellRenderer {
+    fn info(&self) -> RendererInfo {
+        Self::info()
+    }
+    fn update_scene(&mut self, scene: &GlyphScene) {
+        Self::update_scene(self, scene);
+    }
+    fn render(&mut self, frame: RenderFrame) -> FrameMetrics {
+        self.render_frame(frame)
     }
 }
 
@@ -405,18 +445,18 @@ fn upload_rgba(gl: &glow::Context, texture: glow::Texture, data: &[f32]) -> Resu
 }
 
 const VERTEX: &str = r#"#version 330 core
-layout(location=0) in vec4 i_transform;layout(location=1) in vec4 i_bounds;layout(location=2) in vec4 i_metadata;uniform vec2 u_viewport;
-out vec2 v_font_pos;out float v_scale;flat out vec4 v_bounds;flat out int v_cell_start;
+layout(location=0) in vec4 i_bounds;layout(location=1) in vec4 i_metadata;layout(location=2) in vec4 i_model0;layout(location=3) in vec4 i_model1;layout(location=4) in vec4 i_model2;layout(location=5) in vec4 i_model3;layout(location=6) in vec4 i_color;uniform mat4 u_view;uniform mat4 u_projection;
+out vec2 v_font_pos;out vec4 v_color;flat out vec4 v_bounds;flat out int v_cell_start;
 void main(){int id=gl_VertexID;vec2 c;if(id==0||id==3)c=vec2(0);else if(id==1)c=vec2(1,0);else if(id==2||id==4)c=vec2(1);else c=vec2(0,1);
-vec2 expansion=vec2(0.75/max(i_transform.z,1e-8));vec2 lo=i_bounds.xy-expansion,hi=i_bounds.zw+expansion;v_font_pos=mix(lo,hi,c);vec2 p=vec2(i_transform.x+v_font_pos.x*i_transform.z,i_transform.y-v_font_pos.y*i_transform.z);gl_Position=vec4(p.x/u_viewport.x*2.0-1.0,1.0-p.y/u_viewport.y*2.0,0,1);v_scale=i_transform.z;v_bounds=i_bounds;v_cell_start=int(i_metadata.x+0.5);}"#;
+vec2 lo=i_bounds.xy-vec2(32),hi=i_bounds.zw+vec2(32);v_font_pos=mix(lo,hi,c);mat4 model=mat4(i_model0,i_model1,i_model2,i_model3);gl_Position=u_projection*u_view*model*vec4(v_font_pos,0,1);v_color=i_color;v_bounds=i_bounds;v_cell_start=int(i_metadata.x+0.5);}"#;
 
 const FRAGMENT: &str = r#"#version 330 core
-in vec2 v_font_pos;in float v_scale;flat in vec4 v_bounds;flat in int v_cell_start;uniform sampler2D u_strips;uniform sampler2D u_cells;uniform sampler2D u_indices;out vec4 color;
+in vec2 v_font_pos;in vec4 v_color;flat in vec4 v_bounds;flat in int v_cell_start;uniform sampler2D u_strips;uniform sampler2D u_cells;uniform sampler2D u_indices;out vec4 color;
 vec4 loadTexel(sampler2D source,int n){int width=textureSize(source,0).x;return texelFetch(source,ivec2(n%width,n/width),0);}
 vec2 quadratic(vec2 a,vec2 b,vec2 c,float t){return mix(mix(a,b,t),mix(b,c,t),t);}
 float curveX(vec4 q0,vec4 q1,float y){vec2 a=q0.xy,b=q0.zw,c=q1.xy;if(q1.z<0.5){float t=(y-a.y)/(c.y-a.y);return mix(a,c,t).x;}float qa=a.y-2.0*b.y+c.y,qb=2.0*(b.y-a.y),qc=a.y-y;float t;if(abs(qa)<1e-7)t=-qc/qb;else{float root=sqrt(max(qb*qb-4.0*qa*qc,0.0));float t0=(-qb-root)/(2.0*qa),t1=(-qb+root)/(2.0*qa);t=(t0>=-0.0001&&t0<=1.0001)?t0:t1;}return quadratic(a,b,c,t).x;}
-float coverage(vec4 l0,vec4 l1,vec4 r0,vec4 r1,vec4 limits){float halfPixel=0.5/v_scale;if(v_font_pos.x+halfPixel<limits.z||v_font_pos.x-halfPixel>limits.w)return 0.0;float lo=max(v_font_pos.y-halfPixel,limits.x),hi=min(v_font_pos.y+halfPixel,limits.y);if(hi<=lo)return 0.0;float mid=(lo+hi)*0.5,halfRange=(hi-lo)*0.5,delta=halfRange*0.57735026919,pixelLeft=v_font_pos.x-halfPixel;float sum=0.0;for(int sample=0;sample<2;sample++){float y=mid+(sample==0?-delta:delta);float xl=curveX(l0,l1,y),xr=curveX(r0,r1,y);if(xl>xr){float swap=xl;xl=xr;xr=swap;}sum+=max(clamp((xr-pixelLeft)*v_scale,0.0,1.0)-clamp((xl-pixelLeft)*v_scale,0.0,1.0),0.0);}return(hi-lo)*v_scale*0.5*sum;}
-void main(){vec2 normalized=clamp((v_font_pos-v_bounds.xy)/max(v_bounds.zw-v_bounds.xy,vec2(1e-5)),vec2(0),vec2(0.999999));ivec2 cell=ivec2(floor(normalized*8.0));vec4 program=loadTexel(u_cells,v_cell_start+cell.y*8+cell.x);int offset=int(program.x+0.5),count=int(program.y+0.5);float alpha=0.0;for(int i=0;i<count;i++){int strip=int(loadTexel(u_indices,offset+i).x+0.5),base=strip*5;alpha+=coverage(loadTexel(u_strips,base),loadTexel(u_strips,base+1),loadTexel(u_strips,base+2),loadTexel(u_strips,base+3),loadTexel(u_strips,base+4));}alpha=clamp(alpha,0.0,1.0);color=vec4(vec3(0.92)*alpha,alpha);}"#;
+float insidePoint(vec2 p){vec2 normalized=clamp((p-v_bounds.xy)/max(v_bounds.zw-v_bounds.xy,vec2(1e-5)),vec2(0),vec2(0.999999));ivec2 cell=ivec2(floor(normalized*8.0));vec4 program=loadTexel(u_cells,v_cell_start+cell.y*8+cell.x);int offset=int(program.x+0.5),count=int(program.y+0.5);float inside=0.0;for(int i=0;i<count;i++){int strip=int(loadTexel(u_indices,offset+i).x+0.5),base=strip*5;vec4 limits=loadTexel(u_strips,base+4);if(p.y<limits.x||p.y>limits.y||p.x<limits.z||p.x>limits.w)continue;vec4 l0=loadTexel(u_strips,base),l1=loadTexel(u_strips,base+1),r0=loadTexel(u_strips,base+2),r1=loadTexel(u_strips,base+3);float xl=curveX(l0,l1,p.y),xr=curveX(r0,r1,p.y);if(xl>xr){float swap=xl;xl=xr;xr=swap;}inside=max(inside,float(p.x>=xl&&p.x<=xr));}return inside;}
+void main(){vec2 dx=dFdx(v_font_pos),dy=dFdy(v_font_pos);float alpha=0.0;for(int y=0;y<4;y++)for(int x=0;x<4;x++){vec2 o=(vec2(x,y)+.5)/4.0-.5;alpha+=insidePoint(v_font_pos+dx*o.x+dy*o.y);}alpha=alpha/16.0*v_color.a;color=vec4(v_color.rgb*alpha,alpha);}"#;
 
 unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
     unsafe {

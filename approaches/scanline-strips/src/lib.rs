@@ -1,1 +1,1 @@
-pub use direct_outline_renderer::ScanlineStripRenderer;
+pub use direct_outline_renderer::ProjectiveStripRenderer as ScanlineStripRenderer;

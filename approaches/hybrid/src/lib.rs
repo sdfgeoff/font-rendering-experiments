@@ -18,7 +18,8 @@ use bytemuck::{Pod, Zeroable};
 use gl_timer::GpuTimer;
 use glow::{HasContext as _, PixelUnpackData};
 use text_render_core::{
-    FontData, FrameMetrics, Layout, RendererInfo, ResourceKind, ResourceLedger,
+    FontData, FrameMetrics, GlyphScene, Layout, RenderFrame, Renderer, RendererInfo, ResourceKind,
+    ResourceLedger, layout_scene, orthographic_camera,
 };
 
 const GRID: usize = 4;
@@ -207,7 +208,9 @@ pub struct AccelerationStats {
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Instance {
-    origin_scale_metadata: [f32; 4],
+    metadata: [f32; 4],
+    model: [f32; 16],
+    color: [f32; 4],
 }
 
 pub struct HybridRenderer {
@@ -252,9 +255,18 @@ impl HybridRenderer {
             ];
             gl.bind_vertex_array(Some(vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-            gl.enable_vertex_attrib_array(0);
-            gl.vertex_attrib_pointer_f32(0, 4, glow::FLOAT, false, 16, 0);
-            gl.vertex_attrib_divisor(0, 1);
+            for location in 0..6 {
+                gl.enable_vertex_attrib_array(location);
+                gl.vertex_attrib_pointer_f32(
+                    location,
+                    4,
+                    glow::FLOAT,
+                    false,
+                    size_of::<Instance>() as i32,
+                    location as i32 * 16,
+                );
+                gl.vertex_attrib_divisor(location, 1);
+            }
             (program, vao, buffer, textures)
         };
         let timer = Mutex::new(GpuTimer::new(gl.clone()));
@@ -362,23 +374,25 @@ impl HybridRenderer {
             self.store = AccelerationStore::build(font, ids);
             self.upload_acceleration();
         }
-        let units_per_em = f32::from(font.summary().units_per_em);
+        self.update_scene(&layout_scene(font, layout));
+        self.prepare_micros = started.elapsed().as_micros();
+        Ok(())
+    }
+
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        let started = Instant::now();
         self.instances.clear();
-        for glyph in &layout.glyphs {
+        for glyph in &scene.glyphs {
             let Some(accelerated) = self.store.glyphs.get(&glyph.glyph_id) else {
                 continue;
             };
             if accelerated.outline.segment_count == 0 {
                 continue;
             }
-            let scale = glyph.px / units_per_em;
             self.instances.push(Instance {
-                origin_scale_metadata: [
-                    glyph.x,
-                    glyph.baseline_y,
-                    scale,
-                    accelerated.metadata_index as f32,
-                ],
+                metadata: [accelerated.metadata_index as f32, 0.0, 0.0, 0.0],
+                model: glyph.model,
+                color: glyph.color,
             });
         }
         unsafe {
@@ -395,10 +409,16 @@ impl HybridRenderer {
             self.instances.len() * size_of::<Instance>(),
         );
         self.prepare_micros = started.elapsed().as_micros();
-        Ok(())
     }
 
     pub fn render(&self, viewport_points: [f32; 2]) -> FrameMetrics {
+        self.render_frame(RenderFrame {
+            camera: orthographic_camera([viewport_points[0] as u32, viewport_points[1] as u32]),
+            viewport_px: [viewport_points[0] as u32, viewport_points[1] as u32],
+        })
+    }
+
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
         let started = Instant::now();
         let mut timer = self.timer.lock().expect("GPU timer lock poisoned");
         timer.begin();
@@ -419,17 +439,15 @@ impl HybridRenderer {
                     self.gl.uniform_1_i32(Some(&location), unit);
                 }
             }
-            if let Some(location) = self.gl.get_uniform_location(self.program, "u_viewport") {
-                self.gl
-                    .uniform_2_f32(Some(&location), viewport_points[0], viewport_points[1]);
+            for (name, matrix) in [
+                ("u_view", &frame.camera.view),
+                ("u_projection", &frame.camera.projection),
+            ] {
+                if let Some(location) = self.gl.get_uniform_location(self.program, name) {
+                    self.gl
+                        .uniform_matrix_4_f32_slice(Some(&location), false, matrix);
+                }
             }
-            self.gl.enable(glow::BLEND);
-            self.gl.blend_func_separate(
-                glow::SRC_ALPHA,
-                glow::ONE_MINUS_SRC_ALPHA,
-                glow::ONE,
-                glow::ONE_MINUS_SRC_ALPHA,
-            );
             self.gl
                 .draw_arrays_instanced(glow::TRIANGLES, 0, 6, self.instances.len() as i32);
             self.gl.active_texture(glow::TEXTURE0);
@@ -484,6 +502,13 @@ impl CellAxialRenderer {
         self.inner.render(viewport_points)
     }
 
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        self.inner.update_scene(scene);
+    }
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
+        self.inner.render_frame(frame)
+    }
+
     pub fn gpu_bytes(&self) -> usize {
         self.inner.gpu_bytes()
     }
@@ -499,6 +524,30 @@ impl Drop for HybridRenderer {
                 self.gl.delete_texture(texture);
             }
         }
+    }
+}
+
+impl Renderer for HybridRenderer {
+    fn info(&self) -> RendererInfo {
+        Self::info()
+    }
+    fn update_scene(&mut self, scene: &GlyphScene) {
+        Self::update_scene(self, scene);
+    }
+    fn render(&mut self, frame: RenderFrame) -> FrameMetrics {
+        self.render_frame(frame)
+    }
+}
+
+impl Renderer for CellAxialRenderer {
+    fn info(&self) -> RendererInfo {
+        Self::info()
+    }
+    fn update_scene(&mut self, scene: &GlyphScene) {
+        Self::update_scene(self, scene);
+    }
+    fn render(&mut self, frame: RenderFrame) -> FrameMetrics {
+        self.render_frame(frame)
     }
 }
 
@@ -569,23 +618,24 @@ unsafe fn create_axial_program(gl: &glow::Context) -> Result<glow::Program> {
 }
 
 const VERTEX: &str = r#"#version 330 core
-layout(location=0) in vec4 i_instance;uniform sampler2D u_glyphs;
-uniform vec2 u_viewport;flat out int v_cellStart;flat out float v_scale;
+layout(location=0) in vec4 i_metadata;layout(location=1) in vec4 i_model0;layout(location=2) in vec4 i_model1;
+layout(location=3) in vec4 i_model2;layout(location=4) in vec4 i_model3;layout(location=5) in vec4 i_color;uniform sampler2D u_glyphs;
+uniform mat4 u_view;uniform mat4 u_projection;flat out int v_cellStart;
 flat out vec2 v_boundsMin;flat out vec2 v_boundsSize;out vec2 v_point;
+out vec4 v_color;
 const vec2 C[6]=vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
 vec4 fetchAt(int i){ivec2 s=textureSize(u_glyphs,0);return texelFetch(u_glyphs,ivec2(i%s.x,i/s.x),0);}
-void main(){vec2 c=C[gl_VertexID];int metadata=int(i_instance.w+0.5);vec4 bounds=fetchAt(metadata*2);vec4 acceleration=fetchAt(metadata*2+1);
-v_scale=i_instance.z;float pad=2.0/max(v_scale,1e-6);v_boundsMin=bounds.xy;v_boundsSize=bounds.zw;v_cellStart=int(acceleration.x+0.5);
-vec2 localMin=bounds.xy-vec2(pad);vec2 localSize=bounds.zw+vec2(2.0*pad);vec2 local=vec2(localMin.x+c.x*localSize.x,localMin.y+(1.0-c.y)*localSize.y);
-vec2 p=vec2(i_instance.x+local.x*v_scale,i_instance.y-local.y*v_scale);
-gl_Position=vec4(p.x/u_viewport.x*2.0-1.0,1.0-p.y/u_viewport.y*2.0,0,1);
-v_point=local;}
+void main(){vec2 c=C[gl_VertexID];int metadata=int(i_metadata.x+0.5);vec4 bounds=fetchAt(metadata*2);vec4 acceleration=fetchAt(metadata*2+1);
+v_boundsMin=bounds.xy;v_boundsSize=bounds.zw;v_cellStart=int(acceleration.x+0.5);
+vec2 localMin=bounds.xy-vec2(32);vec2 localSize=bounds.zw+vec2(64);vec2 local=vec2(localMin.x+c.x*localSize.x,localMin.y+(1.0-c.y)*localSize.y);
+mat4 model=mat4(i_model0,i_model1,i_model2,i_model3);gl_Position=u_projection*u_view*model*vec4(local,0,1);
+v_point=local;v_color=i_color;}
 "#;
 
 const FRAGMENT: &str = r#"#version 330 core
 uniform sampler2D u_segments,u_cells,u_indices;
-flat in int v_cellStart;flat in float v_scale;flat in vec2 v_boundsMin,v_boundsSize;
-in vec2 v_point;out vec4 color;const float PI=3.141592653589793;const int GRID=4;
+flat in int v_cellStart;flat in vec2 v_boundsMin,v_boundsSize;
+in vec2 v_point;in vec4 v_color;out vec4 color;const float PI=3.141592653589793;const int GRID=4;
 vec4 fetchAt(sampler2D t,int i){ivec2 s=textureSize(t,0);return texelFetch(t,ivec2(i%s.x,i/s.x),0);}
 float fetchScalar(sampler2D t,int i){vec4 v=fetchAt(t,i/4);return v[i%4];}
 float cross2(vec2 a,vec2 b){return a.x*b.y-a.y*b.x;}
@@ -612,13 +662,13 @@ for(int i=0;i<listCount;i++){int segmentIndex=int(fetchScalar(u_indices,listStar
 if(b.z<0.5){vec2 edge=p2-p0;float denominator=cross2(edge,path);if(abs(denominator)>1e-8){float t=cross2(center-p0,path)/denominator;pathCross(t,p0,(p0+p2)*0.5,p2,center,path,winding);}distanceToEdge=min(distanceToEdge,lineDistance(v_point,p0,p2));}
 else{vec2 qa=p0-2.0*p1+p2,qb=2.0*(p1-p0),qc=p0-center;vec2 roots;int n=quadraticRoots(cross2(qa,path),cross2(qb,path),cross2(qc,path),roots);
 pathCross(roots.x,p0,p1,p2,center,path,winding);if(n>1)pathCross(roots.y,p0,p1,p2,center,path,winding);distanceToEdge=min(distanceToEdge,quadDistance(v_point,p0,p1,p2));}}
-float signedPixels=(winding!=0?1.0:-1.0)*distanceToEdge*v_scale;float coverage=clamp(signedPixels+0.5,0.0,1.0);color=vec4(vec3(0.92),coverage);}
+float footprint=max(length(dFdx(v_point))+length(dFdy(v_point)),1e-6);float signedPixels=(winding!=0?1.0:-1.0)*distanceToEdge/footprint;float coverage=clamp(signedPixels+0.5,0.0,1.0);float alpha=coverage*v_color.a;color=vec4(v_color.rgb*alpha,alpha);}
 "#;
 
 const CELL_AXIAL_FRAGMENT: &str = r#"#version 330 core
 uniform sampler2D u_segments,u_cells,u_indices;
-flat in int v_cellStart;flat in float v_scale;flat in vec2 v_boundsMin,v_boundsSize;
-in vec2 v_point;out vec4 color;const int GRID=4;
+flat in int v_cellStart;flat in vec2 v_boundsMin,v_boundsSize;
+in vec2 v_point;in vec4 v_color;out vec4 color;const int GRID=4;
 vec4 fetchAt(sampler2D t,int i){ivec2 s=textureSize(t,0);return texelFetch(t,ivec2(i%s.x,i/s.x),0);}
 float fetchScalar(sampler2D t,int i){vec4 v=fetchAt(t,i/4);return v[i%4];}
 float cross2(vec2 a,vec2 b){return a.x*b.y-a.y*b.x;}
@@ -632,7 +682,7 @@ void pathCross(float t,vec2 p0,vec2 p1,vec2 p2,vec2 center,vec2 path,inout int w
 void axialCross(float t,vec2 p0,vec2 p1,vec2 p2,bool horizontal,inout float before,inout float remaining,inout float weight){
  if(t<0.0||t>=1.0)return;vec2 q=mix(mix(p0,p1,t),mix(p1,p2,t),t);vec2 tangent=2.0*mix(p1-p0,p2-p1,t);
  float derivative=horizontal?tangent.y:tangent.x;if(abs(derivative)<1e-7)return;
- float r=(horizontal?q.x-v_point.x:q.y-v_point.y)*v_scale;if(r<=-0.5||r>=0.5)return;
+ float pixelsPerUnit=1.0/max(horizontal?fwidth(v_point.x):fwidth(v_point.y),1e-9);float r=(horizontal?q.x-v_point.x:q.y-v_point.y)*pixelsPerUnit;if(r<=-0.5||r>=0.5)return;
  float delta=horizontal?-sign(tangent.y):sign(tangent.x);if(r<0.0)before+=delta;
  remaining+=delta*(0.5-r);weight=max(weight,1.0-2.0*abs(r));}
 void main(){vec2 normalized=clamp((v_point-v_boundsMin)/max(v_boundsSize,vec2(1e-5)),vec2(0),vec2(0.999999));
@@ -649,7 +699,7 @@ void main(){vec2 normalized=clamp((v_point-v_boundsMin)/max(v_boundsSize,vec2(1e
  float hArea=float(winding)-hBefore+hRemaining;float vArea=float(winding)-vBefore+vRemaining;
  float hc=clamp(abs(hArea),0.0,1.0),vc=clamp(abs(vArea),0.0,1.0);
  float weighted=(hc*hWeight+vc*vWeight)/max(hWeight+vWeight,1.0/65536.0);
- float coverage=max(weighted,min(hc,vc));color=vec4(vec3(0.92),clamp(coverage,0.0,1.0));}
+ float coverage=max(weighted,min(hc,vc));float alpha=clamp(coverage,0.0,1.0)*v_color.a;color=vec4(v_color.rgb*alpha,alpha);}
 "#;
 
 #[cfg(test)]

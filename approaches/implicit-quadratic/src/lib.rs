@@ -13,7 +13,8 @@ use glow::HasContext as _;
 use lyon_path::{Path, math::point};
 use lyon_tessellation::{BuffersBuilder, FillOptions, FillTessellator, FillVertex, VertexBuffers};
 use text_render_core::{
-    FontData, FrameMetrics, Layout, RendererInfo, ResourceKind, ResourceLedger,
+    FontData, FrameMetrics, GlyphScene, Layout, RenderFrame, Renderer, RendererInfo, ResourceKind,
+    ResourceLedger, layout_scene, orthographic_camera,
 };
 use ttf_parser::OutlineBuilder;
 
@@ -62,7 +63,8 @@ struct Vertex {
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Instance {
-    transform: [f32; 4],
+    model: [f32; 16],
+    color: [f32; 4],
 }
 
 #[derive(Clone, Copy)]
@@ -361,9 +363,18 @@ impl ImplicitQuadraticRenderer {
             gl.enable_vertex_attrib_array(4);
             gl.vertex_attrib_pointer_f32(4, 1, glow::FLOAT, false, size_of::<Vertex>() as i32, 24);
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(instances));
-            gl.enable_vertex_attrib_array(1);
-            gl.vertex_attrib_pointer_f32(1, 4, glow::FLOAT, false, 16, 0);
-            gl.vertex_attrib_divisor(1, 1);
+            for location in 5..10 {
+                gl.enable_vertex_attrib_array(location);
+                gl.vertex_attrib_pointer_f32(
+                    location,
+                    4,
+                    glow::FLOAT,
+                    false,
+                    size_of::<Instance>() as i32,
+                    (location - 5) as i32 * 16,
+                );
+                gl.vertex_attrib_divisor(location, 1);
+            }
             (fill, curve, line_add, line_subtract, vao, vb, ib, instances)
         };
         let timer = Mutex::new(GpuTimer::new(gl.clone()));
@@ -414,29 +425,33 @@ impl ImplicitQuadraticRenderer {
         if changed {
             self.rebuild()?;
         }
+        self.update_scene(&layout_scene(font, layout));
+        self.prepare_micros = started.elapsed().as_micros();
+        Ok(())
+    }
+
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        let started = Instant::now();
         self.instances.clear();
         self.draws.clear();
         self.rendered_glyphs = 0;
-        let units = f32::from(font.summary().units_per_em);
-        let mut ids: Vec<_> = layout.glyphs.iter().map(|g| g.glyph_id).collect();
-        ids.sort_unstable();
-        ids.dedup();
-        for id in ids {
-            let range = self.ranges[&id];
+        for glyph in &scene.glyphs {
+            let Some(range) = self.ranges.get(&glyph.glyph_id).copied() else {
+                continue;
+            };
             if range.fill_count == 0 {
                 continue;
             }
             let start = self.instances.len();
-            for glyph in layout.glyphs.iter().filter(|g| g.glyph_id == id) {
-                self.instances.push(Instance {
-                    transform: [glyph.x, glyph.baseline_y, glyph.px / units, glyph.px],
-                });
-                self.rendered_glyphs += 1;
-            }
+            self.instances.push(Instance {
+                model: glyph.model,
+                color: glyph.color,
+            });
+            self.rendered_glyphs += 1;
             self.draws.push(Draw {
                 range,
                 instance_start: start,
-                instance_count: self.instances.len() - start,
+                instance_count: 1,
             });
         }
         unsafe {
@@ -454,7 +469,6 @@ impl ImplicitQuadraticRenderer {
             self.instances.len() * size_of::<Instance>(),
         );
         self.prepare_micros = started.elapsed().as_micros();
-        Ok(())
     }
 
     fn rebuild(&mut self) -> Result<()> {
@@ -516,30 +530,36 @@ impl ImplicitQuadraticRenderer {
     }
 
     pub fn render(&self, viewport: [f32; 2]) -> FrameMetrics {
+        self.render_frame(RenderFrame {
+            camera: orthographic_camera([viewport[0] as u32, viewport[1] as u32]),
+            viewport_px: [viewport[0] as u32, viewport[1] as u32],
+        })
+    }
+
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
         let started = Instant::now();
         let mut timer = self.timer.lock().expect("GPU timer lock poisoned");
         timer.begin();
         unsafe {
             self.gl.bind_vertex_array(Some(self.vao));
-            self.gl.enable(glow::MULTISAMPLE);
             self.gl.disable(glow::BLEND);
             self.gl.use_program(Some(self.fill_program));
-            set_viewport(&self.gl, self.fill_program, viewport);
+            set_frame(&self.gl, self.fill_program, frame);
             self.draw_pass(|r| (0, r.fill_count));
             self.gl.enable(glow::BLEND);
             self.gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
             self.gl.use_program(Some(self.curve_program));
-            set_viewport(&self.gl, self.curve_program, viewport);
+            set_frame(&self.gl, self.curve_program, frame);
             self.draw_pass(|r| (r.add_start, r.add_count));
             self.gl.blend_func(glow::ZERO, glow::ONE_MINUS_SRC_ALPHA);
             self.draw_pass(|r| (r.subtract_start, r.subtract_count));
             self.gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
             self.gl.use_program(Some(self.line_add_program));
-            set_viewport(&self.gl, self.line_add_program, viewport);
+            set_frame(&self.gl, self.line_add_program, frame);
             self.draw_pass(|r| (r.line_add_start, r.line_add_count));
             self.gl.blend_func(glow::ZERO, glow::ONE_MINUS_SRC_ALPHA);
             self.gl.use_program(Some(self.line_subtract_program));
-            set_viewport(&self.gl, self.line_subtract_program, viewport);
+            set_frame(&self.gl, self.line_subtract_program, frame);
             self.draw_pass(|r| (r.line_subtract_start, r.line_subtract_count));
             self.gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
         }
@@ -577,14 +597,20 @@ impl ImplicitQuadraticRenderer {
             unsafe {
                 self.gl
                     .bind_buffer(glow::ARRAY_BUFFER, Some(self.instance_buffer));
-                self.gl.vertex_attrib_pointer_f32(
-                    1,
-                    4,
-                    glow::FLOAT,
-                    false,
-                    16,
-                    i32::try_from(draw.instance_start * size_of::<Instance>()).unwrap(),
-                );
+                for location in 5..10 {
+                    self.gl.vertex_attrib_pointer_f32(
+                        location,
+                        4,
+                        glow::FLOAT,
+                        false,
+                        size_of::<Instance>() as i32,
+                        i32::try_from(
+                            draw.instance_start * size_of::<Instance>()
+                                + (location - 5) as usize * 16,
+                        )
+                        .unwrap(),
+                    );
+                }
                 self.gl.draw_elements_instanced_base_vertex(
                     glow::TRIANGLES,
                     count,
@@ -630,8 +656,27 @@ impl QuadratureImplicitRenderer {
         self.0.render(viewport)
     }
 
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        self.0.update_scene(scene);
+    }
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
+        self.0.render_frame(frame)
+    }
+
     pub fn gpu_bytes(&self) -> usize {
         self.0.gpu_bytes()
+    }
+}
+
+impl Renderer for QuadratureImplicitRenderer {
+    fn info(&self) -> RendererInfo {
+        Self::info()
+    }
+    fn update_scene(&mut self, scene: &GlyphScene) {
+        Self::update_scene(self, scene);
+    }
+    fn render(&mut self, frame: RenderFrame) -> FrameMetrics {
+        self.render_frame(frame)
     }
 }
 
@@ -650,26 +695,51 @@ impl Drop for ImplicitQuadraticRenderer {
     }
 }
 
-const VERTEX_SHADER: &str = r#"#version 330 core
-layout(location=0) in vec2 i_position; layout(location=1) in vec4 i_transform; layout(location=2) in vec2 i_implicit; layout(location=3) in vec2 i_normal; layout(location=4) in float i_side;
-uniform vec2 u_viewport; out vec2 v_implicit; out float v_side;
-void main(){vec2 p=vec2(i_transform.x+i_position.x*i_transform.z,i_transform.y-i_position.y*i_transform.z);p+=vec2(i_normal.x,-i_normal.y)*i_side*0.75;gl_Position=vec4(p.x/u_viewport.x*2.0-1.0,1.0-p.y/u_viewport.y*2.0,0,1);v_implicit=i_implicit;v_side=i_side;}"#;
-const FILL_FRAGMENT: &str = r#"#version 330 core
-out vec4 color; void main(){color=vec4(vec3(0.92),1.0);}"#;
-const CURVE_FRAGMENT: &str = r#"#version 330 core
-in vec2 v_implicit; out vec4 color; void main(){float f=v_implicit.x*v_implicit.x-v_implicit.y;float a=clamp(0.5-f/max(fwidth(f),1e-6),0.0,1.0);color=vec4(vec3(0.92)*a,a);}"#;
-const QUADRATURE_CURVE_FRAGMENT: &str = r#"#version 330 core
-in vec2 v_implicit;out vec4 color;
-void main(){vec2 dx=dFdx(v_implicit),dy=dFdy(v_implicit);float a=0.0;for(int iy=0;iy<4;iy++){for(int ix=0;ix<4;ix++){vec2 offset=(vec2(ix,iy)+vec2(0.5))/4.0-vec2(0.5);vec2 uv=v_implicit+dx*offset.x+dy*offset.y;a+=float(uv.x*uv.x-uv.y<=0.0);}}a/=16.0;color=vec4(vec3(0.92)*a,a);}"#;
-const LINE_ADD_FRAGMENT: &str = r#"#version 330 core
-in float v_side; out vec4 color; void main(){float a=clamp(0.5+v_side/max(fwidth(v_side),1e-6),0.0,1.0);color=vec4(vec3(0.92)*a,a);}"#;
-const LINE_SUBTRACT_FRAGMENT: &str = r#"#version 330 core
-in float v_side; out vec4 color; void main(){float a=clamp(0.5-v_side/max(fwidth(v_side),1e-6),0.0,1.0);color=vec4(vec3(0.92)*a,a);}"#;
+impl Renderer for ImplicitQuadraticRenderer {
+    fn info(&self) -> RendererInfo {
+        Self::info()
+    }
+    fn update_scene(&mut self, scene: &GlyphScene) {
+        Self::update_scene(self, scene);
+    }
+    fn render(&mut self, frame: RenderFrame) -> FrameMetrics {
+        self.render_frame(frame)
+    }
+}
 
-unsafe fn set_viewport(gl: &glow::Context, program: glow::Program, viewport: [f32; 2]) {
+const VERTEX_SHADER: &str = r#"#version 330 core
+layout(location=0) in vec2 i_position;layout(location=2) in vec2 i_implicit;layout(location=3) in vec2 i_normal;layout(location=4) in float i_side;
+layout(location=5) in vec4 i_model0;layout(location=6) in vec4 i_model1;layout(location=7) in vec4 i_model2;layout(location=8) in vec4 i_model3;layout(location=9) in vec4 i_color;
+uniform vec2 u_viewport;uniform mat4 u_view;uniform mat4 u_projection;out vec2 v_implicit;out float v_side;out vec4 v_color;
+void main(){mat4 model=mat4(i_model0,i_model1,i_model2,i_model3);vec4 clip=u_projection*u_view*model*vec4(i_position,0,1);vec4 nclip=u_projection*u_view*model*vec4(i_position+i_normal,0,1);vec2 d=(nclip.xy/nclip.w-clip.xy/clip.w)*u_viewport;if(length(d)>1e-5)clip.xy+=normalize(d)*i_side*vec2(1.5/u_viewport.x,1.5/u_viewport.y)*clip.w;gl_Position=clip;v_implicit=i_implicit;v_side=i_side;v_color=i_color;}"#;
+const FILL_FRAGMENT: &str = r#"#version 330 core
+in vec4 v_color;out vec4 color;void main(){color=vec4(v_color.rgb*v_color.a,v_color.a);}"#;
+const CURVE_FRAGMENT: &str = r#"#version 330 core
+in vec2 v_implicit;in vec4 v_color;out vec4 color;void main(){float f=v_implicit.x*v_implicit.x-v_implicit.y;float a=clamp(0.5-f/max(fwidth(f),1e-6),0.0,1.0)*v_color.a;color=vec4(v_color.rgb*a,a);}"#;
+const QUADRATURE_CURVE_FRAGMENT: &str = r#"#version 330 core
+in vec2 v_implicit;in vec4 v_color;out vec4 color;
+void main(){vec2 dx=dFdx(v_implicit),dy=dFdy(v_implicit);float a=0.0;for(int iy=0;iy<4;iy++){for(int ix=0;ix<4;ix++){vec2 offset=(vec2(ix,iy)+vec2(0.5))/4.0-vec2(0.5);vec2 uv=v_implicit+dx*offset.x+dy*offset.y;a+=float(uv.x*uv.x-uv.y<=0.0);}}a=a/16.0*v_color.a;color=vec4(v_color.rgb*a,a);}"#;
+const LINE_ADD_FRAGMENT: &str = r#"#version 330 core
+in float v_side;in vec4 v_color;out vec4 color;void main(){float a=clamp(0.5+v_side/max(fwidth(v_side),1e-6),0.0,1.0)*v_color.a;color=vec4(v_color.rgb*a,a);}"#;
+const LINE_SUBTRACT_FRAGMENT: &str = r#"#version 330 core
+in float v_side;in vec4 v_color;out vec4 color;void main(){float a=clamp(0.5-v_side/max(fwidth(v_side),1e-6),0.0,1.0)*v_color.a;color=vec4(v_color.rgb*a,a);}"#;
+
+unsafe fn set_frame(gl: &glow::Context, program: glow::Program, frame: RenderFrame) {
     unsafe {
         if let Some(location) = gl.get_uniform_location(program, "u_viewport") {
-            gl.uniform_2_f32(Some(&location), viewport[0], viewport[1]);
+            gl.uniform_2_f32(
+                Some(&location),
+                frame.viewport_px[0] as f32,
+                frame.viewport_px[1] as f32,
+            );
+        }
+        for (name, matrix) in [
+            ("u_view", &frame.camera.view),
+            ("u_projection", &frame.camera.projection),
+        ] {
+            if let Some(location) = gl.get_uniform_location(program, name) {
+                gl.uniform_matrix_4_f32_slice(Some(&location), false, matrix);
+            }
         }
     }
 }

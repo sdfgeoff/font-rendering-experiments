@@ -20,7 +20,8 @@ use bytemuck::{Pod, Zeroable};
 use gl_timer::GpuTimer;
 use glow::{HasContext as _, PixelUnpackData};
 use text_render_core::{
-    FontData, FrameMetrics, Layout, RendererInfo, ResourceKind, ResourceLedger,
+    FontData, FrameMetrics, GlyphScene, Layout, RenderFrame, Renderer, RendererInfo, ResourceKind,
+    ResourceLedger, layout_scene, orthographic_camera,
 };
 
 const TEXTURE_WIDTH: usize = 1024;
@@ -192,7 +193,9 @@ fn is_axis_parallel(segment: Segment, axis: Axis) -> bool {
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Instance {
-    origin_scale_metadata: [f32; 4],
+    metadata: [f32; 4],
+    model: [f32; 16],
+    color: [f32; 4],
 }
 
 pub struct SlugRenderer {
@@ -223,9 +226,18 @@ impl SlugRenderer {
             ];
             gl.bind_vertex_array(Some(vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-            gl.enable_vertex_attrib_array(0);
-            gl.vertex_attrib_pointer_f32(0, 4, glow::FLOAT, false, 16, 0);
-            gl.vertex_attrib_divisor(0, 1);
+            for location in 0..6 {
+                gl.enable_vertex_attrib_array(location);
+                gl.vertex_attrib_pointer_f32(
+                    location,
+                    4,
+                    glow::FLOAT,
+                    false,
+                    size_of::<Instance>() as i32,
+                    location as i32 * 16,
+                );
+                gl.vertex_attrib_divisor(location, 1);
+            }
             for texture in textures {
                 gl.bind_texture(glow::TEXTURE_2D, Some(texture));
                 gl.tex_parameter_i32(
@@ -323,19 +335,22 @@ impl SlugRenderer {
             self.store = BandStore::build(font, ids);
             self.upload_store();
         }
-        let units_per_em = f32::from(font.summary().units_per_em);
+        self.update_scene(&layout_scene(font, layout));
+        self.prepare_micros = started.elapsed().as_micros();
+        Ok(())
+    }
+
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        let started = Instant::now();
         self.instances.clear();
-        for glyph in &layout.glyphs {
+        for glyph in &scene.glyphs {
             let Some(banded) = self.store.glyphs.get(&glyph.glyph_id) else {
                 continue;
             };
             self.instances.push(Instance {
-                origin_scale_metadata: [
-                    glyph.x,
-                    glyph.baseline_y,
-                    glyph.px / units_per_em,
-                    banded.metadata_index as f32,
-                ],
+                metadata: [banded.metadata_index as f32, 0.0, 0.0, 0.0],
+                model: glyph.model,
+                color: glyph.color,
             });
         }
         unsafe {
@@ -352,10 +367,16 @@ impl SlugRenderer {
             self.instances.len() * size_of::<Instance>(),
         );
         self.prepare_micros = started.elapsed().as_micros();
-        Ok(())
     }
 
     pub fn render(&self, viewport_points: [f32; 2]) -> FrameMetrics {
+        self.render_frame(RenderFrame {
+            camera: orthographic_camera([viewport_points[0] as u32, viewport_points[1] as u32]),
+            viewport_px: [viewport_points[0] as u32, viewport_points[1] as u32],
+        })
+    }
+
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
         let started = Instant::now();
         let mut timer = self.timer.lock().expect("GPU timer lock poisoned");
         timer.begin();
@@ -376,17 +397,15 @@ impl SlugRenderer {
                     self.gl.uniform_1_i32(Some(&location), unit);
                 }
             }
-            if let Some(location) = self.gl.get_uniform_location(self.program, "u_viewport") {
-                self.gl
-                    .uniform_2_f32(Some(&location), viewport_points[0], viewport_points[1]);
+            for (name, matrix) in [
+                ("u_view", &frame.camera.view),
+                ("u_projection", &frame.camera.projection),
+            ] {
+                if let Some(location) = self.gl.get_uniform_location(self.program, name) {
+                    self.gl
+                        .uniform_matrix_4_f32_slice(Some(&location), false, matrix);
+                }
             }
-            self.gl.enable(glow::BLEND);
-            self.gl.blend_func_separate(
-                glow::SRC_ALPHA,
-                glow::ONE_MINUS_SRC_ALPHA,
-                glow::ONE,
-                glow::ONE_MINUS_SRC_ALPHA,
-            );
             self.gl
                 .draw_arrays_instanced(glow::TRIANGLES, 0, 6, self.instances.len() as i32);
             self.gl.active_texture(glow::TEXTURE0);
@@ -457,6 +476,18 @@ impl Drop for SlugRenderer {
     }
 }
 
+impl Renderer for SlugRenderer {
+    fn info(&self) -> RendererInfo {
+        Self::info()
+    }
+    fn update_scene(&mut self, scene: &GlyphScene) {
+        Self::update_scene(self, scene);
+    }
+    fn render(&mut self, frame: RenderFrame) -> FrameMetrics {
+        self.render_frame(frame)
+    }
+}
+
 unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
     let program = unsafe { gl.create_program().map_err(anyhow::Error::msg)? };
     for (kind, source) in [
@@ -491,20 +522,27 @@ unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
 }
 
 const VERTEX: &str = r#"#version 330 core
-layout(location=0) in vec4 i_instance;
+layout(location=0) in vec4 i_metadata;
+layout(location=1) in vec4 i_model0;
+layout(location=2) in vec4 i_model1;
+layout(location=3) in vec4 i_model2;
+layout(location=4) in vec4 i_model3;
+layout(location=5) in vec4 i_color;
 uniform sampler2D u_glyphs;
-uniform vec2 u_viewport;
+uniform mat4 u_view;
+uniform mat4 u_projection;
 flat out ivec2 v_band_start;
 flat out int v_band_count;
 flat out vec4 v_bounds;
 out vec2 v_point;
+out vec4 v_color;
 const vec2 C[6]=vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
 vec4 fetchGlyph(int i){ivec2 s=textureSize(u_glyphs,0);return texelFetch(u_glyphs,ivec2(i%s.x,i/s.x),0);}
-void main(){vec2 c=C[gl_VertexID];int metadata=int(i_instance.w+0.5);vec4 bounds=fetchGlyph(metadata*2);vec4 bands=fetchGlyph(metadata*2+1);
-float scale=i_instance.z;float pad=2.0/max(scale,1e-6);vec2 localMin=bounds.xy-vec2(pad);vec2 localSize=bounds.zw+vec2(2.0*pad);
-vec2 local=vec2(localMin.x+c.x*localSize.x,localMin.y+(1.0-c.y)*localSize.y);vec2 p=vec2(i_instance.x+local.x*scale,i_instance.y-local.y*scale);
-gl_Position=vec4(p.x/u_viewport.x*2.0-1.0,1.0-p.y/u_viewport.y*2.0,0,1);
-v_point=local;v_band_start=ivec2(bands.xy+0.5);v_band_count=int(bands.z+0.5);v_bounds=bounds;}
+void main(){vec2 c=C[gl_VertexID];int metadata=int(i_metadata.x+0.5);vec4 bounds=fetchGlyph(metadata*2);vec4 bands=fetchGlyph(metadata*2+1);
+vec2 localMin=bounds.xy-vec2(32.0);vec2 localSize=bounds.zw+vec2(64.0);
+vec2 local=vec2(localMin.x+c.x*localSize.x,localMin.y+(1.0-c.y)*localSize.y);
+mat4 model=mat4(i_model0,i_model1,i_model2,i_model3);gl_Position=u_projection*u_view*model*vec4(local,0,1);
+v_point=local;v_color=i_color;v_band_start=ivec2(bands.xy+0.5);v_band_count=int(bands.z+0.5);v_bounds=bounds;}
 "#;
 
 const FRAGMENT: &str = r#"#version 330 core
@@ -515,6 +553,7 @@ flat in ivec2 v_band_start;
 flat in int v_band_count;
 flat in vec4 v_bounds;
 in vec2 v_point;
+in vec4 v_color;
 out vec4 color;
 vec4 fetchCurve(int i){ivec2 s=textureSize(u_curves,0);return texelFetch(u_curves,ivec2(i%s.x,i/s.x),0);}
 vec2 fetchBand(int i){ivec2 s=textureSize(u_bands,0);return texelFetch(u_bands,ivec2(i%s.x,i/s.x),0).xy;}
@@ -540,7 +579,7 @@ void main(){vec2 pixelsPerUnit=1.0/max(fwidth(v_point),vec2(1e-9));vec2 relative
    if((code&1u)!=0u){ycov-=clamp(r.x+0.5,0.0,1.0);ywgt=max(ywgt,clamp(1.0-abs(r.x)*2.0,0.0,1.0));}
    if(code>1u){ycov+=clamp(r.y+0.5,0.0,1.0);ywgt=max(ywgt,clamp(1.0-abs(r.y)*2.0,0.0,1.0));}}}
  float coverage=max(abs(xcov*xwgt+ycov*ywgt)/max(xwgt+ywgt,1.0/65536.0),min(abs(xcov),abs(ycov)));
- color=vec4(vec3(0.92),clamp(coverage,0.0,1.0));}
+ float alpha=clamp(coverage,0.0,1.0)*v_color.a;color=vec4(v_color.rgb*alpha,alpha);}
 "#;
 
 #[cfg(test)]

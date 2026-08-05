@@ -71,6 +71,10 @@ fn main() -> Result<()> {
     unsafe {
         gl.viewport(0, 0, WIDTH as i32, HEIGHT as i32);
         gl.clear_color(0.0, 0.0, 0.0, 0.0);
+        gl.disable(glow::MULTISAMPLE);
+        gl.enable(glow::BLEND);
+        gl.blend_equation(glow::FUNC_ADD);
+        gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
     }
     let gl_description = unsafe {
         format!(
@@ -218,9 +222,9 @@ fn main() -> Result<()> {
 
     println!("Font: {} ({})", font.summary().family, font_path.display());
     println!("GPU: {gl_description}");
-    println!("Framebuffer samples: {}", unsafe {
-        gl.get_parameter_i32(glow::SAMPLES)
-    });
+    let framebuffer_samples = unsafe { gl.get_parameter_i32(glow::SAMPLES) };
+    println!("Framebuffer samples: {framebuffer_samples}");
+    assert_eq!(framebuffer_samples, 0, "benchmark must not depend on MSAA");
     println!(
         "Workload: {}, {} glyph instances, {}×{} pbuffer, {SAMPLES} samples",
         workload.name,
@@ -360,7 +364,7 @@ fn create_context() -> Result<(
     let (_window, config) = DisplayBuilder::new()
         .build(&event_loop, template, |configs| {
             configs
-                .max_by_key(|config| config.num_samples())
+                .min_by_key(|config| config.num_samples())
                 .expect("at least one GL configuration")
         })
         .map_err(|error| anyhow::anyhow!(error.to_string()))?;

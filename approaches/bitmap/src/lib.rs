@@ -16,7 +16,7 @@ use fontdue::{Font, FontSettings, Metrics};
 use gl_timer::GpuTimer;
 use glow::{HasContext, PixelUnpackData};
 use text_render_core::{
-    FontData, FrameMetrics, GlyphScene, Layout, RenderFrame, RendererInfo, ResourceKind,
+    FontData, FrameMetrics, GlyphScene, Layout, RenderFrame, Renderer, RendererInfo, ResourceKind,
     ResourceLedger, layout_scene, orthographic_camera,
 };
 
@@ -38,6 +38,26 @@ struct Variant {
     mipmapped: bool,
     summed_area_table: bool,
 }
+
+macro_rules! impl_scene_renderer {
+    ($type:ty) => {
+        impl Renderer for $type {
+            fn info(&self) -> RendererInfo {
+                <$type>::info()
+            }
+            fn update_scene(&mut self, scene: &GlyphScene) {
+                <$type>::update_scene(self, scene);
+            }
+            fn render(&mut self, frame: RenderFrame) -> FrameMetrics {
+                <$type>::render_frame(self, frame)
+            }
+        }
+    };
+}
+
+impl_scene_renderer!(BitmapRenderer);
+impl_scene_renderer!(CoveragePyramidRenderer);
+impl_scene_renderer!(SummedAreaTableRenderer);
 
 const BITMAP_VARIANT: Variant = Variant {
     design_px: BITMAP_DESIGN_PX,

@@ -9,7 +9,8 @@ use anyhow::{Result, bail};
 use gl_timer::GpuTimer;
 use glow::HasContext as _;
 use text_render_core::{
-    FontData, FrameMetrics, Layout, RendererInfo, ResourceKind, ResourceLedger,
+    FontData, FrameMetrics, GlyphScene, Layout, RenderFrame, Renderer, RendererInfo, ResourceKind,
+    ResourceLedger, layout_scene, orthographic_camera,
 };
 
 use crate::{Segment, collect_segments};
@@ -31,10 +32,10 @@ struct GlyphRange {
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Instance {
-    origin_scale: [f32; 3],
-    bounds: [i16; 4],
-    start: u32,
-    end: u32,
+    bounds: [f32; 4],
+    range: [f32; 4],
+    model: [f32; 16],
+    color: [f32; 4],
 }
 
 fn segment_bounds(segment: Segment) -> [f32; 4] {
@@ -125,21 +126,18 @@ impl BvhOutlineRenderer {
             let texture = gl.create_texture().map_err(anyhow::Error::msg)?;
             gl.bind_vertex_array(Some(vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-            gl.enable_vertex_attrib_array(0);
-            gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, size_of::<Instance>() as i32, 0);
-            gl.vertex_attrib_divisor(0, 1);
-            gl.enable_vertex_attrib_array(1);
-            gl.vertex_attrib_pointer_i32(1, 4, glow::SHORT, size_of::<Instance>() as i32, 12);
-            gl.vertex_attrib_divisor(1, 1);
-            gl.enable_vertex_attrib_array(2);
-            gl.vertex_attrib_pointer_i32(
-                2,
-                2,
-                glow::UNSIGNED_INT,
-                size_of::<Instance>() as i32,
-                20,
-            );
-            gl.vertex_attrib_divisor(2, 1);
+            for location in 0..7 {
+                gl.enable_vertex_attrib_array(location);
+                gl.vertex_attrib_pointer_f32(
+                    location,
+                    4,
+                    glow::FLOAT,
+                    false,
+                    size_of::<Instance>() as i32,
+                    location as i32 * 16,
+                );
+                gl.vertex_attrib_divisor(location, 1);
+            }
             (program, vao, buffer, texture)
         };
         let mut result = Self {
@@ -200,18 +198,24 @@ impl BvhOutlineRenderer {
         if changed {
             self.upload_nodes()?;
         }
+        self.update_scene(&layout_scene(font, layout));
+        self.prepare_micros = started.elapsed().as_micros();
+        Ok(())
+    }
+
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        let started = Instant::now();
         self.instances.clear();
-        let units = f32::from(font.summary().units_per_em);
-        for glyph in &layout.glyphs {
+        for glyph in &scene.glyphs {
             let range = self.ranges[&glyph.glyph_id];
             if range.start == range.end {
                 continue;
             }
             self.instances.push(Instance {
-                origin_scale: [glyph.x, glyph.baseline_y, glyph.px / units],
-                bounds: range.bounds,
-                start: u32::try_from(range.start)?,
-                end: u32::try_from(range.end)?,
+                bounds: range.bounds.map(f32::from),
+                range: [range.start as f32, range.end as f32, 0.0, 0.0],
+                model: glyph.model,
+                color: glyph.color,
             });
         }
         self.rendered_glyphs = self.instances.len();
@@ -230,7 +234,6 @@ impl BvhOutlineRenderer {
             self.instances.len() * size_of::<Instance>(),
         );
         self.prepare_micros = started.elapsed().as_micros();
-        Ok(())
     }
 
     fn upload_nodes(&mut self) -> Result<()> {
@@ -292,6 +295,13 @@ impl BvhOutlineRenderer {
     }
 
     pub fn render(&self, viewport: [f32; 2]) -> FrameMetrics {
+        self.render_frame(RenderFrame {
+            camera: orthographic_camera([viewport[0] as u32, viewport[1] as u32]),
+            viewport_px: [viewport[0] as u32, viewport[1] as u32],
+        })
+    }
+
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
         let started = Instant::now();
         let mut timer = self.timer.lock().expect("GPU timer lock poisoned");
         timer.begin();
@@ -300,9 +310,14 @@ impl BvhOutlineRenderer {
             self.gl.bind_vertex_array(Some(self.vao));
             self.gl
                 .bind_buffer(glow::ARRAY_BUFFER, Some(self.instance_buffer));
-            if let Some(location) = self.gl.get_uniform_location(self.program, "u_viewport") {
-                self.gl
-                    .uniform_2_f32(Some(&location), viewport[0], viewport[1]);
+            for (name, matrix) in [
+                ("u_view", &frame.camera.view),
+                ("u_projection", &frame.camera.projection),
+            ] {
+                if let Some(location) = self.gl.get_uniform_location(self.program, name) {
+                    self.gl
+                        .uniform_matrix_4_f32_slice(Some(&location), false, matrix);
+                }
             }
             self.gl.active_texture(glow::TEXTURE0);
             self.gl
@@ -310,8 +325,6 @@ impl BvhOutlineRenderer {
             if let Some(location) = self.gl.get_uniform_location(self.program, "u_nodes") {
                 self.gl.uniform_1_i32(Some(&location), 0);
             }
-            self.gl.enable(glow::BLEND);
-            self.gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
             self.gl
                 .draw_arrays_instanced(glow::TRIANGLES, 0, 6, self.instances.len() as i32);
         }
@@ -343,16 +356,27 @@ impl Drop for BvhOutlineRenderer {
     }
 }
 
+impl Renderer for BvhOutlineRenderer {
+    fn info(&self) -> RendererInfo {
+        Self::info()
+    }
+    fn update_scene(&mut self, scene: &GlyphScene) {
+        Self::update_scene(self, scene);
+    }
+    fn render(&mut self, frame: RenderFrame) -> FrameMetrics {
+        self.render_frame(frame)
+    }
+}
+
 const VERTEX: &str = r#"#version 330 core
-layout(location=0) in vec3 i_origin_scale; layout(location=1) in ivec4 i_bounds; layout(location=2) in uvec2 i_range;
-uniform vec2 u_viewport; out vec2 v_font_pos; flat out int v_start; flat out int v_end; out float v_scale;
+layout(location=0) in vec4 i_bounds;layout(location=1) in vec4 i_range;layout(location=2) in vec4 i_model0;layout(location=3) in vec4 i_model1;layout(location=4) in vec4 i_model2;layout(location=5) in vec4 i_model3;layout(location=6) in vec4 i_color;
+uniform mat4 u_view;uniform mat4 u_projection;out vec2 v_font_pos;flat out int v_start;flat out int v_end;out vec4 v_color;
 void main(){int id=gl_VertexID;vec2 c;if(id==0||id==3)c=vec2(0);else if(id==1)c=vec2(1,0);else if(id==2||id==4)c=vec2(1);else c=vec2(0,1);
-vec2 expansion=vec2(1.25/max(i_origin_scale.z,1e-8));vec2 lo=vec2(i_bounds.xy)-expansion,hi=vec2(i_bounds.zw)+expansion;
-v_font_pos=mix(lo,hi,c);vec2 p=vec2(i_origin_scale.x+v_font_pos.x*i_origin_scale.z,i_origin_scale.y-v_font_pos.y*i_origin_scale.z);
-gl_Position=vec4(p.x/u_viewport.x*2.0-1.0,1.0-p.y/u_viewport.y*2.0,0,1);v_start=int(i_range.x);v_end=int(i_range.y);v_scale=i_origin_scale.z;}"#;
+vec2 lo=i_bounds.xy-vec2(32),hi=i_bounds.zw+vec2(32);v_font_pos=mix(lo,hi,c);mat4 model=mat4(i_model0,i_model1,i_model2,i_model3);
+gl_Position=u_projection*u_view*model*vec4(v_font_pos,0,1);v_start=int(i_range.x+0.5);v_end=int(i_range.y+0.5);v_color=i_color;}"#;
 
 const FRAGMENT: &str = r#"#version 330 core
-uniform sampler2D u_nodes;in vec2 v_font_pos;flat in int v_start;flat in int v_end;in float v_scale;out vec4 color;
+uniform sampler2D u_nodes;in vec2 v_font_pos;flat in int v_start;flat in int v_end;in vec4 v_color;out vec4 color;
 vec4 loadTexel(int n){int width=textureSize(u_nodes,0).x;return texelFetch(u_nodes,ivec2(n%width,n/width),0);}
 float lineDistance(vec2 p,vec2 a,vec2 b){vec2 d=b-a;float q=clamp(dot(p-a,d)/max(dot(d,d),1e-12),0.0,1.0);return length(p-(a+q*d));}
 vec2 quadratic(vec2 a,vec2 b,vec2 c,float t){return mix(mix(a,b,t),mix(b,c,t),t);}
@@ -362,7 +386,7 @@ int quadraticWinding(vec2 p,vec2 a,vec2 b,vec2 c){float qa=a.y-2.0*b.y+c.y,qb=2.
 void main(){float distanceToEdge=1e30;int winding=0,node=v_start;while(node<v_end){int base=node*3;vec4 box=loadTexel(base);vec4 tail=loadTexel(base+2);vec2 delta=max(max(box.xy-v_font_pos,v_font_pos-box.zw),vec2(0));bool distanceRelevant=dot(delta,delta)<distanceToEdge*distanceToEdge;bool windingRelevant=v_font_pos.y>=box.y&&v_font_pos.y<box.w&&v_font_pos.x<box.z;
 if(!distanceRelevant&&!windingRelevant){node=int(tail.z+0.5);continue;}if(tail.w<0.5){node++;continue;}vec4 points=loadTexel(base+1);vec2 a=points.xy,b=points.zw,c=tail.xy;
 if(tail.w>1.5){if(distanceRelevant)distanceToEdge=min(distanceToEdge,quadraticDistance(v_font_pos,a,b,c));if(windingRelevant)winding+=quadraticWinding(v_font_pos,a,b,c);}else{if(distanceRelevant)distanceToEdge=min(distanceToEdge,lineDistance(v_font_pos,a,c));if(windingRelevant)winding+=lineWinding(v_font_pos,a,c);}node++;}
-float signedDistance=(winding==0?-distanceToEdge:distanceToEdge)*v_scale;float alpha=clamp(0.5+signedDistance,0.0,1.0);color=vec4(vec3(0.92)*alpha,alpha);}"#;
+float footprint=max(length(dFdx(v_font_pos))+length(dFdy(v_font_pos)),1e-6);float signedDistance=(winding==0?-distanceToEdge:distanceToEdge)/footprint;float alpha=clamp(0.5+signedDistance,0.0,1.0)*v_color.a;color=vec4(v_color.rgb*alpha,alpha);}"#;
 
 unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
     unsafe {

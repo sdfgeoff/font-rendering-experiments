@@ -7,9 +7,10 @@ clips the strip to the pixel vertically and uses two-point Gauss-Legendre
 quadrature over that exact interval; each sample integrates the horizontal
 span analytically.
 
-Each fragment evaluates only its two boundary curves. The representation is
-atlas-free and has no target-size sampling grid; repeated glyphs instance the
-same strip data.
+The current 3D implementation submits one quad per glyph and evaluates the
+glyph's strip program with a 4×4 screen-space footprint. This avoids exposing
+strip decomposition to blending, preserves overlapping coloured glyphs, and
+supports arbitrary per-glyph model matrices with a shared view/projection.
 
 On the DejaVu dense workload it measures 1.034 ms, 154.5 KiB, 24 draws, and
 211,280 triangles, versus the tessellated mesh's 1.698 ms, 388 KiB, and

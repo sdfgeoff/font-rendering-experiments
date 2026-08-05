@@ -10,7 +10,7 @@ mod workload;
 pub use font::{FontData, FontSummary};
 pub use layout::{GlyphInstance, Layout, LayoutEngine, LayoutOptions, LayoutTransform};
 pub use metrics::{FrameMetrics, ResourceKind, ResourceLedger};
-pub use renderer::{RenderContext, Renderer, RendererInfo};
+pub use renderer::{Renderer, RendererInfo};
 pub use scene::{
     Camera, GlyphScene, RenderFrame, SceneGlyph, identity_matrix, layout_scene, orthographic_camera,
 };

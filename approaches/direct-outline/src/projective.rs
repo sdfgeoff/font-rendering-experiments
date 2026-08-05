@@ -8,8 +8,11 @@ use std::{
 use anyhow::{Result, bail};
 use gl_timer::GpuTimer;
 use glow::HasContext as _;
+#[cfg(test)]
+use text_render_core::LayoutTransform;
 use text_render_core::{
-    FontData, FrameMetrics, Layout, LayoutTransform, RendererInfo, ResourceKind, ResourceLedger,
+    FontData, FrameMetrics, GlyphScene, Layout, RenderFrame, Renderer, RendererInfo, ResourceKind,
+    ResourceLedger, layout_scene, orthographic_camera,
 };
 
 use crate::{
@@ -26,9 +29,10 @@ struct Range {
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Instance {
-    origin_scale: [f32; 4],
     bounds: [f32; 4],
     strip_range: [f32; 4],
+    model: [f32; 16],
+    color: [f32; 4],
 }
 
 pub struct ProjectiveStripRenderer {
@@ -38,11 +42,11 @@ pub struct ProjectiveStripRenderer {
     instance_buffer: glow::Buffer,
     strip_texture: glow::Texture,
     strips_by_glyph: HashMap<u16, Vec<Strip>>,
+    bounds_by_glyph: HashMap<u16, [f32; 4]>,
     ranges: HashMap<u16, Range>,
     strips: Vec<Strip>,
     instances: Vec<Instance>,
-    layout_size: [f32; 2],
-    transform: LayoutTransform,
+    units_per_em: f32,
     ledger: ResourceLedger,
     prepare_micros: u128,
     timer: Mutex<GpuTimer>,
@@ -58,9 +62,16 @@ impl ProjectiveStripRenderer {
             gl.bind_vertex_array(Some(vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
             let stride = size_of::<Instance>() as i32;
-            for (location, offset) in [(0, 0), (1, 16), (2, 32)] {
+            for location in 0..7 {
                 gl.enable_vertex_attrib_array(location);
-                gl.vertex_attrib_pointer_f32(location, 4, glow::FLOAT, false, stride, offset);
+                gl.vertex_attrib_pointer_f32(
+                    location,
+                    4,
+                    glow::FLOAT,
+                    false,
+                    stride,
+                    location as i32 * 16,
+                );
                 gl.vertex_attrib_divisor(location, 1);
             }
             (program, vao, buffer, texture)
@@ -73,11 +84,11 @@ impl ProjectiveStripRenderer {
             instance_buffer,
             strip_texture,
             strips_by_glyph: HashMap::new(),
+            bounds_by_glyph: HashMap::new(),
             ranges: HashMap::new(),
             strips: Vec::new(),
             instances: Vec::new(),
-            layout_size: [1.0, 1.0],
-            transform: LayoutTransform::Identity,
+            units_per_em: f32::from(font.summary().units_per_em),
             ledger: ResourceLedger::default(),
             prepare_micros: 0,
         };
@@ -101,6 +112,20 @@ impl ProjectiveStripRenderer {
                 self.strips_by_glyph.entry(glyph.glyph_id)
             {
                 entry.insert(build_strips(&collect_segments(font, glyph.glyph_id)));
+                if let Some(bounds) = font
+                    .face()
+                    .glyph_bounding_box(ttf_parser::GlyphId(glyph.glyph_id))
+                {
+                    self.bounds_by_glyph.insert(
+                        glyph.glyph_id,
+                        [
+                            f32::from(bounds.x_min),
+                            f32::from(bounds.y_min),
+                            f32::from(bounds.x_max),
+                            f32::from(bounds.y_max),
+                        ],
+                    );
+                }
                 changed = true;
             }
         }
@@ -108,34 +133,36 @@ impl ProjectiveStripRenderer {
             self.rebuild_texture()?;
         }
 
-        self.layout_size = [layout.width.max(1.0), layout.height.max(1.0)];
-        self.transform = layout.transform;
+        self.units_per_em = f32::from(font.summary().units_per_em);
+        self.update_scene(&layout_scene(font, layout));
+        self.prepare_micros = started.elapsed().as_micros();
+        Ok(())
+    }
+
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        let started = Instant::now();
         self.instances.clear();
-        let units = f32::from(font.summary().units_per_em);
-        for glyph in &layout.glyphs {
+        for glyph in &scene.glyphs {
             let Some(range) = self.ranges.get(&glyph.glyph_id).copied() else {
                 continue;
             };
             if range.count == 0 {
                 continue;
             }
-            let Some(bounds) = font
-                .face()
-                .glyph_bounding_box(ttf_parser::GlyphId(glyph.glyph_id))
-            else {
+            let Some(bounds) = self.bounds_by_glyph.get(&glyph.glyph_id).copied() else {
                 continue;
             };
-            let scale = glyph.px / units;
-            let expansion = 1.5 / scale.max(1.0e-6);
+            let expansion = self.units_per_em * 0.02;
             self.instances.push(Instance {
-                origin_scale: [glyph.x, glyph.baseline_y, scale, glyph.px],
                 bounds: [
-                    f32::from(bounds.x_min) - expansion,
-                    f32::from(bounds.y_min) - expansion,
-                    f32::from(bounds.x_max) + expansion,
-                    f32::from(bounds.y_max) + expansion,
+                    bounds[0] - expansion,
+                    bounds[1] - expansion,
+                    bounds[2] + expansion,
+                    bounds[3] + expansion,
                 ],
                 strip_range: [range.start as f32, range.count as f32, 0.0, 0.0],
+                model: glyph.model,
+                color: glyph.color,
             });
         }
         unsafe {
@@ -153,7 +180,6 @@ impl ProjectiveStripRenderer {
             self.instances.len() * size_of::<Instance>(),
         );
         self.prepare_micros = started.elapsed().as_micros();
-        Ok(())
     }
 
     fn rebuild_texture(&mut self) -> Result<()> {
@@ -243,10 +269,16 @@ impl ProjectiveStripRenderer {
     }
 
     pub fn render(&self, viewport: [f32; 2]) -> FrameMetrics {
+        self.render_frame(RenderFrame {
+            camera: orthographic_camera([viewport[0] as u32, viewport[1] as u32]),
+            viewport_px: [viewport[0] as u32, viewport[1] as u32],
+        })
+    }
+
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
         let started = Instant::now();
         let mut timer = self.timer.lock().expect("GPU timer lock poisoned");
         timer.begin();
-        let (model, view, projection) = scene_matrices(self.transform, self.layout_size, viewport);
         unsafe {
             self.gl.use_program(Some(self.program));
             self.gl.bind_vertex_array(Some(self.vao));
@@ -256,29 +288,15 @@ impl ProjectiveStripRenderer {
             if let Some(location) = self.gl.get_uniform_location(self.program, "u_strips") {
                 self.gl.uniform_1_i32(Some(&location), 0);
             }
-            if let Some(location) = self
-                .gl
-                .get_uniform_location(self.program, "u_layout_center")
-            {
-                self.gl.uniform_2_f32(
-                    Some(&location),
-                    self.layout_size[0] * 0.5,
-                    self.layout_size[1] * 0.5,
-                );
-            }
             for (name, matrix) in [
-                ("u_model", &model),
-                ("u_view", &view),
-                ("u_projection", &projection),
+                ("u_view", &frame.camera.view),
+                ("u_projection", &frame.camera.projection),
             ] {
                 if let Some(location) = self.gl.get_uniform_location(self.program, name) {
                     self.gl
                         .uniform_matrix_4_f32_slice(Some(&location), false, matrix);
                 }
             }
-            self.gl.enable(glow::BLEND);
-            self.gl.blend_equation(glow::FUNC_ADD);
-            self.gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
             self.gl.draw_arrays_instanced(
                 glow::TRIANGLES,
                 0,
@@ -310,12 +328,26 @@ impl Drop for ProjectiveStripRenderer {
     }
 }
 
+impl Renderer for ProjectiveStripRenderer {
+    fn info(&self) -> RendererInfo {
+        Self::info()
+    }
+    fn update_scene(&mut self, scene: &GlyphScene) {
+        Self::update_scene(self, scene);
+    }
+    fn render(&mut self, frame: RenderFrame) -> FrameMetrics {
+        self.render_frame(frame)
+    }
+}
+
+#[cfg(test)]
 fn identity() -> [f32; 16] {
     [
         1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
     ]
 }
 
+#[cfg(test)]
 fn multiply(a: [f32; 16], b: [f32; 16]) -> [f32; 16] {
     let mut result = [0.0; 16];
     for column in 0..4 {
@@ -328,6 +360,7 @@ fn multiply(a: [f32; 16], b: [f32; 16]) -> [f32; 16] {
     result
 }
 
+#[cfg(test)]
 fn scale(value: f32) -> [f32; 16] {
     let mut result = identity();
     result[0] = value;
@@ -336,6 +369,7 @@ fn scale(value: f32) -> [f32; 16] {
     result
 }
 
+#[cfg(test)]
 fn rotation_x(radians: f32) -> [f32; 16] {
     let (sin, cos) = radians.sin_cos();
     [
@@ -343,6 +377,7 @@ fn rotation_x(radians: f32) -> [f32; 16] {
     ]
 }
 
+#[cfg(test)]
 fn rotation_y(radians: f32) -> [f32; 16] {
     let (sin, cos) = radians.sin_cos();
     [
@@ -350,6 +385,7 @@ fn rotation_y(radians: f32) -> [f32; 16] {
     ]
 }
 
+#[cfg(test)]
 fn rotation_z(radians: f32) -> [f32; 16] {
     let (sin, cos) = radians.sin_cos();
     [
@@ -357,6 +393,7 @@ fn rotation_z(radians: f32) -> [f32; 16] {
     ]
 }
 
+#[cfg(test)]
 fn scene_matrices(
     transform: LayoutTransform,
     layout_size: [f32; 2],
@@ -405,14 +442,17 @@ fn scene_matrices(
 }
 
 const VERTEX: &str = r#"#version 330 core
-layout(location=0) in vec4 i_origin_scale;
-layout(location=1) in vec4 i_bounds;
-layout(location=2) in vec4 i_strip_range;
-uniform vec2 u_layout_center;
-uniform mat4 u_model;
+layout(location=0) in vec4 i_bounds;
+layout(location=1) in vec4 i_strip_range;
+layout(location=2) in vec4 i_model0;
+layout(location=3) in vec4 i_model1;
+layout(location=4) in vec4 i_model2;
+layout(location=5) in vec4 i_model3;
+layout(location=6) in vec4 i_color;
 uniform mat4 u_view;
 uniform mat4 u_projection;
 out vec2 v_font_pos;
+out vec4 v_color;
 flat out int v_strip_start;
 flat out int v_strip_count;
 void main(){
@@ -421,15 +461,15 @@ void main(){
     v_font_pos=mix(i_bounds.xy,i_bounds.zw,corner);
     v_strip_start=int(i_strip_range.x+0.5);
     v_strip_count=int(i_strip_range.y+0.5);
-    vec2 layout_pos=vec2(i_origin_scale.x+v_font_pos.x*i_origin_scale.z,
-                         i_origin_scale.y-v_font_pos.y*i_origin_scale.z);
-    vec3 local=vec3(layout_pos.x-u_layout_center.x,u_layout_center.y-layout_pos.y,0.0);
-    gl_Position=u_projection*u_view*u_model*vec4(local,1.0);
+    mat4 model=mat4(i_model0,i_model1,i_model2,i_model3);
+    gl_Position=u_projection*u_view*model*vec4(v_font_pos,0.0,1.0);
+    v_color=i_color;
 }"#;
 
 const FRAGMENT: &str = r#"#version 330 core
 uniform sampler2D u_strips;
 in vec2 v_font_pos;
+in vec4 v_color;
 flat in int v_strip_start;
 flat in int v_strip_count;
 out vec4 color;
@@ -463,8 +503,8 @@ void main(){
         vec2 offset=(vec2(x,y)+vec2(0.5))/4.0-vec2(0.5);
         alpha+=insideGlyph(v_font_pos+dx*offset.x+dy*offset.y);
     }
-    alpha/=16.0;
-    color=vec4(vec3(0.92)*alpha,alpha);
+    alpha=alpha/16.0*v_color.a;
+    color=vec4(v_color.rgb*alpha,alpha);
 }"#;
 
 unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {

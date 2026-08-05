@@ -17,7 +17,8 @@ use gl_timer::GpuTimer;
 use glow::{HasContext, PixelUnpackData};
 use half::f16;
 use text_render_core::{
-    FontData, FrameMetrics, Layout, RendererInfo, ResourceKind, ResourceLedger,
+    FontData, FrameMetrics, GlyphScene, Layout, RenderFrame, Renderer, RendererInfo, ResourceKind,
+    ResourceLedger, layout_scene, orthographic_camera,
 };
 
 const DESIGN_PX: f32 = 96.0;
@@ -503,6 +504,8 @@ fn length(point: [f64; 2]) -> f64 {
 struct Instance {
     rect: [f32; 4],
     uv: [f32; 4],
+    model: [f32; 16],
+    color: [f32; 4],
 }
 
 pub struct SdfRenderer {
@@ -517,6 +520,7 @@ pub struct SdfRenderer {
     prepare_micros: u128,
     variant: SdfVariant,
     timer: Mutex<GpuTimer>,
+    units_per_em: f32,
 }
 
 impl SdfRenderer {
@@ -546,14 +550,14 @@ impl SdfRenderer {
             let texture = gl.create_texture().map_err(anyhow::Error::msg)?;
             gl.bind_vertex_array(Some(vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-            for location in 0..2 {
+            for location in 0..7 {
                 gl.enable_vertex_attrib_array(location);
                 gl.vertex_attrib_pointer_f32(
                     location,
                     4,
                     glow::FLOAT,
                     false,
-                    32,
+                    size_of::<Instance>() as i32,
                     location as i32 * 16,
                 );
                 gl.vertex_attrib_divisor(location, 1);
@@ -586,6 +590,7 @@ impl SdfRenderer {
             prepare_micros: 0,
             variant,
             timer,
+            units_per_em: f32::from(font.summary().units_per_em),
         };
         renderer.prepare(font, layout)?;
         Ok(renderer)
@@ -625,21 +630,31 @@ impl SdfRenderer {
                 upload_variant_atlas(&self.gl, &self.atlas, self.variant);
             }
         }
+        self.units_per_em = f32::from(font.summary().units_per_em);
+        self.update_scene(&layout_scene(font, layout));
+        self.prepare_micros = started.elapsed().as_micros();
+        Ok(())
+    }
+
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        let started = Instant::now();
         self.instances.clear();
-        for glyph in &layout.glyphs {
+        for glyph in &scene.glyphs {
             let Some(atlas_glyph) = self.atlas.glyphs.get(&glyph.glyph_id) else {
                 continue;
             };
-            let scale = glyph.px / DESIGN_PX;
+            let design_to_units = self.units_per_em / DESIGN_PX;
             let design_rect = atlas_glyph.design_rect;
             self.instances.push(Instance {
                 rect: [
-                    glyph.x + design_rect[0] * scale,
-                    glyph.baseline_y + design_rect[1] * scale,
-                    design_rect[2] * scale,
-                    design_rect[3] * scale,
+                    design_rect[0] * design_to_units,
+                    -design_rect[1] * design_to_units,
+                    design_rect[2] * design_to_units,
+                    -design_rect[3] * design_to_units,
                 ],
                 uv: atlas_glyph.uv,
+                model: glyph.model,
+                color: glyph.color,
             });
         }
         unsafe {
@@ -676,10 +691,19 @@ impl SdfRenderer {
             self.instances.len() * size_of::<Instance>(),
         );
         self.prepare_micros = started.elapsed().as_micros();
-        Ok(())
     }
 
     pub fn render(&self, viewport_points: [f32; 2]) -> FrameMetrics {
+        self.render_frame(RenderFrame {
+            camera: orthographic_camera([
+                viewport_points[0].max(1.0) as u32,
+                viewport_points[1].max(1.0) as u32,
+            ]),
+            viewport_px: [viewport_points[0] as u32, viewport_points[1] as u32],
+        })
+    }
+
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
         let started = Instant::now();
         let mut timer = self.timer.lock().expect("GPU timer lock poisoned");
         timer.begin();
@@ -687,17 +711,15 @@ impl SdfRenderer {
             self.gl.use_program(Some(self.program));
             self.gl.bind_vertex_array(Some(self.vao));
             self.gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
-            if let Some(location) = self.gl.get_uniform_location(self.program, "u_viewport") {
-                self.gl
-                    .uniform_2_f32(Some(&location), viewport_points[0], viewport_points[1]);
+            for (name, matrix) in [
+                ("u_view", &frame.camera.view),
+                ("u_projection", &frame.camera.projection),
+            ] {
+                if let Some(location) = self.gl.get_uniform_location(self.program, name) {
+                    self.gl
+                        .uniform_matrix_4_f32_slice(Some(&location), false, matrix);
+                }
             }
-            self.gl.enable(glow::BLEND);
-            self.gl.blend_func_separate(
-                glow::SRC_ALPHA,
-                glow::ONE_MINUS_SRC_ALPHA,
-                glow::ONE,
-                glow::ONE_MINUS_SRC_ALPHA,
-            );
             self.gl
                 .draw_arrays_instanced(glow::TRIANGLES, 0, 6, self.instances.len() as i32);
         }
@@ -748,6 +770,13 @@ impl CubicSdfRenderer {
         self.inner.render(viewport_points)
     }
 
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        self.inner.update_scene(scene);
+    }
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
+        self.inner.render_frame(frame)
+    }
+
     pub fn gpu_bytes(&self) -> usize {
         self.inner.gpu_bytes()
     }
@@ -780,6 +809,13 @@ impl SdfSatRenderer {
 
     pub fn render(&self, viewport_points: [f32; 2]) -> FrameMetrics {
         self.inner.render(viewport_points)
+    }
+
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        self.inner.update_scene(scene);
+    }
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
+        self.inner.render_frame(frame)
     }
 
     pub fn gpu_bytes(&self) -> usize {
@@ -815,6 +851,13 @@ impl PackedSdfSatRenderer {
         self.inner.render(viewport_points)
     }
 
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        self.inner.update_scene(scene);
+    }
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
+        self.inner.render_frame(frame)
+    }
+
     pub fn gpu_bytes(&self) -> usize {
         self.inner.gpu_bytes()
     }
@@ -846,6 +889,7 @@ pub struct GradientSdfRenderer {
     ledger: ResourceLedger,
     prepare_micros: u128,
     timer: Mutex<GpuTimer>,
+    units_per_em: f32,
 }
 
 impl GradientSdfRenderer {
@@ -875,14 +919,14 @@ impl GradientSdfRenderer {
             ];
             gl.bind_vertex_array(Some(vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-            for location in 0..2 {
+            for location in 0..7 {
                 gl.enable_vertex_attrib_array(location);
                 gl.vertex_attrib_pointer_f32(
                     location,
                     4,
                     glow::FLOAT,
                     false,
-                    32,
+                    size_of::<Instance>() as i32,
                     location as i32 * 16,
                 );
                 gl.vertex_attrib_divisor(location, 1);
@@ -919,6 +963,7 @@ impl GradientSdfRenderer {
             ledger: ResourceLedger::default(),
             prepare_micros: 0,
             timer,
+            units_per_em: f32::from(font.summary().units_per_em),
         };
         renderer.prepare(font, layout)?;
         Ok(renderer)
@@ -956,21 +1001,31 @@ impl GradientSdfRenderer {
                 upload_angle_atlas(&self.gl, &self.atlas, &self.angle_pixels);
             }
         }
+        self.units_per_em = f32::from(font.summary().units_per_em);
+        self.update_scene(&layout_scene(font, layout));
+        self.prepare_micros = started.elapsed().as_micros();
+        Ok(())
+    }
+
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        let started = Instant::now();
         self.instances.clear();
-        for glyph in &layout.glyphs {
+        for glyph in &scene.glyphs {
             let Some(atlas_glyph) = self.atlas.glyphs.get(&glyph.glyph_id) else {
                 continue;
             };
-            let scale = glyph.px / DESIGN_PX;
+            let design_to_units = self.units_per_em / DESIGN_PX;
             let design_rect = atlas_glyph.design_rect;
             self.instances.push(Instance {
                 rect: [
-                    glyph.x + design_rect[0] * scale,
-                    glyph.baseline_y + design_rect[1] * scale,
-                    design_rect[2] * scale,
-                    design_rect[3] * scale,
+                    design_rect[0] * design_to_units,
+                    -design_rect[1] * design_to_units,
+                    design_rect[2] * design_to_units,
+                    -design_rect[3] * design_to_units,
                 ],
                 uv: atlas_glyph.uv,
+                model: glyph.model,
+                color: glyph.color,
             });
         }
         unsafe {
@@ -997,10 +1052,19 @@ impl GradientSdfRenderer {
             self.instances.len() * size_of::<Instance>(),
         );
         self.prepare_micros = started.elapsed().as_micros();
-        Ok(())
     }
 
     pub fn render(&self, viewport_points: [f32; 2]) -> FrameMetrics {
+        self.render_frame(RenderFrame {
+            camera: orthographic_camera([
+                viewport_points[0].max(1.0) as u32,
+                viewport_points[1].max(1.0) as u32,
+            ]),
+            viewport_px: [viewport_points[0] as u32, viewport_points[1] as u32],
+        })
+    }
+
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
         let started = Instant::now();
         let mut timer = self.timer.lock().expect("GPU timer lock poisoned");
         timer.begin();
@@ -1016,17 +1080,15 @@ impl GradientSdfRenderer {
                     self.gl.uniform_1_i32(Some(&location), unit);
                 }
             }
-            if let Some(location) = self.gl.get_uniform_location(self.program, "u_viewport") {
-                self.gl
-                    .uniform_2_f32(Some(&location), viewport_points[0], viewport_points[1]);
+            for (name, matrix) in [
+                ("u_view", &frame.camera.view),
+                ("u_projection", &frame.camera.projection),
+            ] {
+                if let Some(location) = self.gl.get_uniform_location(self.program, name) {
+                    self.gl
+                        .uniform_matrix_4_f32_slice(Some(&location), false, matrix);
+                }
             }
-            self.gl.enable(glow::BLEND);
-            self.gl.blend_func_separate(
-                glow::SRC_ALPHA,
-                glow::ONE_MINUS_SRC_ALPHA,
-                glow::ONE,
-                glow::ONE_MINUS_SRC_ALPHA,
-            );
             self.gl
                 .draw_arrays_instanced(glow::TRIANGLES, 0, 6, self.instances.len() as i32);
             self.gl.active_texture(glow::TEXTURE0);
@@ -1077,6 +1139,13 @@ impl CurvatureSdfRenderer {
         self.inner.render(viewport_points)
     }
 
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        self.inner.update_scene(scene);
+    }
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
+        self.inner.render_frame(frame)
+    }
+
     pub fn gpu_bytes(&self) -> usize {
         self.inner.gpu_bytes()
     }
@@ -1094,6 +1163,29 @@ impl Drop for GradientSdfRenderer {
         }
     }
 }
+
+macro_rules! impl_scene_renderer {
+    ($type:ty) => {
+        impl Renderer for $type {
+            fn info(&self) -> RendererInfo {
+                <$type>::info()
+            }
+            fn update_scene(&mut self, scene: &GlyphScene) {
+                <$type>::update_scene(self, scene);
+            }
+            fn render(&mut self, frame: RenderFrame) -> FrameMetrics {
+                <$type>::render_frame(self, frame)
+            }
+        }
+    };
+}
+
+impl_scene_renderer!(SdfRenderer);
+impl_scene_renderer!(CubicSdfRenderer);
+impl_scene_renderer!(SdfSatRenderer);
+impl_scene_renderer!(PackedSdfSatRenderer);
+impl_scene_renderer!(GradientSdfRenderer);
+impl_scene_renderer!(CurvatureSdfRenderer);
 
 fn angle_pixels(atlas: &Atlas) -> Vec<u8> {
     atlas
@@ -1273,23 +1365,27 @@ unsafe fn upload_angle_atlas(gl: &glow::Context, atlas: &Atlas, pixels: &[u8]) {
     }
 }
 
-unsafe fn create_gradient_program(gl: &glow::Context) -> Result<glow::Program> {
-    const VERTEX: &str = r#"#version 330 core
-layout(location=0) in vec4 i_rect;
-layout(location=1) in vec4 i_uv;
-uniform vec2 u_viewport;
-out vec2 v_uv;
-const vec2 C[6] = vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
+const SCENE_VERTEX: &str = r#"#version 330 core
+layout(location=0) in vec4 i_rect;layout(location=1) in vec4 i_uv;
+layout(location=2) in vec4 i_model0;layout(location=3) in vec4 i_model1;
+layout(location=4) in vec4 i_model2;layout(location=5) in vec4 i_model3;
+layout(location=6) in vec4 i_color;uniform mat4 u_view;uniform mat4 u_projection;
+out vec2 v_uv;out vec4 v_color;
+const vec2 C[6]=vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
 void main(){vec2 c=C[gl_VertexID];vec2 p=i_rect.xy+c*i_rect.zw;
-gl_Position=vec4(p.x/u_viewport.x*2.0-1.0,1.0-p.y/u_viewport.y*2.0,0,1);v_uv=mix(i_uv.xy,i_uv.zw,c);}"#;
+mat4 model=mat4(i_model0,i_model1,i_model2,i_model3);
+gl_Position=u_projection*u_view*model*vec4(p,0,1);v_uv=mix(i_uv.xy,i_uv.zw,c);v_color=i_color;}"#;
+
+unsafe fn create_gradient_program(gl: &glow::Context) -> Result<glow::Program> {
+    const VERTEX: &str = SCENE_VERTEX;
     const FRAGMENT: &str = r#"#version 330 core
-in vec2 v_uv;out vec4 color;uniform sampler2D u_distance;uniform sampler2D u_angle;
+in vec2 v_uv;in vec4 v_color;out vec4 color;uniform sampler2D u_distance;uniform sampler2D u_angle;
 float plane(ivec2 i,vec2 p){ivec2 s=textureSize(u_distance,0);i=clamp(i,ivec2(0),s-1);
  float distanceValue=texelFetch(u_distance,i,0).r;float angle=(texelFetch(u_angle,i,0).r-0.5)*6.28318530718;
  vec2 gradient=vec2(cos(angle),sin(angle))/24.0;return distanceValue+dot(gradient,p-vec2(i));}
 void main(){ivec2 size=textureSize(u_distance,0);vec2 p=v_uv*vec2(size)-vec2(0.5);ivec2 i=ivec2(floor(p+vec2(0.5)));
  float d=plane(i,p);float width=max(fwidth(d),1.0/65535.0);
- float coverage=clamp((d-0.5)/width+0.5,0.0,1.0);color=vec4(vec3(0.92),coverage);}"#;
+ float coverage=clamp((d-0.5)/width+0.5,0.0,1.0);float alpha=coverage*v_color.a;color=vec4(v_color.rgb*alpha,alpha);}"#;
     unsafe {
         let program = gl.create_program().map_err(anyhow::Error::msg)?;
         for (kind, source) in [
@@ -1319,16 +1415,9 @@ void main(){ivec2 size=textureSize(u_distance,0);vec2 p=v_uv*vec2(size)-vec2(0.5
 }
 
 unsafe fn create_curvature_program(gl: &glow::Context) -> Result<glow::Program> {
-    const VERTEX: &str = r#"#version 330 core
-layout(location=0) in vec4 i_rect;
-layout(location=1) in vec4 i_uv;
-uniform vec2 u_viewport;
-out vec2 v_uv;
-const vec2 C[6] = vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
-void main(){vec2 c=C[gl_VertexID];vec2 p=i_rect.xy+c*i_rect.zw;
-gl_Position=vec4(p.x/u_viewport.x*2.0-1.0,1.0-p.y/u_viewport.y*2.0,0,1);v_uv=mix(i_uv.xy,i_uv.zw,c);}"#;
+    const VERTEX: &str = SCENE_VERTEX;
     const FRAGMENT: &str = r#"#version 330 core
-in vec2 v_uv;out vec4 color;uniform sampler2D u_distance;uniform sampler2D u_angle;
+in vec2 v_uv;in vec4 v_color;out vec4 color;uniform sampler2D u_distance;uniform sampler2D u_angle;
 vec2 directionAt(ivec2 i,ivec2 s){i=clamp(i,ivec2(0),s-1);float angle=(texelFetch(u_angle,i,0).r-0.5)*6.28318530718;
  return vec2(cos(angle),sin(angle));}
 float curvedPlane(ivec2 i,vec2 p){ivec2 s=textureSize(u_distance,0);i=clamp(i,ivec2(0),s-1);vec2 delta=p-vec2(i);
@@ -1339,7 +1428,7 @@ float curvedPlane(ivec2 i,vec2 p){ivec2 s=textureSize(u_distance,0);i=clamp(i,iv
  return d+(dot(g,delta)+0.5*dot(delta,gradientChange))/24.0;}
 void main(){ivec2 size=textureSize(u_distance,0);vec2 p=v_uv*vec2(size)-vec2(0.5);ivec2 i=ivec2(floor(p+vec2(0.5)));
  float d=curvedPlane(i,p);float width=max(fwidth(d),1.0/65535.0);
- float coverage=clamp((d-0.5)/width+0.5,0.0,1.0);color=vec4(vec3(0.92),coverage);}"#;
+ float coverage=clamp((d-0.5)/width+0.5,0.0,1.0);float alpha=coverage*v_color.a;color=vec4(v_color.rgb*alpha,alpha);}"#;
     unsafe {
         let program = gl.create_program().map_err(anyhow::Error::msg)?;
         for (kind, source) in [
@@ -1369,18 +1458,11 @@ void main(){ivec2 size=textureSize(u_distance,0);vec2 p=v_uv*vec2(size)-vec2(0.5
 }
 
 unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
-    const VERTEX: &str = r#"#version 330 core
-layout(location=0) in vec4 i_rect;
-layout(location=1) in vec4 i_uv;
-uniform vec2 u_viewport;
-out vec2 v_uv;
-const vec2 C[6] = vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
-void main(){vec2 c=C[gl_VertexID];vec2 p=i_rect.xy+c*i_rect.zw;
-gl_Position=vec4(p.x/u_viewport.x*2.0-1.0,1.0-p.y/u_viewport.y*2.0,0,1);v_uv=mix(i_uv.xy,i_uv.zw,c);}"#;
+    const VERTEX: &str = SCENE_VERTEX;
     const FRAGMENT: &str = r#"#version 330 core
-in vec2 v_uv;out vec4 color;uniform sampler2D u_atlas;
+in vec2 v_uv;in vec4 v_color;out vec4 color;uniform sampler2D u_atlas;
 void main(){float d=texture(u_atlas,v_uv).r;float width=max(fwidth(d),1.0/65535.0);
-float coverage=clamp((d-0.5)/width+0.5,0.0,1.0);color=vec4(vec3(0.92),coverage);}"#;
+float coverage=clamp((d-0.5)/width+0.5,0.0,1.0);float alpha=coverage*v_color.a;color=vec4(v_color.rgb*alpha,alpha);}"#;
     unsafe {
         let program = gl.create_program().map_err(anyhow::Error::msg)?;
         for (kind, source) in [
@@ -1410,12 +1492,9 @@ float coverage=clamp((d-0.5)/width+0.5,0.0,1.0);color=vec4(vec3(0.92),coverage);
 }
 
 unsafe fn create_combined_sat_program(gl: &glow::Context) -> Result<glow::Program> {
-    const VERTEX: &str = r#"#version 330 core
-layout(location=0) in vec4 i_rect;layout(location=1) in vec4 i_uv;uniform vec2 u_viewport;out vec2 v_uv;
-const vec2 C[6]=vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
-void main(){vec2 c=C[gl_VertexID];vec2 p=i_rect.xy+c*i_rect.zw;gl_Position=vec4(p.x/u_viewport.x*2.0-1.0,1.0-p.y/u_viewport.y*2.0,0,1);v_uv=mix(i_uv.xy,i_uv.zw,c);}"#;
+    const VERTEX: &str = SCENE_VERTEX;
     const FRAGMENT: &str = r#"#version 330 core
-in vec2 v_uv;out vec4 color;uniform sampler2D u_atlas;
+in vec2 v_uv;in vec4 v_color;out vec4 color;uniform sampler2D u_atlas;
 float summedAt(vec2 p,vec2 combinedSize,vec2 baseSize){p=clamp(p,vec2(0),baseSize);p.x+=baseSize.x;return texture(u_atlas,(p+vec2(0.5))/combinedSize).r;}
 float satCoverage(vec2 p,vec2 footprint,vec2 combinedSize,vec2 baseSize){vec2 a=p-footprint*0.5;vec2 b=p+footprint*0.5;float sum=summedAt(b,combinedSize,baseSize)-summedAt(vec2(a.x,b.y),combinedSize,baseSize)-summedAt(vec2(b.x,a.y),combinedSize,baseSize)+summedAt(a,combinedSize,baseSize);return clamp(sum/(footprint.x*footprint.y),0.0,1.0);}
 float sdfCoverage(vec2 p,vec2 combinedSize){float d=texture(u_atlas,p/combinedSize).r;float width=max(fwidth(d),1.0/65535.0);return clamp((d-0.5)/width+0.5,0.0,1.0);}
@@ -1423,7 +1502,7 @@ void main(){
  vec2 combinedSize=vec2(textureSize(u_atlas,0));vec2 baseSize=vec2((combinedSize.x-1.0)*0.5,combinedSize.y-1.0);
  vec2 p=v_uv*baseSize;vec2 rawFootprint=abs(dFdx(p))+abs(dFdy(p));float minification=max(rawFootprint.x,rawFootprint.y);
  float coverage;if(minification>=1.5){coverage=satCoverage(p,max(rawFootprint,vec2(1)),combinedSize,baseSize);}else if(minification<=0.8){coverage=sdfCoverage(p,combinedSize);}else{float sdf=sdfCoverage(p,combinedSize);float sat=satCoverage(p,max(rawFootprint,vec2(1)),combinedSize,baseSize);coverage=mix(sdf,sat,smoothstep(0.8,1.5,minification));}
- color=vec4(vec3(0.92),coverage);}"#;
+ float alpha=coverage*v_color.a;color=vec4(v_color.rgb*alpha,alpha);}"#;
     unsafe {
         let program = gl.create_program().map_err(anyhow::Error::msg)?;
         for (kind, source) in [
@@ -1453,16 +1532,13 @@ void main(){
 }
 
 unsafe fn create_packed_sat_program(gl: &glow::Context) -> Result<glow::Program> {
-    const VERTEX: &str = r#"#version 330 core
-layout(location=0) in vec4 i_rect;layout(location=1) in vec4 i_uv;uniform vec2 u_viewport;out vec2 v_uv;
-const vec2 C[6]=vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
-void main(){vec2 c=C[gl_VertexID];vec2 p=i_rect.xy+c*i_rect.zw;gl_Position=vec4(p.x/u_viewport.x*2.0-1.0,1.0-p.y/u_viewport.y*2.0,0,1);v_uv=mix(i_uv.xy,i_uv.zw,c);}"#;
+    const VERTEX: &str = SCENE_VERTEX;
     const FRAGMENT: &str = r#"#version 330 core
-in vec2 v_uv;out vec4 color;uniform sampler2D u_atlas;
+in vec2 v_uv;in vec4 v_color;out vec4 color;uniform sampler2D u_atlas;
 float summedAt(vec2 p,vec2 combinedSize,vec2 baseSize){p=clamp(p,vec2(0),baseSize);vec2 encoded=texture(u_atlas,(p+vec2(0.5))/combinedSize).gb;return (encoded.x+encoded.y)*(baseSize.x*baseSize.y);}
 float satCoverage(vec2 p,vec2 footprint,vec2 combinedSize,vec2 baseSize){vec2 a=p-footprint*0.5;vec2 b=p+footprint*0.5;float sum=summedAt(b,combinedSize,baseSize)-summedAt(vec2(a.x,b.y),combinedSize,baseSize)-summedAt(vec2(b.x,a.y),combinedSize,baseSize)+summedAt(a,combinedSize,baseSize);return clamp(sum/(footprint.x*footprint.y),0.0,1.0);}
 float sdfCoverage(vec2 p,vec2 combinedSize){float d=texture(u_atlas,p/combinedSize).r;float width=max(fwidth(d),1.0/65535.0);return clamp((d-0.5)/width+0.5,0.0,1.0);}
-void main(){vec2 combinedSize=vec2(textureSize(u_atlas,0));vec2 baseSize=combinedSize-vec2(1);vec2 p=v_uv*baseSize;vec2 rawFootprint=abs(dFdx(p))+abs(dFdy(p));float minification=max(rawFootprint.x,rawFootprint.y);float coverage;if(minification>=1.5){coverage=satCoverage(p,max(rawFootprint,vec2(1)),combinedSize,baseSize);}else if(minification<=0.8){coverage=sdfCoverage(p,combinedSize);}else{float sdf=sdfCoverage(p,combinedSize);float sat=satCoverage(p,max(rawFootprint,vec2(1)),combinedSize,baseSize);coverage=mix(sdf,sat,smoothstep(0.8,1.5,minification));}color=vec4(vec3(0.92),coverage);}"#;
+void main(){vec2 combinedSize=vec2(textureSize(u_atlas,0));vec2 baseSize=combinedSize-vec2(1);vec2 p=v_uv*baseSize;vec2 rawFootprint=abs(dFdx(p))+abs(dFdy(p));float minification=max(rawFootprint.x,rawFootprint.y);float coverage;if(minification>=1.5){coverage=satCoverage(p,max(rawFootprint,vec2(1)),combinedSize,baseSize);}else if(minification<=0.8){coverage=sdfCoverage(p,combinedSize);}else{float sdf=sdfCoverage(p,combinedSize);float sat=satCoverage(p,max(rawFootprint,vec2(1)),combinedSize,baseSize);coverage=mix(sdf,sat,smoothstep(0.8,1.5,minification));}float alpha=coverage*v_color.a;color=vec4(v_color.rgb*alpha,alpha);}"#;
     unsafe {
         let program = gl.create_program().map_err(anyhow::Error::msg)?;
         for (kind, source) in [
@@ -1492,24 +1568,17 @@ void main(){vec2 combinedSize=vec2(textureSize(u_atlas,0));vec2 baseSize=combine
 }
 
 unsafe fn create_cubic_program(gl: &glow::Context) -> Result<glow::Program> {
-    const VERTEX: &str = r#"#version 330 core
-layout(location=0) in vec4 i_rect;
-layout(location=1) in vec4 i_uv;
-uniform vec2 u_viewport;
-out vec2 v_uv;
-const vec2 C[6] = vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
-void main(){vec2 c=C[gl_VertexID];vec2 p=i_rect.xy+c*i_rect.zw;
-gl_Position=vec4(p.x/u_viewport.x*2.0-1.0,1.0-p.y/u_viewport.y*2.0,0,1);v_uv=mix(i_uv.xy,i_uv.zw,c);}"#;
+    const VERTEX: &str = SCENE_VERTEX;
     const FRAGMENT: &str = r#"#version 330 core
-in vec2 v_uv;out vec4 color;uniform sampler2D u_atlas;
+in vec2 v_uv;in vec4 v_color;out vec4 color;uniform sampler2D u_atlas;
 vec4 weights(float t){float t2=t*t;float t3=t2*t;return vec4(
  (1.0-3.0*t+3.0*t2-t3)/6.0,(4.0-6.0*t2+3.0*t3)/6.0,
  (1.0+3.0*t+3.0*t2-3.0*t3)/6.0,t3/6.0);}
 float filtered(vec2 p,vec2 s){p=clamp(p,vec2(0.0),s-vec2(1.0));return texture(u_atlas,(p+vec2(0.5))/s).r;}
 void main(){vec2 s=vec2(textureSize(u_atlas,0));vec2 p=v_uv*s-vec2(0.5);
  float probe=texture(u_atlas,v_uv).r;
- if(probe<=0.2){color=vec4(vec3(0.92),0.0);return;}
- if(probe>=0.8){color=vec4(vec3(0.92),1.0);return;}
+ if(probe<=0.2){color=vec4(0);return;}
+ if(probe>=0.8){color=vec4(v_color.rgb*v_color.a,v_color.a);return;}
  vec2 i=floor(p);vec2 f=fract(p);vec4 wx=weights(f.x);vec4 wy=weights(f.y);
  float gx0=wx.x+wx.y;float gx1=wx.z+wx.w;float gy0=wy.x+wy.y;float gy1=wy.z+wy.w;
  float x0=i.x-1.0+wx.y/gx0;float x1=i.x+1.0+wx.w/gx1;
@@ -1517,7 +1586,7 @@ void main(){vec2 s=vec2(textureSize(u_atlas,0));vec2 p=v_uv*s-vec2(0.5);
  float d=gx0*gy0*filtered(vec2(x0,y0),s)+gx1*gy0*filtered(vec2(x1,y0),s)
   +gx0*gy1*filtered(vec2(x0,y1),s)+gx1*gy1*filtered(vec2(x1,y1),s);
  d=clamp(d,0.0,1.0);float width=max(fwidth(d),1.0/65535.0);
- float coverage=clamp((d-0.5)/width+0.5,0.0,1.0);color=vec4(vec3(0.92),coverage);}"#;
+ float coverage=clamp((d-0.5)/width+0.5,0.0,1.0);float alpha=coverage*v_color.a;color=vec4(v_color.rgb*alpha,alpha);}"#;
     unsafe {
         let program = gl.create_program().map_err(anyhow::Error::msg)?;
         for (kind, source) in [

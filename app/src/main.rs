@@ -1,28 +1,35 @@
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use adaptive_renderer::AdaptiveRenderer;
 use anyhow::{Context as _, Result, bail};
-use bitmap_renderer::BitmapRenderer;
+use bitmap_renderer::{BitmapRenderer, ScaleCacheRenderer};
+use cell_axial_renderer::CellAxialRenderer;
 use coverage_pyramid_renderer::CoveragePyramidRenderer;
 use cubic_sdf_renderer::CubicSdfRenderer;
+use curvature_sdf_renderer::CurvatureSdfRenderer;
+use direct_outline_renderer::DirectOutlineRenderer;
 use eframe::{egui, glow, glow::HasContext as _};
 use gradient_sdf_renderer::GradientSdfRenderer;
 use hybrid_renderer::HybridRenderer;
 use implicit_quadratic_renderer::ImplicitQuadraticRenderer;
+use implicit_quadrature_renderer::QuadratureImplicitRenderer;
 use lod_renderer::LodRenderer;
 use mesh_renderer::MeshRenderer;
-use projective_strip_renderer::ProjectiveStripRenderer;
+use outline_bvh_renderer::BvhOutlineRenderer;
+use packed_sdf_sat_renderer::PackedSdfSatRenderer;
 use scanline_strip_renderer::ScanlineStripRenderer;
 use sdf_renderer::SdfRenderer;
 use sdf_sat_renderer::SdfSatRenderer;
 use slug_renderer::SlugRenderer;
+use strip_cell_renderer::StripCellRenderer;
 use summed_area_table_renderer::SummedAreaTableRenderer;
 use text_render_core::{
-    FontData, FrameMetrics, Layout, LayoutEngine, LayoutOptions, Workload, WorkloadKind,
+    Camera, FontData, FrameMetrics, GlyphScene, Layout, LayoutEngine, LayoutOptions, RenderFrame,
+    Renderer, SceneGlyph, Workload,
 };
 
 const DEFAULT_FONT_CANDIDATES: &[&str] = &[
@@ -33,12 +40,126 @@ const DEFAULT_FONT_CANDIDATES: &[&str] = &[
     "C:\\Windows\\Fonts\\arial.ttf",
 ];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SceneCase {
+    Flat,
+    Rotation,
+    Perspective,
+    Overlap,
+    Occlusion,
+    Animated,
+}
+
+impl SceneCase {
+    const ALL: [Self; 6] = [
+        Self::Flat,
+        Self::Rotation,
+        Self::Perspective,
+        Self::Overlap,
+        Self::Occlusion,
+        Self::Animated,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Flat => "Front-facing",
+            Self::Rotation => "Per-glyph 2D rotation",
+            Self::Perspective => "3D perspective plane",
+            Self::Overlap => "Coloured overlap",
+            Self::Occlusion => "Scene occlusion",
+            Self::Animated => "Animated transforms",
+        }
+    }
+}
+
+struct TechniqueEntry {
+    name: &'static str,
+    description: &'static str,
+    visible: bool,
+    renderer: Arc<Mutex<Box<dyn Renderer>>>,
+    metrics: Arc<Mutex<FrameMetrics>>,
+    font_prepare: Duration,
+    scene_update: Duration,
+}
+
+impl TechniqueEntry {
+    fn new<T: Renderer + 'static>(renderer: T, font_prepare: Duration) -> Self {
+        let info = renderer.info();
+        Self {
+            name: info.name,
+            description: info.description,
+            visible: matches!(info.name, "SDF atlas" | "3D projective strips"),
+            renderer: Arc::new(Mutex::new(Box::new(renderer))),
+            metrics: Arc::new(Mutex::new(FrameMetrics::default())),
+            font_prepare,
+            scene_update: Duration::ZERO,
+        }
+    }
+}
+
+struct SceneGeometry {
+    gl: Arc<glow::Context>,
+    program: glow::Program,
+    vao: glow::VertexArray,
+}
+
+impl SceneGeometry {
+    fn new(gl: Arc<glow::Context>) -> Result<Self> {
+        unsafe {
+            let program = create_scene_program(&gl)?;
+            let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
+            Ok(Self { gl, program, vao })
+        }
+    }
+
+    fn draw_occluder(&self, camera: Camera) {
+        unsafe {
+            self.gl.use_program(Some(self.program));
+            self.gl.bind_vertex_array(Some(self.vao));
+            for (name, matrix) in [
+                ("u_view", &camera.view),
+                ("u_projection", &camera.projection),
+            ] {
+                if let Some(location) = self.gl.get_uniform_location(self.program, name) {
+                    self.gl
+                        .uniform_matrix_4_f32_slice(Some(&location), false, matrix);
+                }
+            }
+            self.gl.draw_arrays(glow::TRIANGLES, 0, 6);
+        }
+    }
+}
+
+impl Drop for SceneGeometry {
+    fn drop(&mut self) {
+        unsafe {
+            self.gl.delete_program(self.program);
+            self.gl.delete_vertex_array(self.vao);
+        }
+    }
+}
+
+struct LabApp {
+    gl: Arc<glow::Context>,
+    gl_summary: String,
+    font_path: PathBuf,
+    font: FontData,
+    layout: Layout,
+    scene: GlyphScene,
+    scene_case: SceneCase,
+    scale: f32,
+    started: Instant,
+    techniques: Vec<TechniqueEntry>,
+    scene_geometry: Arc<SceneGeometry>,
+    font_status: Option<String>,
+}
+
 fn main() -> Result<()> {
     let font_path = font_path_from_args()?;
     let font = FontData::load(&font_path, 0)?;
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
-        multisampling: 8,
+        multisampling: 0,
         viewport: egui::ViewportBuilder::default()
             .with_title("GPU Text Rendering Lab")
             .with_inner_size([1440.0, 900.0]),
@@ -52,18 +173,474 @@ fn main() -> Result<()> {
     .map_err(|error| anyhow::anyhow!(error.to_string()))
 }
 
+impl LabApp {
+    fn new(
+        creation: &eframe::CreationContext<'_>,
+        font_path: PathBuf,
+        font: FontData,
+    ) -> Result<Self> {
+        let gl = creation.gl.clone().expect("glow renderer requested");
+        let gl_summary = unsafe {
+            format!(
+                "{} · {} · single sample",
+                gl.get_parameter_string(glow::RENDERER),
+                gl.get_parameter_string(glow::VERSION)
+            )
+        };
+        let layout = build_layout(&font, 1.0);
+        let scene = build_scene(&font, &layout, SceneCase::Perspective, 0.0);
+        let techniques = build_techniques(gl.clone(), &font, &layout, &scene)?;
+        let scene_geometry = Arc::new(SceneGeometry::new(gl.clone())?);
+        Ok(Self {
+            gl,
+            gl_summary,
+            font_path,
+            font,
+            layout,
+            scene,
+            scene_case: SceneCase::Perspective,
+            scale: 1.0,
+            started: Instant::now(),
+            techniques,
+            scene_geometry,
+            font_status: None,
+        })
+    }
+
+    fn rebuild_scene(&mut self) {
+        self.layout = build_layout(&self.font, self.scale);
+        self.scene = build_scene(
+            &self.font,
+            &self.layout,
+            self.scene_case,
+            self.started.elapsed().as_secs_f32(),
+        );
+        for technique in &mut self.techniques {
+            let started = Instant::now();
+            technique
+                .renderer
+                .lock()
+                .expect("technique lock poisoned")
+                .update_scene(&self.scene);
+            technique.scene_update = started.elapsed();
+        }
+    }
+
+    fn load_font(&mut self, path: PathBuf) -> Result<()> {
+        let font = FontData::load(&path, 0)?;
+        let layout = build_layout(&font, self.scale);
+        let scene = build_scene(
+            &font,
+            &layout,
+            self.scene_case,
+            self.started.elapsed().as_secs_f32(),
+        );
+        let techniques = build_techniques(self.gl.clone(), &font, &layout, &scene)?;
+        self.font_path = path;
+        self.font = font;
+        self.layout = layout;
+        self.scene = scene;
+        self.techniques = techniques;
+        Ok(())
+    }
+}
+
+impl eframe::App for LabApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let dropped = ui.ctx().input(|input| {
+            input
+                .raw
+                .dropped_files
+                .iter()
+                .filter_map(|file| file.path.clone())
+                .next()
+        });
+        if let Some(path) = dropped {
+            self.font_status = Some(match self.load_font(path.clone()) {
+                Ok(()) => format!("Loaded {}", path.display()),
+                Err(error) => format!("Could not load {}: {error:#}", path.display()),
+            });
+        }
+
+        if self.scene_case == SceneCase::Animated {
+            self.rebuild_scene();
+            ui.ctx().request_repaint();
+        }
+
+        egui::Panel::left("bench_controls")
+            .resizable(true)
+            .default_size(240.0)
+            .size_range(200.0..=320.0)
+            .show(ui, |ui| {
+                ui.heading("3D text bench");
+                ui.small(&self.gl_summary);
+                ui.separator();
+                ui.heading("Scene");
+                for case in SceneCase::ALL {
+                    if ui
+                        .selectable_label(self.scene_case == case, case.name())
+                        .clicked()
+                    {
+                        self.scene_case = case;
+                        self.rebuild_scene();
+                    }
+                }
+                let old_scale = self.scale;
+                ui.add(
+                    egui::Slider::new(&mut self.scale, 0.35..=2.5)
+                        .logarithmic(true)
+                        .text("layout scale"),
+                );
+                if self.scale != old_scale {
+                    self.rebuild_scene();
+                }
+                ui.separator();
+                ui.heading("Techniques");
+                for technique in &mut self.techniques {
+                    ui.checkbox(&mut technique.visible, technique.name)
+                        .on_hover_text(technique.description);
+                }
+                ui.separator();
+                ui.heading("Input");
+                ui.label(&self.font.summary().family);
+                ui.small(self.font_path.display().to_string());
+                ui.label(format!("{} glyph instances", self.scene.glyphs.len()));
+                ui.small("Drop a TTF to rebuild all technique resources");
+                if let Some(status) = &self.font_status {
+                    ui.small(status);
+                }
+            });
+
+        egui::CentralPanel::default().show(ui, |ui| {
+            let visible: Vec<_> = self
+                .techniques
+                .iter_mut()
+                .filter(|technique| technique.visible)
+                .collect();
+            if visible.is_empty() {
+                ui.centered_and_justified(|ui| ui.label("Select a rendering technique"));
+                return;
+            }
+            let scene_case = self.scene_case;
+            let geometry = self.scene_geometry.clone();
+            egui::ScrollArea::horizontal().show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    for technique in visible {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(390.0, ui.available_height()),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| render_panel(ui, technique, scene_case, geometry.clone()),
+                        );
+                    }
+                });
+            });
+        });
+    }
+}
+
+fn render_panel(
+    ui: &mut egui::Ui,
+    technique: &mut TechniqueEntry,
+    scene_case: SceneCase,
+    geometry: Arc<SceneGeometry>,
+) {
+    ui.heading(technique.name)
+        .on_hover_text(technique.description);
+    let render_size = egui::vec2(
+        ui.available_width().max(1.0),
+        (ui.available_height() - 112.0).max(120.0),
+    );
+    let (rect, _) = ui.allocate_exact_size(render_size, egui::Sense::hover());
+    ui.painter()
+        .rect_filled(rect, 2.0, egui::Color32::from_gray(20));
+    let renderer = technique.renderer.clone();
+    let metrics = technique.metrics.clone();
+    ui.painter().add(egui::PaintCallback {
+        rect,
+        callback: Arc::new(egui_glow::CallbackFn::new(move |info, _| {
+            let viewport = [
+                info.viewport.width().max(1.0) as u32,
+                info.viewport.height().max(1.0) as u32,
+            ];
+            let camera = perspective_camera(viewport);
+            unsafe {
+                geometry.gl.disable(glow::MULTISAMPLE);
+                geometry.gl.enable(glow::DEPTH_TEST);
+                geometry.gl.depth_func(glow::LEQUAL);
+                geometry.gl.depth_mask(true);
+                geometry.gl.clear_depth_f32(1.0);
+                geometry.gl.clear(glow::DEPTH_BUFFER_BIT);
+                geometry.gl.enable(glow::BLEND);
+                geometry.gl.blend_equation(glow::FUNC_ADD);
+                geometry.gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+            }
+            if scene_case == SceneCase::Occlusion {
+                geometry.draw_occluder(camera);
+            }
+            unsafe {
+                // Text is a transparent scene pass: test against opaque depth without
+                // letting transparent quad margins write depth.
+                geometry.gl.depth_mask(false);
+            }
+            let measured = renderer
+                .lock()
+                .expect("technique lock poisoned")
+                .render(RenderFrame {
+                    camera,
+                    viewport_px: viewport,
+                });
+            unsafe {
+                geometry.gl.depth_mask(true);
+                geometry.gl.disable(glow::DEPTH_TEST);
+            }
+            *metrics.lock().expect("metrics lock poisoned") = measured;
+        })),
+    });
+
+    let measured = technique
+        .metrics
+        .lock()
+        .expect("metrics lock poisoned")
+        .clone();
+    ui.separator();
+    ui.small(format!(
+        "font prep {:>7.2} ms · scene upload {:>7.2} µs",
+        technique.font_prepare.as_secs_f64() * 1000.0,
+        technique.scene_update.as_secs_f64() * 1_000_000.0
+    ));
+    ui.small(format!(
+        "submit {:>7.2} µs · GPU {}",
+        measured.cpu_submit.as_secs_f64() * 1_000_000.0,
+        measured.gpu_elapsed.map_or_else(
+            || "warming up".to_owned(),
+            |elapsed| format!("{:.3} ms", elapsed.as_secs_f64() * 1000.0)
+        )
+    ));
+    ui.small(format!(
+        "{} glyphs · {} draws · {} triangles · {:.1} KiB",
+        measured.glyphs,
+        measured.draw_calls,
+        measured.triangles,
+        measured.gpu_bytes as f64 / 1024.0
+    ));
+}
+
+fn build_techniques(
+    gl: Arc<glow::Context>,
+    font: &FontData,
+    layout: &Layout,
+    scene: &GlyphScene,
+) -> Result<Vec<TechniqueEntry>> {
+    let mut result = Vec::new();
+    macro_rules! add {
+        ($expression:expr) => {{
+            let started = Instant::now();
+            let mut renderer = $expression?;
+            let elapsed = started.elapsed();
+            Renderer::update_scene(&mut renderer, scene);
+            result.push(TechniqueEntry::new(renderer, elapsed));
+        }};
+    }
+    add!(BitmapRenderer::new(gl.clone(), font, layout));
+    add!(ScaleCacheRenderer::new(gl.clone(), font, layout));
+    add!(CoveragePyramidRenderer::new(gl.clone(), font, layout));
+    add!(SummedAreaTableRenderer::new(gl.clone(), font, layout));
+    add!(SdfRenderer::new(gl.clone(), font, layout));
+    add!(SdfSatRenderer::new(gl.clone(), font, layout));
+    add!(PackedSdfSatRenderer::new(gl.clone(), font, layout));
+    add!(CubicSdfRenderer::new(gl.clone(), font, layout));
+    add!(GradientSdfRenderer::new(gl.clone(), font, layout));
+    add!(CurvatureSdfRenderer::new(gl.clone(), font, layout));
+    add!(SlugRenderer::new(gl.clone(), font, layout));
+    add!(HybridRenderer::new(gl.clone(), font, layout));
+    add!(CellAxialRenderer::new(gl.clone(), font, layout));
+    add!(AdaptiveRenderer::new(gl.clone(), font, layout));
+    add!(LodRenderer::new(gl.clone(), font, layout));
+    add!(MeshRenderer::new(gl.clone(), font, layout));
+    add!(DirectOutlineRenderer::new(gl.clone(), font, layout));
+    add!(BvhOutlineRenderer::new(gl.clone(), font, layout));
+    add!(ImplicitQuadraticRenderer::new(gl.clone(), font, layout));
+    add!(QuadratureImplicitRenderer::new(gl.clone(), font, layout));
+    add!(StripCellRenderer::new(gl.clone(), font, layout));
+    add!(ScanlineStripRenderer::new(gl, font, layout));
+    Ok(result)
+}
+
+fn build_layout(font: &FontData, scale: f32) -> Layout {
+    let mut workload = Workload::lorem(1, 46.0 * scale);
+    workload.runs[0].text =
+        "Fancy Fq overlap · Sphinx of black quartz\nPerspective curves 0123456789\nThin strokes · counters · colour".to_owned();
+    LayoutEngine.layout(
+        font,
+        &workload,
+        LayoutOptions {
+            max_width: 720.0,
+            ..LayoutOptions::default()
+        },
+    )
+}
+
+fn build_scene(font: &FontData, layout: &Layout, case: SceneCase, time: f32) -> GlyphScene {
+    let units = f32::from(font.summary().units_per_em);
+    let extent = layout.width.max(layout.height).max(1.0);
+    let world_per_pixel = 2.7 / extent;
+    let center = [layout.width * 0.5, layout.height * 0.5];
+    let palette = [
+        [0.35, 0.88, 1.0, 1.0],
+        [1.0, 0.48, 0.38, 0.92],
+        [0.74, 0.58, 1.0, 0.95],
+        [1.0, 0.78, 0.34, 1.0],
+    ];
+    let global = match case {
+        SceneCase::Rotation => rotation_z(28.0_f32.to_radians()),
+        SceneCase::Perspective | SceneCase::Occlusion => multiply(
+            rotation_y(38.0_f32.to_radians()),
+            rotation_x(-24.0_f32.to_radians()),
+        ),
+        _ => identity(),
+    };
+    GlyphScene {
+        glyphs: layout
+            .glyphs
+            .iter()
+            .enumerate()
+            .map(|(index, glyph)| {
+                let overlap = if case == SceneCase::Overlap {
+                    -((index % 7) as f32) * glyph.px * 0.08
+                } else {
+                    0.0
+                };
+                let x = (glyph.x + overlap - center[0]) * world_per_pixel;
+                let y = (center[1] - glyph.baseline_y) * world_per_pixel;
+                let mut z = 0.0;
+                let mut local_rotation = identity();
+                if case == SceneCase::Rotation {
+                    local_rotation = rotation_z(((index % 5) as f32 - 2.0) * 0.055);
+                }
+                if case == SceneCase::Animated {
+                    let phase = time * 1.7 + index as f32 * 0.23;
+                    z = phase.sin() * 0.24;
+                    local_rotation = multiply(
+                        rotation_y(phase.sin() * 0.42),
+                        rotation_z(phase.cos() * 0.12),
+                    );
+                }
+                let glyph_scale = glyph.px / units * world_per_pixel;
+                let model = multiply(
+                    global,
+                    multiply(
+                        translation(x, y, z),
+                        multiply(local_rotation, uniform_scale(glyph_scale)),
+                    ),
+                );
+                let mut color = palette[index % palette.len()];
+                if case == SceneCase::Animated {
+                    color[3] = 0.72 + 0.28 * (time + index as f32 * 0.31).sin().abs();
+                }
+                SceneGlyph {
+                    glyph_id: glyph.glyph_id,
+                    model,
+                    color,
+                    order: index as u32,
+                }
+            })
+            .collect(),
+    }
+}
+
+fn perspective_camera(viewport: [u32; 2]) -> Camera {
+    let aspect = viewport[0].max(1) as f32 / viewport[1].max(1) as f32;
+    let f = 1.0 / (45.0_f32.to_radians() * 0.5).tan();
+    let near = 0.1;
+    let far = 100.0;
+    let mut view = identity();
+    view[14] = -4.0;
+    Camera {
+        view,
+        projection: [
+            f / aspect,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            f,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            (far + near) / (near - far),
+            -1.0,
+            0.0,
+            0.0,
+            2.0 * far * near / (near - far),
+            0.0,
+        ],
+    }
+}
+
+fn identity() -> [f32; 16] {
+    [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ]
+}
+
+fn multiply(a: [f32; 16], b: [f32; 16]) -> [f32; 16] {
+    let mut result = [0.0; 16];
+    for column in 0..4 {
+        for row in 0..4 {
+            for k in 0..4 {
+                result[column * 4 + row] += a[k * 4 + row] * b[column * 4 + k];
+            }
+        }
+    }
+    result
+}
+
+fn translation(x: f32, y: f32, z: f32) -> [f32; 16] {
+    let mut result = identity();
+    result[12] = x;
+    result[13] = y;
+    result[14] = z;
+    result
+}
+
+fn uniform_scale(value: f32) -> [f32; 16] {
+    let mut result = identity();
+    result[0] = value;
+    result[5] = value;
+    result[10] = value;
+    result
+}
+
+fn rotation_x(radians: f32) -> [f32; 16] {
+    let (sin, cos) = radians.sin_cos();
+    [
+        1.0, 0.0, 0.0, 0.0, 0.0, cos, sin, 0.0, 0.0, -sin, cos, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ]
+}
+
+fn rotation_y(radians: f32) -> [f32; 16] {
+    let (sin, cos) = radians.sin_cos();
+    [
+        cos, 0.0, -sin, 0.0, 0.0, 1.0, 0.0, 0.0, sin, 0.0, cos, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ]
+}
+
+fn rotation_z(radians: f32) -> [f32; 16] {
+    let (sin, cos) = radians.sin_cos();
+    [
+        cos, sin, 0.0, 0.0, -sin, cos, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ]
+}
+
 fn font_path_from_args() -> Result<PathBuf> {
     let mut args = std::env::args_os().skip(1);
     if let Some(arg) = args.next() {
         if arg == "--font" {
-            let path = args
+            return args
                 .next()
                 .map(PathBuf::from)
-                .context("--font requires a path")?;
-            if let Some(extra) = args.next() {
-                bail!("unexpected argument {:?}", extra);
-            }
-            return Ok(path);
+                .context("--font requires a path");
         }
         bail!(
             "unknown argument {:?}; usage: text-render-lab [--font PATH]",
@@ -77,690 +654,38 @@ fn font_path_from_args() -> Result<PathBuf> {
         .context("no default TTF found; pass --font PATH")
 }
 
-struct LabApp {
-    gl: Arc<glow::Context>,
-    gl_summary: String,
-    font_path: PathBuf,
-    font: FontData,
-    workload_index: usize,
-    workloads: [Workload; 4],
-    layout: Layout,
-    layout_micros: u128,
-    scale: f32,
-    visible_renderers: [bool; 15],
-    font_status: Option<String>,
-    bitmap: Arc<Mutex<BitmapRenderer>>,
-    bitmap_metrics: Arc<Mutex<FrameMetrics>>,
-    pyramid: Arc<Mutex<CoveragePyramidRenderer>>,
-    pyramid_metrics: Arc<Mutex<FrameMetrics>>,
-    mesh: Arc<Mutex<MeshRenderer>>,
-    mesh_metrics: Arc<Mutex<FrameMetrics>>,
-    implicit: Arc<Mutex<ImplicitQuadraticRenderer>>,
-    implicit_metrics: Arc<Mutex<FrameMetrics>>,
-    scanline_strips: Arc<Mutex<ScanlineStripRenderer>>,
-    scanline_strips_metrics: Arc<Mutex<FrameMetrics>>,
-    projective_strips: Arc<Mutex<ProjectiveStripRenderer>>,
-    projective_strips_metrics: Arc<Mutex<FrameMetrics>>,
-    summed_area_table: Arc<Mutex<SummedAreaTableRenderer>>,
-    sat_metrics: Arc<Mutex<FrameMetrics>>,
-    sdf: Arc<Mutex<SdfRenderer>>,
-    sdf_metrics: Arc<Mutex<FrameMetrics>>,
-    sdf_sat: Arc<Mutex<SdfSatRenderer>>,
-    sdf_sat_metrics: Arc<Mutex<FrameMetrics>>,
-    cubic_sdf: Arc<Mutex<CubicSdfRenderer>>,
-    cubic_sdf_metrics: Arc<Mutex<FrameMetrics>>,
-    gradient_sdf: Arc<Mutex<GradientSdfRenderer>>,
-    gradient_sdf_metrics: Arc<Mutex<FrameMetrics>>,
-    slug: Arc<Mutex<SlugRenderer>>,
-    slug_metrics: Arc<Mutex<FrameMetrics>>,
-    hybrid: Arc<Mutex<HybridRenderer>>,
-    hybrid_metrics: Arc<Mutex<FrameMetrics>>,
-    adaptive: Arc<Mutex<AdaptiveRenderer>>,
-    adaptive_metrics: Arc<Mutex<FrameMetrics>>,
-    lod: Arc<Mutex<LodRenderer>>,
-    lod_metrics: Arc<Mutex<FrameMetrics>>,
-}
-
-impl LabApp {
-    fn new(
-        creation: &eframe::CreationContext<'_>,
-        font_path: PathBuf,
-        font: FontData,
-    ) -> Result<Self> {
-        let gl = creation
-            .gl
-            .clone()
-            .expect("eframe was explicitly configured for glow");
-        let gl_summary = unsafe {
-            format!(
-                "{} · {} · GLSL {}",
-                gl.get_parameter_string(glow::RENDERER),
-                gl.get_parameter_string(glow::VERSION),
-                gl.get_parameter_string(glow::SHADING_LANGUAGE_VERSION)
-            )
-        };
-        let workloads = [
-            Workload::size_ladder(),
-            Workload::lorem(40, 16.0),
-            Workload::rotation_test(),
-            Workload::perspective_test(),
-        ];
-        let (layout, layout_micros) = build_layout(&font, &workloads[0]);
-        let bitmap = Arc::new(Mutex::new(BitmapRenderer::new(gl.clone(), &font, &layout)?));
-        let pyramid = Arc::new(Mutex::new(CoveragePyramidRenderer::new(
-            gl.clone(),
-            &font,
-            &layout,
-        )?));
-        let mesh = Arc::new(Mutex::new(MeshRenderer::new(gl.clone(), &font, &layout)?));
-        let implicit = Arc::new(Mutex::new(ImplicitQuadraticRenderer::new(
-            gl.clone(),
-            &font,
-            &layout,
-        )?));
-        let scanline_strips = Arc::new(Mutex::new(ScanlineStripRenderer::new(
-            gl.clone(),
-            &font,
-            &layout,
-        )?));
-        let projective_strips = Arc::new(Mutex::new(ProjectiveStripRenderer::new(
-            gl.clone(),
-            &font,
-            &layout,
-        )?));
-        let summed_area_table = Arc::new(Mutex::new(SummedAreaTableRenderer::new(
-            gl.clone(),
-            &font,
-            &layout,
-        )?));
-        let sdf = Arc::new(Mutex::new(SdfRenderer::new(gl.clone(), &font, &layout)?));
-        let sdf_sat = Arc::new(Mutex::new(SdfSatRenderer::new(gl.clone(), &font, &layout)?));
-        let cubic_sdf = Arc::new(Mutex::new(CubicSdfRenderer::new(
-            gl.clone(),
-            &font,
-            &layout,
-        )?));
-        let gradient_sdf = Arc::new(Mutex::new(GradientSdfRenderer::new(
-            gl.clone(),
-            &font,
-            &layout,
-        )?));
-        let slug = Arc::new(Mutex::new(SlugRenderer::new(gl.clone(), &font, &layout)?));
-        let hybrid = Arc::new(Mutex::new(HybridRenderer::new(gl.clone(), &font, &layout)?));
-        let adaptive = Arc::new(Mutex::new(AdaptiveRenderer::new(
-            gl.clone(),
-            &font,
-            &layout,
-        )?));
-        let lod = Arc::new(Mutex::new(LodRenderer::new(gl.clone(), &font, &layout)?));
-        Ok(Self {
-            gl,
-            gl_summary,
-            font_path,
-            font,
-            workload_index: 0,
-            workloads,
-            layout,
-            layout_micros,
-            scale: 1.0,
-            // The analytic renderers are valuable comparisons, but pathological
-            // outlines can make them too expensive to enable by default.
-            visible_renderers: [
-                true, true, false, false, false, true, false, false, false, false, false, false,
-                false, true, false,
-            ],
-            font_status: None,
-            bitmap,
-            bitmap_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
-            pyramid,
-            pyramid_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
-            mesh,
-            mesh_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
-            implicit,
-            implicit_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
-            scanline_strips,
-            scanline_strips_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
-            projective_strips,
-            projective_strips_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
-            summed_area_table,
-            sat_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
-            sdf,
-            sdf_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
-            sdf_sat,
-            sdf_sat_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
-            cubic_sdf,
-            cubic_sdf_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
-            gradient_sdf,
-            gradient_sdf_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
-            slug,
-            slug_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
-            hybrid,
-            hybrid_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
-            adaptive,
-            adaptive_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
-            lod,
-            lod_metrics: Arc::new(Mutex::new(FrameMetrics::default())),
-        })
-    }
-
-    fn select_workload(&mut self, index: usize) {
-        if self.workload_index != index {
-            self.workload_index = index;
-            if index >= 2 {
-                self.visible_renderers.fill(false);
-                self.visible_renderers[14] = true;
-            }
-            self.rebuild_layout();
-        }
-    }
-
-    fn rebuild_layout(&mut self) {
-        let workload = self.workloads[self.workload_index].scaled(self.scale);
-        (self.layout, self.layout_micros) = build_layout(&self.font, &workload);
-        self.bitmap
-            .lock()
-            .expect("bitmap renderer lock poisoned")
-            .prepare(&self.font, &self.layout)
-            .expect("validated font should remain renderable");
-        self.pyramid
-            .lock()
-            .expect("coverage pyramid renderer lock poisoned")
-            .prepare(&self.font, &self.layout)
-            .expect("validated font should remain renderable");
-        self.mesh
-            .lock()
-            .expect("mesh renderer lock poisoned")
-            .prepare(&self.font, &self.layout)
-            .expect("validated font should remain renderable");
-        self.implicit
-            .lock()
-            .expect("implicit-quadratic renderer lock poisoned")
-            .prepare(&self.font, &self.layout)
-            .expect("validated font should remain renderable");
-        self.scanline_strips
-            .lock()
-            .expect("scanline-strip renderer lock poisoned")
-            .prepare(&self.font, &self.layout)
-            .expect("validated font should remain renderable");
-        self.projective_strips
-            .lock()
-            .expect("projective-strip renderer lock poisoned")
-            .prepare(&self.font, &self.layout)
-            .expect("validated font should remain renderable");
-        self.summed_area_table
-            .lock()
-            .expect("Summed Area Table renderer lock poisoned")
-            .prepare(&self.font, &self.layout)
-            .expect("validated font should remain renderable");
-        self.sdf
-            .lock()
-            .expect("SDF renderer lock poisoned")
-            .prepare(&self.font, &self.layout)
-            .expect("validated font should remain renderable");
-        self.sdf_sat
-            .lock()
-            .expect("combined SDF/SAT renderer lock poisoned")
-            .prepare(&self.font, &self.layout)
-            .expect("validated font should remain renderable");
-        self.cubic_sdf
-            .lock()
-            .expect("cubic SDF renderer lock poisoned")
-            .prepare(&self.font, &self.layout)
-            .expect("validated font should remain renderable");
-        self.gradient_sdf
-            .lock()
-            .expect("gradient SDF renderer lock poisoned")
-            .prepare(&self.font, &self.layout)
-            .expect("validated font should remain renderable");
-        self.slug
-            .lock()
-            .expect("Slug renderer lock poisoned")
-            .prepare(&self.font, &self.layout)
-            .expect("validated font should remain renderable");
-        self.hybrid
-            .lock()
-            .expect("hybrid renderer lock poisoned")
-            .prepare(&self.font, &self.layout)
-            .expect("validated font should remain renderable");
-        self.adaptive
-            .lock()
-            .expect("adaptive renderer lock poisoned")
-            .prepare(&self.font, &self.layout)
-            .expect("validated font should remain renderable");
-        self.lod
-            .lock()
-            .expect("LOD renderer lock poisoned")
-            .prepare(&self.font, &self.layout)
-            .expect("validated font should remain renderable");
-    }
-
-    fn load_font(&mut self, path: PathBuf) -> Result<()> {
-        let font = FontData::load(&path, 0)?;
-        let workload = self.workloads[self.workload_index].scaled(self.scale);
-        let (layout, layout_micros) = build_layout(&font, &workload);
-        let bitmap = BitmapRenderer::new(self.gl.clone(), &font, &layout)?;
-        let pyramid = CoveragePyramidRenderer::new(self.gl.clone(), &font, &layout)?;
-        let mesh = MeshRenderer::new(self.gl.clone(), &font, &layout)?;
-        let implicit = ImplicitQuadraticRenderer::new(self.gl.clone(), &font, &layout)?;
-        let scanline_strips = ScanlineStripRenderer::new(self.gl.clone(), &font, &layout)?;
-        let projective_strips = ProjectiveStripRenderer::new(self.gl.clone(), &font, &layout)?;
-        let summed_area_table = SummedAreaTableRenderer::new(self.gl.clone(), &font, &layout)?;
-        let sdf = SdfRenderer::new(self.gl.clone(), &font, &layout)?;
-        let sdf_sat = SdfSatRenderer::new(self.gl.clone(), &font, &layout)?;
-        let cubic_sdf = CubicSdfRenderer::new(self.gl.clone(), &font, &layout)?;
-        let gradient_sdf = GradientSdfRenderer::new(self.gl.clone(), &font, &layout)?;
-        let slug = SlugRenderer::new(self.gl.clone(), &font, &layout)?;
-        let hybrid = HybridRenderer::new(self.gl.clone(), &font, &layout)?;
-        let adaptive = AdaptiveRenderer::new(self.gl.clone(), &font, &layout)?;
-        let lod = LodRenderer::new(self.gl.clone(), &font, &layout)?;
-        self.font_path = path;
-        self.font = font;
-        self.layout = layout;
-        self.layout_micros = layout_micros;
-        self.bitmap = Arc::new(Mutex::new(bitmap));
-        self.pyramid = Arc::new(Mutex::new(pyramid));
-        self.mesh = Arc::new(Mutex::new(mesh));
-        self.implicit = Arc::new(Mutex::new(implicit));
-        self.scanline_strips = Arc::new(Mutex::new(scanline_strips));
-        self.projective_strips = Arc::new(Mutex::new(projective_strips));
-        self.summed_area_table = Arc::new(Mutex::new(summed_area_table));
-        self.sdf = Arc::new(Mutex::new(sdf));
-        self.sdf_sat = Arc::new(Mutex::new(sdf_sat));
-        self.cubic_sdf = Arc::new(Mutex::new(cubic_sdf));
-        self.gradient_sdf = Arc::new(Mutex::new(gradient_sdf));
-        self.slug = Arc::new(Mutex::new(slug));
-        self.hybrid = Arc::new(Mutex::new(hybrid));
-        self.adaptive = Arc::new(Mutex::new(adaptive));
-        self.lod = Arc::new(Mutex::new(lod));
-        self.bitmap_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
-        self.pyramid_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
-        self.mesh_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
-        self.implicit_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
-        self.scanline_strips_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
-        self.projective_strips_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
-        self.sat_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
-        self.sdf_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
-        self.sdf_sat_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
-        self.cubic_sdf_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
-        self.gradient_sdf_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
-        self.slug_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
-        self.hybrid_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
-        self.adaptive_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
-        self.lod_metrics = Arc::new(Mutex::new(FrameMetrics::default()));
-        Ok(())
-    }
-}
-
-fn build_layout(font: &FontData, workload: &Workload) -> (Layout, u128) {
-    let started = Instant::now();
-    let options = match workload.kind {
-        WorkloadKind::Rotation2D | WorkloadKind::Perspective3D => LayoutOptions {
-            max_width: 560.0,
-            ..LayoutOptions::default()
-        },
-        _ => LayoutOptions::default(),
-    };
-    let layout = LayoutEngine.layout(font, workload, options);
-    (layout, started.elapsed().as_micros())
-}
-
-impl eframe::App for LabApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let dropped_paths: Vec<PathBuf> = ui.ctx().input(|input| {
-            input
-                .raw
-                .dropped_files
-                .iter()
-                .filter_map(|file| file.path.clone())
-                .collect()
-        });
-        for path in dropped_paths {
-            self.font_status = Some(match self.load_font(path.clone()) {
-                Ok(()) => format!("Loaded {}", path.display()),
-                Err(error) => format!("Could not load {}: {error:#}", path.display()),
-            });
-        }
-        ui.heading("GPU Text Rendering Lab");
-        ui.label(&self.gl_summary);
-        ui.separator();
-        egui::Panel::left("controls_sidebar")
-            .resizable(true)
-            .default_size(230.0)
-            .size_range(190.0..=300.0)
-            .show(ui, |ui| {
-                ui.heading("Workload");
-                for index in 0..self.workloads.len() {
-                    let selected = self.workload_index == index;
-                    let name = self.workloads[index].name;
-                    if ui.selectable_label(selected, name).clicked() {
-                        self.select_workload(index);
-                    }
-                }
-                let previous_scale = self.scale;
-                ui.add(
-                    egui::Slider::new(&mut self.scale, 0.25..=4.0)
-                        .logarithmic(true)
-                        .text("scale"),
+unsafe fn create_scene_program(gl: &glow::Context) -> Result<glow::Program> {
+    const VERTEX: &str = r#"#version 330 core
+uniform mat4 u_view;uniform mat4 u_projection;
+const vec3 P[6]=vec3[6](vec3(-.72,-.18,.18),vec3(.72,-.18,.18),vec3(.72,.18,.18),vec3(-.72,-.18,.18),vec3(.72,.18,.18),vec3(-.72,.18,.18));
+void main(){gl_Position=u_projection*u_view*vec4(P[gl_VertexID],1);}"#;
+    const FRAGMENT: &str = r#"#version 330 core
+out vec4 color;void main(){color=vec4(.06,.09,.13,1);}"#;
+    unsafe {
+        let program = gl.create_program().map_err(anyhow::Error::msg)?;
+        for (kind, source) in [
+            (glow::VERTEX_SHADER, VERTEX),
+            (glow::FRAGMENT_SHADER, FRAGMENT),
+        ] {
+            let shader = gl.create_shader(kind).map_err(anyhow::Error::msg)?;
+            gl.shader_source(shader, source);
+            gl.compile_shader(shader);
+            if !gl.get_shader_compile_status(shader) {
+                bail!(
+                    "bench scene shader failed: {}",
+                    gl.get_shader_info_log(shader)
                 );
-                if self.scale != previous_scale {
-                    self.rebuild_layout();
-                }
-                ui.label(format!("Size range × {:.2}", self.scale));
-                ui.separator();
-                ui.heading("Font");
-                ui.label(&self.font.summary().family);
-                ui.small(self.font_path.display().to_string());
-                ui.label(format!("{} glyphs", self.font.summary().glyph_count));
-                ui.label(format!("{} KiB source", self.font.source_bytes() / 1024));
-                ui.small("Drop a TTF file onto the window to replace it");
-                if let Some(status) = &self.font_status {
-                    ui.small(status);
-                }
-                ui.separator();
-                ui.heading("Visible renderers");
-                ui.checkbox(&mut self.visible_renderers[0], "Bitmap");
-                ui.checkbox(&mut self.visible_renderers[1], "SDF");
-                ui.checkbox(&mut self.visible_renderers[12], "SDF + SAT");
-                ui.checkbox(&mut self.visible_renderers[10], "Cubic SDF");
-                ui.checkbox(&mut self.visible_renderers[2], "Slug bands");
-                ui.checkbox(&mut self.visible_renderers[3], "Cell-seeded");
-                ui.checkbox(&mut self.visible_renderers[4], "Adaptive bands");
-                ui.checkbox(&mut self.visible_renderers[5], "Scale-aware LOD");
-                ui.checkbox(&mut self.visible_renderers[6], "Gradient SDF");
-                ui.checkbox(&mut self.visible_renderers[7], "Coverage pyramid");
-                ui.checkbox(&mut self.visible_renderers[8], "Tessellated mesh");
-                ui.checkbox(&mut self.visible_renderers[11], "Implicit quadratics");
-                ui.checkbox(&mut self.visible_renderers[13], "Scanline strips");
-                ui.checkbox(&mut self.visible_renderers[14], "3D projective strips");
-                ui.checkbox(&mut self.visible_renderers[9], "Summed Area Table");
-                ui.separator();
-                ui.heading("Current input");
-                ui.label(format!("{} glyph instances", self.layout.glyphs.len()));
-                ui.label(format!("{} missing mappings", self.layout.missing_glyphs));
-                ui.label(format!("{} µs CPU layout", self.layout_micros));
-            });
-        egui::CentralPanel::default().show(ui, |ui| {
-            let visible_count = self
-                .visible_renderers
-                .iter()
-                .filter(|visible| **visible)
-                .count();
-            if visible_count == 0 {
-                ui.centered_and_justified(|ui| ui.label("Select a renderer to compare"));
-            } else {
-                ui.columns(visible_count, |renderers| {
-                    let mut column = 0;
-                    if self.visible_renderers[0] {
-                        renderer_panel(
-                            &mut renderers[column],
-                            "Bitmap atlas",
-                            BitmapRenderer::info().description,
-                            self.bitmap.clone(),
-                            self.bitmap_metrics.clone(),
-                            None,
-                            |renderer, viewport| renderer.render(viewport),
-                        );
-                        column += 1;
-                    }
-                    if self.visible_renderers[7] {
-                        renderer_panel(
-                            &mut renderers[column],
-                            "Coverage pyramid",
-                            CoveragePyramidRenderer::info().description,
-                            self.pyramid.clone(),
-                            self.pyramid_metrics.clone(),
-                            None,
-                            |renderer, viewport| renderer.render(viewport),
-                        );
-                        column += 1;
-                    }
-                    if self.visible_renderers[8] {
-                        renderer_panel(
-                            &mut renderers[column],
-                            "Tessellated mesh",
-                            MeshRenderer::info().description,
-                            self.mesh.clone(),
-                            self.mesh_metrics.clone(),
-                            None,
-                            |renderer, viewport| renderer.render(viewport),
-                        );
-                        column += 1;
-                    }
-                    if self.visible_renderers[11] {
-                        renderer_panel(
-                            &mut renderers[column],
-                            "Implicit quadratics",
-                            ImplicitQuadraticRenderer::info().description,
-                            self.implicit.clone(),
-                            self.implicit_metrics.clone(),
-                            None,
-                            |renderer, viewport| renderer.render(viewport),
-                        );
-                        column += 1;
-                    }
-                    if self.visible_renderers[13] {
-                        renderer_panel(
-                            &mut renderers[column],
-                            "Scanline strips",
-                            ScanlineStripRenderer::info().description,
-                            self.scanline_strips.clone(),
-                            self.scanline_strips_metrics.clone(),
-                            None,
-                            |renderer, viewport| renderer.render(viewport),
-                        );
-                        column += 1;
-                    }
-                    if self.visible_renderers[14] {
-                        renderer_panel(
-                            &mut renderers[column],
-                            "3D projective strips",
-                            ProjectiveStripRenderer::info().description,
-                            self.projective_strips.clone(),
-                            self.projective_strips_metrics.clone(),
-                            Some("one instanced quad per glyph · model/view/projection".to_owned()),
-                            |renderer, viewport| renderer.render(viewport),
-                        );
-                        column += 1;
-                    }
-                    if self.visible_renderers[9] {
-                        renderer_panel(
-                            &mut renderers[column],
-                            "Summed Area Table",
-                            SummedAreaTableRenderer::info().description,
-                            self.summed_area_table.clone(),
-                            self.sat_metrics.clone(),
-                            None,
-                            |renderer, viewport| renderer.render(viewport),
-                        );
-                        column += 1;
-                    }
-                    if self.visible_renderers[1] {
-                        renderer_panel(
-                            &mut renderers[column],
-                            "SDF atlas",
-                            SdfRenderer::info().description,
-                            self.sdf.clone(),
-                            self.sdf_metrics.clone(),
-                            None,
-                            |renderer, viewport| renderer.render(viewport),
-                        );
-                        column += 1;
-                    }
-                    if self.visible_renderers[12] {
-                        renderer_panel(
-                            &mut renderers[column],
-                            "SDF + SAT atlas",
-                            SdfSatRenderer::info().description,
-                            self.sdf_sat.clone(),
-                            self.sdf_sat_metrics.clone(),
-                            None,
-                            |renderer, viewport| renderer.render(viewport),
-                        );
-                        column += 1;
-                    }
-                    if self.visible_renderers[10] {
-                        renderer_panel(
-                            &mut renderers[column],
-                            "Cubic SDF",
-                            CubicSdfRenderer::info().description,
-                            self.cubic_sdf.clone(),
-                            self.cubic_sdf_metrics.clone(),
-                            None,
-                            |renderer, viewport| renderer.render(viewport),
-                        );
-                        column += 1;
-                    }
-                    if self.visible_renderers[2] {
-                        renderer_panel(
-                            &mut renderers[column],
-                            "Slug bands",
-                            SlugRenderer::info().description,
-                            self.slug.clone(),
-                            self.slug_metrics.clone(),
-                            None,
-                            |renderer, viewport| renderer.render(viewport),
-                        );
-                        column += 1;
-                    }
-                    if self.visible_renderers[3] {
-                        let stats = self
-                            .hybrid
-                            .lock()
-                            .expect("hybrid renderer lock poisoned")
-                            .acceleration_stats();
-                        renderer_panel(
-                            &mut renderers[column],
-                            "Cell-seeded analytic",
-                            HybridRenderer::info().description,
-                            self.hybrid.clone(),
-                            self.hybrid_metrics.clone(),
-                            Some(format!(
-                                "{:.1} avg / {} max local curves",
-                                stats.average_candidates, stats.max_candidates
-                            )),
-                            |renderer, viewport| renderer.render(viewport),
-                        );
-                        column += 1;
-                    }
-                    if self.visible_renderers[4] {
-                        let stats = self
-                            .adaptive
-                            .lock()
-                            .expect("adaptive renderer lock poisoned")
-                            .acceleration_stats();
-                        renderer_panel(
-                            &mut renderers[column],
-                            "Adaptive bands",
-                            AdaptiveRenderer::info().description,
-                            self.adaptive.clone(),
-                            self.adaptive_metrics.clone(),
-                            Some(format!(
-                                "{:.1} avg / {} max curves · {}–{} bands",
-                                stats.average_band_curves,
-                                stats.maximum_band_curves,
-                                stats.minimum_axis_bands,
-                                stats.maximum_axis_bands
-                            )),
-                            |renderer, viewport| renderer.render(viewport),
-                        );
-                        column += 1;
-                    }
-                    if self.visible_renderers[5] {
-                        let stats = self.lod.lock().expect("LOD renderer lock poisoned").stats();
-                        renderer_panel(
-                            &mut renderers[column],
-                            "Scale-aware LOD",
-                            LodRenderer::info().description,
-                            self.lod.clone(),
-                            self.lod_metrics.clone(),
-                            Some(format!(
-                                "{} tiny analytic · {} SDF · {} large analytic",
-                                stats.small_analytic_instances,
-                                stats.sdf_instances,
-                                stats.large_analytic_instances
-                            )),
-                            |renderer, viewport| renderer.render(viewport),
-                        );
-                        column += 1;
-                    }
-                    if self.visible_renderers[6] {
-                        renderer_panel(
-                            &mut renderers[column],
-                            "Gradient SDF",
-                            GradientSdfRenderer::info().description,
-                            self.gradient_sdf.clone(),
-                            self.gradient_sdf_metrics.clone(),
-                            None,
-                            |renderer, viewport| renderer.render(viewport),
-                        );
-                    }
-                });
             }
-        });
-    }
-}
-
-fn gpu_time_label(metrics: &FrameMetrics) -> String {
-    metrics.gpu_elapsed.map_or_else(
-        || "GPU timing: warming up".to_owned(),
-        |elapsed| format!("{:.3} ms GPU", elapsed.as_secs_f64() * 1000.0),
-    )
-}
-
-fn renderer_panel<R, F>(
-    ui: &mut egui::Ui,
-    title: &str,
-    description: &str,
-    renderer: Arc<Mutex<R>>,
-    metrics: Arc<Mutex<FrameMetrics>>,
-    detail: Option<String>,
-    render: F,
-) where
-    R: Send + 'static,
-    F: Fn(&R, [f32; 2]) -> FrameMetrics + Send + Sync + 'static,
-{
-    ui.heading(title).on_hover_text(description);
-    ui.add_space(8.0);
-    let footer_height = if detail.is_some() { 116.0 } else { 82.0 };
-    let size = egui::vec2(
-        ui.available_width().max(1.0),
-        (ui.available_height() - footer_height).max(1.0),
-    );
-    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    ui.painter()
-        .rect_filled(rect, 2.0, egui::Color32::from_gray(24));
-    let callback_metrics = metrics.clone();
-    ui.painter().add(egui::PaintCallback {
-        rect,
-        callback: Arc::new(egui_glow::CallbackFn::new(move |info, _painter| {
-            let measured = render(
-                &renderer.lock().expect("renderer lock poisoned"),
-                [info.viewport.width(), info.viewport.height()],
+            gl.attach_shader(program, shader);
+            gl.delete_shader(shader);
+        }
+        gl.link_program(program);
+        if !gl.get_program_link_status(program) {
+            bail!(
+                "bench scene program failed: {}",
+                gl.get_program_info_log(program)
             );
-            *callback_metrics
-                .lock()
-                .expect("renderer metrics lock poisoned") = measured;
-        })),
-    });
-    ui.separator();
-    let measured = metrics
-        .lock()
-        .expect("renderer metrics lock poisoned")
-        .clone();
-    ui.small(gpu_time_label(&measured));
-    ui.small(format!(
-        "{:.3} ms CPU · {} KiB VRAM",
-        measured.cpu_submit.as_secs_f64() * 1000.0,
-        measured.gpu_bytes / 1024
-    ));
-    ui.small(format!(
-        "{} quads · {} draw{} · {} tris",
-        measured.glyphs,
-        measured.draw_calls,
-        if measured.draw_calls == 1 { "" } else { "s" },
-        measured.triangles
-    ));
-    if let Some(detail) = detail {
-        ui.small(detail);
+        }
+        Ok(program)
     }
 }

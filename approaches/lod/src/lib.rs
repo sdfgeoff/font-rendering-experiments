@@ -5,7 +5,10 @@ use std::{sync::Arc, time::Instant};
 use adaptive_renderer::AdaptiveRenderer;
 use anyhow::Result;
 use sdf_renderer::SdfRenderer;
-use text_render_core::{FontData, FrameMetrics, Layout, RendererInfo};
+use text_render_core::{
+    FontData, FrameMetrics, GlyphScene, Layout, RenderFrame, Renderer, RendererInfo, SceneGlyph,
+    layout_scene,
+};
 
 /// The continuous 96 px SDF has measured sub-alpha-level agreement with
 /// analytic coverage through 192 px. Larger glyphs use original curves.
@@ -25,14 +28,16 @@ pub struct LodRenderer {
     analytic: AdaptiveRenderer,
     stats: LodStats,
     prepare_micros: u128,
+    scene: GlyphScene,
+    units_per_em: f32,
 }
 
 impl LodRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
-        let partition = partition_layout(layout);
         let started = Instant::now();
-        let sdf = SdfRenderer::new(gl.clone(), font, &partition.sdf)?;
-        let analytic = AdaptiveRenderer::new(gl, font, &partition.analytic)?;
+        let sdf = SdfRenderer::new(gl.clone(), font, layout)?;
+        let analytic = AdaptiveRenderer::new(gl, font, layout)?;
+        let partition = partition_layout(layout);
         Ok(Self {
             sdf,
             analytic,
@@ -42,6 +47,8 @@ impl LodRenderer {
                 large_analytic_instances: partition.large_analytic_instances,
             },
             prepare_micros: started.elapsed().as_micros(),
+            scene: layout_scene(font, layout),
+            units_per_em: f32::from(font.summary().units_per_em),
         })
     }
 
@@ -67,6 +74,7 @@ impl LodRenderer {
             sdf_instances: partition.sdf.glyphs.len(),
             large_analytic_instances: partition.large_analytic_instances,
         };
+        self.scene = layout_scene(font, layout);
         self.prepare_micros = started.elapsed().as_micros();
         Ok(())
     }
@@ -85,6 +93,86 @@ impl LodRenderer {
         combined.gpu_bytes = self.sdf.gpu_bytes() + self.analytic.gpu_bytes();
         combined
     }
+
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        self.scene = scene.clone();
+    }
+
+    pub fn render_frame(&mut self, frame: RenderFrame) -> FrameMetrics {
+        let mut combined = FrameMetrics::default();
+        self.stats = LodStats::default();
+        let mut start = 0;
+        while start < self.scene.glyphs.len() {
+            let analytic = projected_px(&self.scene.glyphs[start], frame, self.units_per_em)
+                .is_none_or(|px| px <= SDF_MIN_PX || px > ANALYTIC_THRESHOLD_PX);
+            let mut end = start + 1;
+            while end < self.scene.glyphs.len()
+                && projected_px(&self.scene.glyphs[end], frame, self.units_per_em)
+                    .is_none_or(|px| px <= SDF_MIN_PX || px > ANALYTIC_THRESHOLD_PX)
+                    == analytic
+            {
+                end += 1;
+            }
+            let run = GlyphScene {
+                glyphs: self.scene.glyphs[start..end].to_vec(),
+            };
+            if analytic {
+                for glyph in &run.glyphs {
+                    let px = projected_px(glyph, frame, self.units_per_em).unwrap_or(0.0);
+                    if px <= SDF_MIN_PX {
+                        self.stats.small_analytic_instances += 1;
+                    } else {
+                        self.stats.large_analytic_instances += 1;
+                    }
+                }
+                self.analytic.update_scene(&run);
+                merge_metrics(&mut combined, self.analytic.render_frame(frame));
+            } else {
+                self.stats.sdf_instances += run.glyphs.len();
+                self.sdf.update_scene(&run);
+                merge_metrics(&mut combined, self.sdf.render_frame(frame));
+            }
+            start = end;
+        }
+        combined.cpu_prepare = std::time::Duration::from_micros(self.prepare_micros as u64);
+        combined.gpu_bytes = self.sdf.gpu_bytes() + self.analytic.gpu_bytes();
+        combined
+    }
+}
+
+impl Renderer for LodRenderer {
+    fn info(&self) -> RendererInfo {
+        Self::info()
+    }
+    fn update_scene(&mut self, scene: &GlyphScene) {
+        Self::update_scene(self, scene);
+    }
+    fn render(&mut self, frame: RenderFrame) -> FrameMetrics {
+        self.render_frame(frame)
+    }
+}
+
+fn projected_px(glyph: &SceneGlyph, frame: RenderFrame, units: f32) -> Option<f32> {
+    fn transform(matrix: [f32; 16], point: [f32; 4]) -> [f32; 4] {
+        let mut output = [0.0; 4];
+        for row in 0..4 {
+            for column in 0..4 {
+                output[row] += matrix[column * 4 + row] * point[column];
+            }
+        }
+        output
+    }
+    let project = |point| {
+        let world = transform(glyph.model, point);
+        let view = transform(frame.camera.view, world);
+        transform(frame.camera.projection, view)
+    };
+    let a = project([0.0, 0.0, 0.0, 1.0]);
+    let b = project([0.0, units, 0.0, 1.0]);
+    if a[3].abs() < 1e-6 || b[3].abs() < 1e-6 {
+        return None;
+    }
+    Some(((b[1] / b[3] - a[1] / a[3]).abs()) * frame.viewport_px[1] as f32 * 0.5)
 }
 
 struct Partition {

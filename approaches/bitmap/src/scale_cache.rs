@@ -11,7 +11,8 @@ use fontdue::{Font, FontSettings};
 use gl_timer::GpuTimer;
 use glow::{HasContext as _, PixelUnpackData};
 use text_render_core::{
-    FontData, FrameMetrics, Layout, RendererInfo, ResourceKind, ResourceLedger,
+    FontData, FrameMetrics, GlyphScene, Layout, RenderFrame, Renderer, RendererInfo, ResourceKind,
+    ResourceLedger, layout_scene, orthographic_camera,
 };
 
 const SUPERSAMPLE: i32 = 4;
@@ -59,6 +60,8 @@ struct Placement {
 struct Instance {
     rect: [f32; 4],
     uv: [f32; 4],
+    model: [f32; 16],
+    color: [f32; 4],
 }
 
 pub struct ScaleCacheRenderer {
@@ -69,7 +72,9 @@ pub struct ScaleCacheRenderer {
     texture: glow::Texture,
     rasters: HashMap<Key, Raster>,
     placements: HashMap<Key, Placement>,
+    nominal_keys: HashMap<u16, Key>,
     instances: Vec<Instance>,
+    units_per_em: f32,
     atlas_bytes: usize,
     ledger: ResourceLedger,
     prepare_micros: u128,
@@ -92,11 +97,27 @@ impl ScaleCacheRenderer {
                     4,
                     glow::FLOAT,
                     false,
-                    32,
+                    112,
                     location as i32 * 16,
                 );
                 gl.vertex_attrib_divisor(location, 1);
             }
+            for column in 0..4 {
+                let location = 2 + column;
+                gl.enable_vertex_attrib_array(location);
+                gl.vertex_attrib_pointer_f32(
+                    location,
+                    4,
+                    glow::FLOAT,
+                    false,
+                    112,
+                    32 + column as i32 * 16,
+                );
+                gl.vertex_attrib_divisor(location, 1);
+            }
+            gl.enable_vertex_attrib_array(6);
+            gl.vertex_attrib_pointer_f32(6, 4, glow::FLOAT, false, 112, 96);
+            gl.vertex_attrib_divisor(6, 1);
             gl.bind_texture(glow::TEXTURE_2D, Some(texture));
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
             gl.tex_parameter_i32(
@@ -120,7 +141,9 @@ impl ScaleCacheRenderer {
             texture,
             rasters: HashMap::new(),
             placements: HashMap::new(),
+            nominal_keys: HashMap::new(),
             instances: Vec::new(),
+            units_per_em: f32::from(font.summary().units_per_em),
             atlas_bytes: 0,
             ledger: ResourceLedger::default(),
             prepare_micros: 0,
@@ -156,21 +179,39 @@ impl ScaleCacheRenderer {
             self.repack()?;
         }
 
-        self.instances.clear();
+        self.units_per_em = f32::from(font_data.summary().units_per_em);
+        self.nominal_keys.clear();
         for glyph in &layout.glyphs {
             let key = Key::new(glyph.glyph_id, glyph.px);
-            let placement = self.placements[&key];
+            self.nominal_keys.entry(glyph.glyph_id).or_insert(key);
+        }
+        self.update_scene(&layout_scene(font_data, layout));
+        self.prepare_micros = started.elapsed().as_micros();
+        Ok(())
+    }
+
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        let started = Instant::now();
+        self.instances.clear();
+        for glyph in &scene.glyphs {
+            let Some(key) = self.nominal_keys.get(&glyph.glyph_id) else {
+                continue;
+            };
+            let placement = self.placements[key];
             if placement.width == 0 || placement.height == 0 {
                 continue;
             }
-            let scale = glyph.px / placement.design_px;
-            let width = placement.width as f32 * scale;
-            let height = placement.height as f32 * scale;
-            let x = glyph.x + placement.xmin as f32 * scale;
-            let y = glyph.baseline_y - (placement.ymin + placement.height as i32) as f32 * scale;
+            let scale = self.units_per_em / placement.design_px;
             self.instances.push(Instance {
-                rect: [x, y, width, height],
+                rect: [
+                    placement.xmin as f32 * scale,
+                    (placement.ymin + placement.height as i32) as f32 * scale,
+                    placement.width as f32 * scale,
+                    -(placement.height as f32) * scale,
+                ],
                 uv: placement.uv,
+                model: glyph.model,
+                color: glyph.color,
             });
         }
         unsafe {
@@ -193,7 +234,6 @@ impl ScaleCacheRenderer {
             self.instances.len() * size_of::<Instance>(),
         );
         self.prepare_micros = started.elapsed().as_micros();
-        Ok(())
     }
 
     fn repack(&mut self) -> Result<()> {
@@ -289,6 +329,13 @@ impl ScaleCacheRenderer {
     }
 
     pub fn render(&self, viewport: [f32; 2]) -> FrameMetrics {
+        self.render_frame(RenderFrame {
+            camera: orthographic_camera([viewport[0].max(1.0) as u32, viewport[1].max(1.0) as u32]),
+            viewport_px: [viewport[0].max(1.0) as u32, viewport[1].max(1.0) as u32],
+        })
+    }
+
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
         let started = Instant::now();
         let mut timer = self.timer.lock().expect("GPU timer lock poisoned");
         timer.begin();
@@ -300,17 +347,15 @@ impl ScaleCacheRenderer {
             if let Some(location) = self.gl.get_uniform_location(self.program, "u_atlas") {
                 self.gl.uniform_1_i32(Some(&location), 0);
             }
-            if let Some(location) = self.gl.get_uniform_location(self.program, "u_viewport") {
-                self.gl
-                    .uniform_2_f32(Some(&location), viewport[0], viewport[1]);
+            for (name, matrix) in [
+                ("u_view", &frame.camera.view),
+                ("u_projection", &frame.camera.projection),
+            ] {
+                if let Some(location) = self.gl.get_uniform_location(self.program, name) {
+                    self.gl
+                        .uniform_matrix_4_f32_slice(Some(&location), false, matrix);
+                }
             }
-            self.gl.enable(glow::BLEND);
-            self.gl.blend_func_separate(
-                glow::SRC_ALPHA,
-                glow::ONE_MINUS_SRC_ALPHA,
-                glow::ONE,
-                glow::ONE_MINUS_SRC_ALPHA,
-            );
             self.gl
                 .draw_arrays_instanced(glow::TRIANGLES, 0, 6, self.instances.len() as i32);
         }
@@ -328,6 +373,20 @@ impl ScaleCacheRenderer {
 
     pub fn gpu_bytes(&self) -> usize {
         self.ledger.gpu_bytes()
+    }
+}
+
+impl Renderer for ScaleCacheRenderer {
+    fn info(&self) -> RendererInfo {
+        Self::info()
+    }
+
+    fn update_scene(&mut self, scene: &GlyphScene) {
+        Self::update_scene(self, scene);
+    }
+
+    fn render(&mut self, frame: RenderFrame) -> FrameMetrics {
+        self.render_frame(frame)
     }
 }
 
@@ -400,11 +459,13 @@ fn rasterize(font: &Font, key: Key) -> Raster {
 
 unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
     const VERTEX: &str = r#"#version 330 core
-layout(location=0) in vec4 i_rect;layout(location=1) in vec4 i_uv;uniform vec2 u_viewport;out vec2 v_uv;
+layout(location=0) in vec4 i_rect;layout(location=1) in vec4 i_uv;
+layout(location=2) in mat4 i_model;layout(location=6) in vec4 i_color;
+uniform mat4 u_view;uniform mat4 u_projection;out vec2 v_uv;out vec4 v_color;
 const vec2 C[6]=vec2[6](vec2(0),vec2(1,0),vec2(1),vec2(0),vec2(1),vec2(0,1));
-void main(){vec2 c=C[gl_VertexID],p=i_rect.xy+c*i_rect.zw;gl_Position=vec4(p.x/u_viewport.x*2.0-1.0,1.0-p.y/u_viewport.y*2.0,0,1);v_uv=mix(i_uv.xy,i_uv.zw,c);}"#;
+void main(){vec2 c=C[gl_VertexID],p=i_rect.xy+c*i_rect.zw;gl_Position=u_projection*u_view*i_model*vec4(p,0,1);v_uv=mix(i_uv.xy,i_uv.zw,c);v_color=i_color;}"#;
     const FRAGMENT: &str = r#"#version 330 core
-in vec2 v_uv;uniform sampler2D u_atlas;out vec4 color;void main(){float a=texture(u_atlas,v_uv).r;color=vec4(vec3(0.92),a);}"#;
+in vec2 v_uv;in vec4 v_color;uniform sampler2D u_atlas;out vec4 color;void main(){float a=texture(u_atlas,v_uv).r*v_color.a;color=vec4(v_color.rgb*a,a);}"#;
     unsafe {
         let program = gl.create_program().map_err(anyhow::Error::msg)?;
         for (kind, source) in [
