@@ -6,6 +6,8 @@ See [RESULTS.md](RESULTS.md) for the algorithm, reproducible benchmark, quality 
 
 See [docs/summed-area-table.html](docs/summed-area-table.html) for an illustrated, interactive explanation of the summed-area filtering technique.
 
+See [docs/scanline-strips.html](docs/scanline-strips.html) for an illustrated, interactive explanation of analytic scanline strips, including rotation and perspective considerations.
+
 See [test-fonts/](test-fonts/) for the redistributable font corpus, including rough decorative, blackletter, script, serif, baseline sans, and complex CJK cases.
 
 ## Implemented approaches

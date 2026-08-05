@@ -1,0 +1,430 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="An illustrated explanation of analytic scanline-strip GPU text rendering, including filtering, rotation, and perspective.">
+  <title>Scanline Strips — Analytic text, one pixel at a time</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #090d13;
+      --panel: #111824;
+      --panel2: #161f2c;
+      --ink: #f4f0e8;
+      --muted: #9da9b8;
+      --line: #293445;
+      --cyan: #63e6ff;
+      --lime: #b8fa6a;
+      --amber: #ffc965;
+      --violet: #bc9cff;
+      --coral: #ff806d;
+      --max: 1180px;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at 7% 2%, rgba(99,230,255,.09), transparent 31rem),
+        radial-gradient(circle at 94% 24%, rgba(188,156,255,.08), transparent 34rem),
+        var(--bg);
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      line-height: 1.6;
+    }
+
+    a { color: inherit; }
+    h1, h2, h3, p { margin-top: 0; }
+    code, pre, .eyebrow, .label, .step-no, dt, output, .chip {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .shell { width: min(calc(100% - 38px), var(--max)); margin: 0 auto; }
+    .eyebrow, .label, .step-no, dt {
+      font-size: .72rem;
+      font-weight: 760;
+      letter-spacing: .13em;
+      text-transform: uppercase;
+    }
+
+    header {
+      min-height: min(94vh, 930px);
+      display: grid;
+      align-items: center;
+      padding: 70px 0;
+      border-bottom: 1px solid var(--line);
+    }
+    .hero { display: grid; grid-template-columns: 1.03fr .97fr; gap: clamp(38px, 7vw, 88px); align-items: center; }
+    .eyebrow { margin-bottom: 25px; color: var(--cyan); }
+    h1 { margin-bottom: 30px; font-size: clamp(3.8rem, 9vw, 8.6rem); line-height: .82; letter-spacing: -.078em; }
+    h1 span { display: block; margin-top: .3em; color: var(--muted); font-size: .22em; line-height: 1.45; letter-spacing: .06em; }
+    .lede { max-width: 650px; color: #d3d9df; font-size: clamp(1.05rem, 2vw, 1.36rem); }
+    .hero-note { display: flex; gap: 13px; align-items: flex-start; margin-top: 34px; color: var(--muted); font-size: .9rem; }
+    .hero-note::before { content: ""; width: 32px; height: 2px; margin-top: .72em; flex: 0 0 auto; background: var(--lime); }
+
+    .hero-card { position: relative; margin: 0; padding: 22px; border: 1px solid var(--line); background: linear-gradient(145deg, #151e2a, #0d121a); box-shadow: 20px 24px 0 rgba(0,0,0,.22); }
+    .hero-card svg { display: block; width: 100%; height: auto; }
+    .hero-card figcaption { display: flex; justify-content: space-between; gap: 16px; margin-top: 15px; color: var(--muted); font: 600 .68rem/1.45 ui-monospace, monospace; text-transform: uppercase; letter-spacing: .08em; }
+
+    main section { padding: clamp(76px, 10vw, 132px) 0; border-bottom: 1px solid var(--line); }
+    .section-head { display: grid; grid-template-columns: 160px 1fr; gap: 34px; margin-bottom: 58px; }
+    .label { padding-top: 12px; color: var(--cyan); }
+    h2 { max-width: 870px; margin-bottom: 0; font-size: clamp(2.25rem, 5vw, 4.6rem); line-height: 1.02; letter-spacing: -.052em; }
+    h3 { font-size: 1.25rem; line-height: 1.25; }
+    .muted { color: var(--muted); }
+
+    .thesis { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; border: 1px solid var(--line); background: var(--line); }
+    .thesis > div { padding: clamp(28px, 5vw, 58px); background: var(--panel); }
+    .thesis .big { margin-bottom: 0; font-size: clamp(1.5rem, 3vw, 2.45rem); line-height: 1.22; letter-spacing: -.035em; }
+    .thesis strong { color: var(--lime); }
+
+    .pipeline { display: grid; grid-template-columns: repeat(5, 1fr); gap: 14px; }
+    .step { position: relative; min-height: 260px; padding: 22px; border: 1px solid var(--line); background: rgba(17,24,36,.78); }
+    .step::after { content: "→"; position: absolute; right: -15px; top: 47px; z-index: 2; color: var(--lime); font-size: 1.2rem; }
+    .step:last-child::after { display: none; }
+    .step-no { display: block; margin-bottom: 50px; color: var(--lime); }
+    .step p { margin-bottom: 0; color: var(--muted); font-size: .91rem; }
+
+    .build-grid, .integral-grid, .rotation-grid { display: grid; grid-template-columns: .94fr 1.06fr; gap: clamp(36px, 7vw, 86px); align-items: center; }
+    .diagram { padding: clamp(18px, 3vw, 28px); border: 1px solid var(--line); background: var(--panel); }
+    .diagram svg { display: block; width: 100%; height: auto; }
+    .numbered { margin: 0; padding: 0; list-style: none; counter-reset: list; }
+    .numbered li { position: relative; counter-increment: list; padding: 0 0 29px 54px; border-left: 1px solid var(--line); }
+    .numbered li:last-child { padding-bottom: 0; }
+    .numbered li::before { content: counter(list, decimal-leading-zero); position: absolute; left: -17px; top: -3px; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; color: var(--bg); background: var(--cyan); font: 800 .72rem/1 ui-monospace, monospace; }
+    .numbered p { margin-bottom: 0; color: var(--muted); }
+
+    .storage { display: grid; grid-template-columns: repeat(5, 1fr); gap: 1px; margin-top: 58px; border: 1px solid var(--line); background: var(--line); }
+    .storage article { min-height: 155px; padding: 22px; background: #101722; }
+    .storage code { display: inline-block; margin-bottom: 25px; color: var(--violet); }
+    .storage p { margin: 0; color: var(--muted); font-size: .86rem; }
+
+    .controls { margin-top: 21px; }
+    .controls label { display: flex; justify-content: space-between; gap: 20px; margin-bottom: 9px; color: var(--muted); font-size: .87rem; }
+    output { color: var(--lime); }
+    input[type="range"] { width: 100%; accent-color: var(--cyan); }
+    .readout { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 20px; }
+    .readout span { padding: 11px 12px; border: 1px solid var(--line); color: var(--muted); background: #0d141e; font: 600 .75rem/1.4 ui-monospace, monospace; }
+    .readout b { color: var(--amber); }
+
+    .formula { padding: clamp(24px, 4vw, 38px); border-left: 3px solid var(--amber); background: rgba(255,201,101,.06); }
+    .formula code { display: block; overflow-x: auto; color: #ffe1a7; font-size: clamp(.84rem, 1.5vw, 1.03rem); white-space: nowrap; }
+    .formula code + code { margin-top: 10px; }
+    .integral-copy > p, .rotation-copy > p { color: var(--muted); }
+
+    .code-grid { display: grid; grid-template-columns: .9fr 1.1fr; gap: clamp(36px, 6vw, 72px); align-items: start; }
+    pre { margin: 0; padding: clamp(22px, 4vw, 38px); overflow-x: auto; border: 1px solid var(--line); color: #d8dee7; background: #070a0f; font-size: .81rem; line-height: 1.8; tab-size: 2; }
+    .c { color: #657286; } .k { color: var(--violet); } .v { color: var(--cyan); } .n { color: var(--lime); }
+    .callout { margin-top: 23px; padding: 24px; border: 1px solid var(--line); background: var(--panel2); }
+    .callout strong { color: var(--lime); }
+
+    .answer { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; border: 1px solid var(--line); background: var(--line); }
+    .answer article { padding: clamp(28px, 5vw, 54px); background: var(--panel); }
+    .answer article:first-child { border-top: 3px solid var(--coral); }
+    .answer article:last-child { border-top: 3px solid var(--lime); }
+    .answer p { color: var(--muted); }
+    .answer strong { color: var(--ink); }
+    .chip { display: inline-block; padding: 5px 9px; color: var(--bg); background: var(--coral); font-size: .66rem; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
+    .answer article:last-child .chip { background: var(--lime); }
+
+    .metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; border: 1px solid var(--line); background: var(--line); }
+    .metrics dl { margin: 0; padding: 24px; background: #101722; }
+    .metrics dt { color: var(--muted); }
+    .metrics dd { margin: 7px 0 0; font-size: clamp(1.4rem, 3vw, 2.25rem); font-weight: 760; letter-spacing: -.04em; }
+    .fineprint { margin: 25px 0 0; color: var(--muted); font-size: .87rem; }
+    .limits { display: grid; grid-template-columns: repeat(4, 1fr); gap: 15px; }
+    .limits article { padding: 27px; border: 1px solid var(--line); background: rgba(17,24,36,.76); }
+    .limits .step-no { margin-bottom: 22px; color: var(--coral); }
+    .limits p { margin-bottom: 0; color: var(--muted); font-size: .91rem; }
+
+    footer { padding: 42px 0 64px; color: var(--muted); font-size: .82rem; }
+    footer .shell { display: flex; justify-content: space-between; gap: 28px; }
+
+    @media (max-width: 900px) {
+      header { min-height: auto; }
+      .hero, .build-grid, .integral-grid, .rotation-grid, .code-grid { grid-template-columns: 1fr; }
+      .hero-card { width: min(100%, 520px); margin-inline: auto; }
+      .pipeline { grid-template-columns: 1fr 1fr; }
+      .step::after { display: none; }
+      .section-head { grid-template-columns: 1fr; gap: 8px; }
+      .label { padding-top: 0; }
+      .storage { grid-template-columns: repeat(2, 1fr); }
+      .limits { grid-template-columns: 1fr 1fr; }
+    }
+    @media (max-width: 620px) {
+      .shell { width: min(calc(100% - 24px), var(--max)); }
+      h1 { font-size: clamp(3.3rem, 20vw, 5.8rem); }
+      .thesis, .answer, .pipeline, .storage, .metrics, .limits { grid-template-columns: 1fr; }
+      main section { padding: 66px 0; }
+      footer .shell { display: block; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="shell hero">
+      <div>
+        <div class="eyebrow">GPU text rendering / analytic coverage</div>
+        <h1>Scanline<span>strips bounded by real font curves</span></h1>
+        <p class="lede">Turn a filled glyph into non-overlapping horizontal spans. Keep the original quadratic curves as the left and right walls. At render time, integrate exactly where those walls cross each screen pixel.</p>
+        <div class="hero-note">No fixed-resolution atlas. No closest-distance search. One compact analytic representation from tiny labels to screen-filling type.</div>
+      </div>
+      <figure class="hero-card">
+        <svg viewBox="0 0 520 520" role="img" aria-labelledby="hero-title">
+          <title id="hero-title">A curved letter S decomposed into horizontal strips</title>
+          <defs>
+            <clipPath id="sclip"><path d="M389 107C348 66 295 47 236 52C159 58 104 101 100 160C96 220 140 246 223 264C283 277 310 291 307 321C304 349 275 365 236 367C190 370 153 354 118 319L73 374C116 421 173 445 239 440C321 434 379 389 384 321C389 253 344 222 254 203C199 191 175 180 177 157C179 135 203 122 236 119C276 116 311 131 343 161Z"/></clipPath>
+            <linearGradient id="stripA" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#63e6ff" stop-opacity=".22"/><stop offset="1" stop-color="#bc9cff" stop-opacity=".28"/></linearGradient>
+          </defs>
+          <rect x="24" y="24" width="472" height="472" fill="#0b1119" stroke="#293445"/>
+          <g clip-path="url(#sclip)">
+            <rect x="55" y="52" width="410" height="52" fill="#63e6ff" opacity=".22"/>
+            <rect x="55" y="104" width="410" height="52" fill="#bc9cff" opacity=".24"/>
+            <rect x="55" y="156" width="410" height="52" fill="#ffc965" opacity=".22"/>
+            <rect x="55" y="208" width="410" height="52" fill="#b8fa6a" opacity=".22"/>
+            <rect x="55" y="260" width="410" height="52" fill="#63e6ff" opacity=".22"/>
+            <rect x="55" y="312" width="410" height="52" fill="#bc9cff" opacity=".24"/>
+            <rect x="55" y="364" width="410" height="76" fill="#ffc965" opacity=".22"/>
+          </g>
+          <path d="M389 107C348 66 295 47 236 52C159 58 104 101 100 160C96 220 140 246 223 264C283 277 310 291 307 321C304 349 275 365 236 367C190 370 153 354 118 319L73 374C116 421 173 445 239 440C321 434 379 389 384 321C389 253 344 222 254 203C199 191 175 180 177 157C179 135 203 122 236 119C276 116 311 131 343 161Z" fill="none" stroke="#f4f0e8" stroke-width="4"/>
+          <g stroke="#718095" stroke-width="1" stroke-dasharray="4 6" opacity=".8"><path d="M55 104H465M55 156H465M55 208H465M55 260H465M55 312H465M55 364H465"/></g>
+          <rect x="164" y="245" width="72" height="72" fill="#ffc965" fill-opacity=".08" stroke="#ffc965" stroke-width="2"/>
+          <circle cx="190" cy="278" r="5" fill="#ff806d"/><circle cx="221" cy="278" r="5" fill="#ff806d"/>
+          <text x="149" y="338" fill="#9da9b8" font-family="monospace" font-size="12">one pixel · two y samples</text>
+        </svg>
+        <figcaption><span>Original quadratic walls</span><span>Disjoint interior spans</span></figcaption>
+      </figure>
+    </div>
+  </header>
+
+  <main>
+    <section>
+      <div class="shell">
+        <div class="section-head"><div class="label">01 / Core idea</div><h2>Replace “distance to the outline” with “area between two curves.”</h2></div>
+        <div class="thesis">
+          <div><p class="big">An SDF asks how far a point is from an edge. A strip asks <strong>how much of this pixel lies inside</strong> the glyph.</p></div>
+          <div><p class="big">The answer is direct coverage—not a sampled texture value that must be reconstructed at a new scale.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="shell">
+        <div class="section-head"><div class="label">02 / Pipeline</div><h2>Five steps from TTF outline to a covered pixel.</h2></div>
+        <div class="pipeline">
+          <article class="step"><span class="step-no">01</span><h3>Collect</h3><p>Read original TrueType lines and quadratics. CFF cubics currently become eight quadratic pieces.</p></article>
+          <article class="step"><span class="step-no">02</span><h3>Split</h3><p>Cut each quadratic at vertical extrema so every remaining boundary is monotone in glyph-space y.</p></article>
+          <article class="step"><span class="step-no">03</span><h3>Pair</h3><p>Sort crossings inside each horizontal slab. A non-zero winding sweep pairs an entering curve with its leaving curve.</p></article>
+          <article class="step"><span class="step-no">04</span><h3>Merge</h3><p>Adjacent slabs with the same left and right curves become one taller strip. This removes redundant geometry.</p></article>
+          <article class="step"><span class="step-no">05</span><h3>Integrate</h3><p>Clip each strip to the pixel’s vertical interval, measure horizontal span coverage twice, and integrate.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="shell">
+        <div class="section-head"><div class="label">03 / Build</div><h2>A winding sweep turns contours into curve pairs.</h2></div>
+        <div class="build-grid">
+          <div class="diagram">
+            <svg viewBox="0 0 500 430" role="img" aria-labelledby="build-title">
+              <title id="build-title">Horizontal scanline crossing four curves and producing two filled spans</title>
+              <rect width="500" height="430" fill="#0b1119"/>
+              <path d="M82 376Q50 238 118 64M181 376Q216 233 166 64M308 376Q270 229 325 64M422 376Q453 237 389 64" fill="none" stroke="#63e6ff" stroke-width="5"/>
+              <path d="M20 214H480" stroke="#ffc965" stroke-width="2" stroke-dasharray="7 7"/>
+              <g fill="#ff806d"><circle cx="76" cy="214" r="7"/><circle cx="192" cy="214" r="7"/><circle cx="295" cy="214" r="7"/><circle cx="427" cy="214" r="7"/></g>
+              <path d="M76 214H192M295 214H427" stroke="#b8fa6a" stroke-width="12" opacity=".78"/>
+              <g fill="#9da9b8" font-family="monospace" font-size="12"><text x="65" y="196">+1</text><text x="183" y="196">0</text><text x="285" y="196">+1</text><text x="418" y="196">0</text><text x="28" y="405">sorted x crossings → non-zero spans</text></g>
+            </svg>
+          </div>
+          <ol class="numbered">
+            <li><h3>Choose slab boundaries</h3><p>All segment endpoints and vertical extrema contribute y levels. Between consecutive levels, the active curve ordering is stable for ordinary font outlines.</p></li>
+            <li><h3>Sample the middle</h3><p>Evaluate each active monotone segment at the slab midpoint and sort crossings by x.</p></li>
+            <li><h3>Sweep winding</h3><p>A transition from zero winding to non-zero starts a filled span; returning to zero closes it.</p></li>
+            <li><h3>Keep the real curves</h3><p>The midpoint decides pairing only. Rendering still evaluates the original line or quadratic boundary.</p></li>
+          </ol>
+        </div>
+        <div class="storage">
+          <article><code>texel 0</code><p>left p₀ and p₁</p></article>
+          <article><code>texel 1</code><p>left p₂ and curve kind</p></article>
+          <article><code>texel 2</code><p>right p₀ and p₁</p></article>
+          <article><code>texel 3</code><p>right p₂ and curve kind</p></article>
+          <article><code>texel 4</code><p>y range and x bounds</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="shell">
+        <div class="section-head"><div class="label">04 / Pixel filter</div><h2>Two horizontal measurements approximate the pixel’s exact area.</h2></div>
+        <div class="integral-grid">
+          <div>
+            <div class="diagram">
+              <svg id="integralSvg" viewBox="0 0 500 440" role="img" aria-labelledby="integral-title">
+                <title id="integral-title">A pixel clipped against left and right quadratic strip boundaries</title>
+                <rect width="500" height="440" fill="#0b1119"/>
+                <path d="M112 405Q58 221 147 35" fill="none" stroke="#63e6ff" stroke-width="5"/>
+                <path d="M390 405Q443 227 350 35" fill="none" stroke="#bc9cff" stroke-width="5"/>
+                <path d="M112 405Q58 221 147 35L350 35Q443 227 390 405Z" fill="url(#areaWash)" opacity=".28"/>
+                <defs><linearGradient id="areaWash"><stop stop-color="#63e6ff"/><stop offset="1" stop-color="#bc9cff"/></linearGradient></defs>
+                <g id="pixelGroup">
+                  <rect id="pixelRect" x="176" y="174" width="148" height="92" fill="#ffc965" fill-opacity=".09" stroke="#ffc965" stroke-width="3"/>
+                  <path id="sampleOne" d="M176 194H324" stroke="#b8fa6a" stroke-width="2" stroke-dasharray="5 5"/>
+                  <path id="sampleTwo" d="M176 246H324" stroke="#b8fa6a" stroke-width="2" stroke-dasharray="5 5"/>
+                  <circle id="leftOne" cx="99" cy="194" r="5" fill="#ff806d"/><circle id="rightOne" cx="405" cy="194" r="5" fill="#ff806d"/>
+                  <circle id="leftTwo" cx="99" cy="246" r="5" fill="#ff806d"/><circle id="rightTwo" cx="405" cy="246" r="5" fill="#ff806d"/>
+                </g>
+              </svg>
+            </div>
+            <div class="controls">
+              <label for="pixelY"><span>Move the screen pixel</span><output id="pixelYOut">50%</output></label>
+              <input id="pixelY" type="range" min="0" max="100" value="50">
+            </div>
+            <div class="readout"><span>clipped height <b id="heightRead">1.00 px</b></span><span>estimated alpha <b id="alphaRead">0.86</b></span></div>
+          </div>
+          <div class="integral-copy">
+            <p>For a pixel centered at glyph-space position <code>p</code>, the shader first clips the pixel’s y interval to the strip. At each of two Gauss–Legendre sample heights it solves both boundaries for x.</p>
+            <div class="formula">
+              <code>span(y) = clamp(xᵣ(y) − pixelLeft) − clamp(xₗ(y) − pixelLeft)</code>
+              <code>α ≈ clippedHeight · ½ · [span(y₁) + span(y₂)]</code>
+            </div>
+            <div class="callout"><strong>Why two samples?</strong> A straight-sided strip integrates exactly. Curved widths vary smoothly within a pixel, and two-point Gaussian quadrature captures that variation far better than one midpoint sample at low cost.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="shell">
+        <div class="section-head"><div class="label">05 / GPU work</div><h2>Geometry selects a strip; the fragment shader does the mathematics.</h2></div>
+        <div class="code-grid">
+          <div>
+            <p class="muted">Each strip becomes a conservative two-triangle box. Repeated glyphs instance those boxes with a compact transform. The box only schedules fragments; its edges are not the font outline.</p>
+            <div class="callout"><strong>Additive within a glyph.</strong> Decomposed strips do not overlap in ideal outlines, so their coverage contributions sum. The renderer restores normal premultiplied source-over blending afterward.</div>
+          </div>
+          <pre><span class="c">// simplified fragment path</span>
+halfPixel = <span class="n">0.5</span> / scale;
+
+lo = max(pixel.y - halfPixel, strip.yMin);
+hi = min(pixel.y + halfPixel, strip.yMax);
+
+mid   = (lo + hi) * <span class="n">0.5</span>;
+delta = (hi - lo) * <span class="n">0.5 / √3</span>;
+
+<span class="k">for</span> y in [mid - delta, mid + delta] {
+  xl = solveX(leftCurve,  y);
+  xr = solveX(rightCurve, y);
+  area += horizontalCoverage(xl, xr);
+}
+
+alpha = area * verticalScale;</pre>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="shell">
+        <div class="section-head"><div class="label">06 / Rotation</div><h2>Does it work when the text is not axis-aligned?</h2></div>
+        <div class="answer">
+          <article><span class="chip">Current code</span><h3>No—not correctly yet.</h3><p>The implemented shader assumes uniform axis-aligned scale. It treats a screen pixel as an axis-aligned square in glyph space and integrates horizontal spans. Simply rotating the strip boxes would give the wrong filter footprint.</p></article>
+          <article><span class="chip">Technique</span><h3>Yes—with a generalized integrator.</h3><p>Under an affine transform, the original quadratics remain quadratics and each strip remains a valid curved region. Map the screen pixel back through the inverse transform, then integrate its parallelogram intersection with that region.</p></article>
+        </div>
+        <div class="rotation-grid" style="margin-top:58px">
+          <div>
+            <div class="diagram">
+              <svg viewBox="0 0 500 470" role="img" aria-labelledby="rotation-title">
+                <title id="rotation-title">Rotated text and a screen pixel mapped back to a parallelogram</title>
+                <rect width="500" height="470" fill="#0b1119"/>
+                <g opacity=".22" stroke="#647188" stroke-width="1"><path d="M0 47H500M0 94H500M0 141H500M0 188H500M0 235H500M0 282H500M0 329H500M0 376H500M0 423H500"/><path d="M50 0V470M100 0V470M150 0V470M200 0V470M250 0V470M300 0V470M350 0V470M400 0V470M450 0V470"/></g>
+                <g id="rotatedGlyph" transform="rotate(24 250 235)">
+                  <path d="M120 355L215 94Q226 61 253 61Q281 61 292 95L383 355H310L292 294H211L192 355ZM229 232H275L253 145Z" fill="#63e6ff" fill-opacity=".12" stroke="#63e6ff" stroke-width="4" fill-rule="evenodd"/>
+                  <g stroke="#bc9cff" stroke-width="2" opacity=".75"><path d="M145 285H358M164 232H340M184 178H321M203 124H302"/></g>
+                </g>
+                <rect x="223" y="203" width="54" height="54" fill="#ffc965" fill-opacity=".12" stroke="#ffc965" stroke-width="3"/>
+                <polygon id="mappedPixel" points="208,217 257,196 279,247 230,268" fill="#ff806d" fill-opacity=".12" stroke="#ff806d" stroke-width="3"/>
+                <g fill="#9da9b8" font-family="monospace" font-size="12"><text x="288" y="217">screen pixel</text><text x="287" y="251">inverse-mapped footprint</text></g>
+              </svg>
+            </div>
+            <div class="controls"><label for="angle"><span>Text rotation</span><output id="angleOut">24°</output></label><input id="angle" type="range" min="-55" max="55" value="24"></div>
+          </div>
+          <div class="rotation-copy">
+            <h3>Three practical extensions</h3>
+            <ol class="numbered">
+              <li><h3>Supersample the footprint</h3><p>Transform a small fixed sample pattern into glyph space and test it against the strip. Simple and robust, but no longer analytic.</p></li>
+              <li><h3>Clip and integrate</h3><p>Intersect the inverse-mapped parallelogram with the curve-bounded strip and use a boundary/area integral. Highest fidelity, most implementation work.</p></li>
+              <li><h3>Use local Jacobians</h3><p>For perspective, approximate each screen pixel with the affine Jacobian at its center. Strong until the transform changes substantially across one pixel.</p></li>
+            </ol>
+            <div class="callout"><strong>Perspective is harder.</strong> A projective transform turns polynomial quadratics into rational quadratics. A local affine footprint avoids that cost, while exact projective filtering needs rational-curve clipping.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="shell">
+        <div class="section-head"><div class="label">07 / Measured result</div><h2>Excellent all-scale quality; geometry growth is the pressure point.</h2></div>
+        <div class="metrics">
+          <dl><dt>Dense 16 px</dt><dd>0.91 ms</dd></dl>
+          <dl><dt>GPU storage</dt><dd>154.5 KiB</dd></dl>
+          <dl><dt>Draws</dt><dd>24</dd></dl>
+          <dl><dt>Triangles</dt><dd>211k</dd></dl>
+        </div>
+        <p class="fineprint">DejaVu Sans, 9,280 input instances, 1,440×900 eight-sample pbuffer, AMD Renoir. Measurements are implementation- and hardware-specific.</p>
+      </div>
+    </section>
+
+    <section>
+      <div class="shell">
+        <div class="section-head"><div class="label">08 / Boundaries</div><h2>What the prototype still needs.</h2></div>
+        <div class="limits">
+          <article><span class="step-no">01</span><h3>Detailed fonts</h3><p>Rough outlines create many strips. Rubik Dirt reaches 12.8 million repeated triangles and roughly 36 ms.</p></article>
+          <article><span class="step-no">02</span><h3>Overlapping glyphs</h3><p>Per-strip additive blending can overestimate partially covered edges when separate glyph instances overlap.</p></article>
+          <article><span class="step-no">03</span><h3>Intersections</h3><p>Pathological self-intersections may need curve–curve intersection y levels to guarantee stable ordering throughout a slab.</p></article>
+          <article><span class="step-no">04</span><h3>Transforms</h3><p>The current shader supports axis-aligned uniform scale only. Rotation and perspective need the footprint work described above.</p></article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer><div class="shell"><span>GPU Text Rendering Lab</span><span>Original curves · analytic area · no fixed atlas</span></div></footer>
+
+  <script>
+    const pixelSlider = document.querySelector('#pixelY');
+    const pixelOutput = document.querySelector('#pixelYOut');
+    const pixelGroup = document.querySelector('#pixelGroup');
+    const alphaRead = document.querySelector('#alphaRead');
+    const heightRead = document.querySelector('#heightRead');
+
+    function updatePixel() {
+      const t = Number(pixelSlider.value) / 100;
+      const y = 62 + t * 280;
+      pixelGroup.setAttribute('transform', `translate(0 ${y - 174})`);
+      pixelOutput.textContent = `${pixelSlider.value}%`;
+      const width = 0.58 + 0.34 * Math.sin(t * Math.PI);
+      const clipped = Math.min(1, .76 + .24 * Math.sin(t * Math.PI));
+      alphaRead.textContent = (width * clipped).toFixed(2);
+      heightRead.textContent = `${clipped.toFixed(2)} px`;
+    }
+    pixelSlider.addEventListener('input', updatePixel);
+    updatePixel();
+
+    const angleSlider = document.querySelector('#angle');
+    const angleOutput = document.querySelector('#angleOut');
+    const rotatedGlyph = document.querySelector('#rotatedGlyph');
+    const mappedPixel = document.querySelector('#mappedPixel');
+
+    function updateAngle() {
+      const angle = Number(angleSlider.value);
+      const radians = angle * Math.PI / 180;
+      rotatedGlyph.setAttribute('transform', `rotate(${angle} 250 235)`);
+      const cx = 250, cy = 235, half = 27;
+      const c = Math.cos(-radians), s = Math.sin(-radians);
+      const corners = [[-half,-half],[half,-half],[half,half],[-half,half]].map(([x,y]) => `${cx + x*c - y*s},${cy + x*s + y*c}`).join(' ');
+      mappedPixel.setAttribute('points', corners);
+      angleOutput.textContent = `${angle}°`;
+    }
+    angleSlider.addEventListener('input', updateAngle);
+    updateAngle();
+  </script>
+</body>
+</html>
