@@ -22,6 +22,7 @@ use lod_renderer::LodRenderer;
 use mesh_renderer::MeshRenderer;
 use outline_bvh_renderer::BvhOutlineRenderer;
 use packed_sdf_sat_renderer::PackedSdfSatRenderer;
+use reference_renderer::ReferenceRenderer;
 use scale_cache_renderer::ScaleCacheRenderer;
 use scanline_strip_renderer::ScanlineStripRenderer;
 use sdf_renderer::SdfRenderer;
@@ -814,6 +815,9 @@ fn approach_summary(id: &str) -> &'static str {
         "direct-outline" => {
             "Stores the original line and quadratic segments and searches them directly in each glyph-quad fragment. It is accurate and simple to prepare, but dense text makes the brute-force fragment loop expensive."
         }
+        "reference" => {
+            "Evaluates the original line and quadratic outlines at an 8×8 subpixel grid, producing 64 exact non-zero-winding tests per output pixel. It is deliberately too expensive for production and serves as the visual and numerical ground truth for the other techniques."
+        }
         "outline-bvh" => {
             "Organizes direct-outline segments into a stackless bounding-volume hierarchy. The hierarchy rejects distant curves, although divergent traversal and extra fetches can outweigh that reduction."
         }
@@ -863,6 +867,7 @@ fn technique_registry() -> Vec<TechniqueEntry> {
     add!("lod", LodRenderer);
     add!("mesh", MeshRenderer);
     add!("direct-outline", DirectOutlineRenderer);
+    add!("reference", ReferenceRenderer);
     add!("outline-bvh", BvhOutlineRenderer);
     add!("implicit-quadratic", ImplicitQuadraticRenderer);
     add!("implicit-quadrature", QuadratureImplicitRenderer);
@@ -1186,7 +1191,7 @@ mod tests {
     #[test]
     fn technique_registry_is_lazy() {
         let registry = technique_registry();
-        assert_eq!(registry.len(), 22);
+        assert_eq!(registry.len(), 23);
         assert_eq!(registry.iter().filter(|entry| entry.visible).count(), 2);
         assert!(registry.iter().all(|entry| entry.renderer.is_none()));
     }

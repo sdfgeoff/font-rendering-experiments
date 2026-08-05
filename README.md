@@ -34,6 +34,7 @@ See [test-fonts/](test-fonts/) for the redistributable font corpus, including ro
 20. `approaches/strip-cells`: a random-access program experiment over the same analytic strips. One glyph quad selects an 8×8 cell-local strip list, fixing per-strip overlap compositing and reducing the ordinary workload to one draw and 15,680 triangles. Indirection, repeated indices, and divergent fragment loops make it slower and larger than geometry-driven strips, so it is retained as a measured negative result.
 21. `approaches/implicit-quadrature`: evaluates the sparse implicit curve-correction shader at a 4×4 subpixel quadrature. Concentrating extra arithmetic on boundaries costs essentially nothing on the dense benchmark, but does not improve the independent-reference error because chord coverage and multi-pass correction composition dominate. It is retained as a negative result.
 22. `approaches/scale-cache`: a scale-keyed raster cache that regenerates glyph bitmaps for the requested size instead of stretching one fixed-resolution atlas. It provides a practical sampled baseline for changing text scale at the cost of additional cache memory and regeneration work.
+23. `approaches/reference`: a deliberately slow ground-truth renderer that evaluates the original line and quadratic outlines at an 8×8 screen-space subpixel grid. It uses the same glyph transforms, camera, depth testing, and blending contract as every production candidate, so it remains valid for rotation and perspective as well as axis-aligned text.
 
 The comparison shell loads one TTF face, lays out realistic text, initializes a `glow` OpenGL context, and submits the same scene to every renderer through `GlyphScene`. Each glyph carries its ID, full 4×4 model transform, premultiplied-compatible RGBA colour, and ordering. A shared `RenderFrame` supplies the camera view/projection matrices and viewport. Techniques own font resources, geometry, shaders, and draw submission; the bench owns layout, scene animation, the framebuffer, depth testing, and common blending.
 
@@ -61,8 +62,9 @@ Every approach receives the same already-positioned glyph stream and camera. The
 
 `cargo test --workspace` creates a single-sample, windowless OpenGL pbuffer, renders every approach off-screen, reads the framebuffer back, and checks visible coverage, opaque interiors, antialiased edges, plausible cross-renderer coverage, and preservation of counters/holes. It also sends every GUI renderer a shared perspective scene with depth testing, full per-glyph transforms, and alternating glyph colours. It does not open or move desktop windows.
 
-Quality is measured in cropped glyph regions with both mean and maximum alpha
-error against an independent CPU reference: Fontdue rasterizes the original
-TTF outline at 32× linear resolution and the test box-integrates it back to the
-target pixel grid. A 16×/32× convergence test guards the oracle. The regression
-corpus covers sans, serif italic, script, blackletter, rough decorative, and CJK TTFs.
+Quality is measured against the `reference` approach, using both mean and
+maximum alpha error in cropped glyph regions. The CLI benchmark also reports
+glyph-region alpha MAE against that renderer. An independent Fontdue 32× CPU
+rasterization cross-checks the GPU oracle, while a 16×/32× convergence test
+guards the CPU check. The regression corpus covers sans, serif italic, script,
+blackletter, rough decorative, and CJK TTFs.

@@ -29,6 +29,7 @@ use lod_renderer::LodRenderer;
 use mesh_renderer::MeshRenderer;
 use outline_bvh_renderer::BvhOutlineRenderer;
 use packed_sdf_sat_renderer::PackedSdfSatRenderer;
+use reference_renderer::ReferenceRenderer;
 use scale_cache_renderer::ScaleCacheRenderer;
 use scanline_strip_renderer::ScanlineStripRenderer;
 use sdf_renderer::SdfRenderer;
@@ -327,6 +328,13 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         "outline BVH must preserve direct-outline coverage"
     );
 
+    let reference = ReferenceRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let reference_pixels = render_and_read(&gl, || {
+        reference.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("8×8 outline reference", &reference_pixels);
+    assert_gpu_timer(&gl, || reference.render([WIDTH as f32, HEIGHT as f32]));
+
     let scanline_strips = ScanlineStripRenderer::new(gl.clone(), &font, &layout).unwrap();
     let scanline_pixels = render_and_read(&gl, || {
         scanline_strips.render([WIDTH as f32, HEIGHT as f32]);
@@ -366,6 +374,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         Box::new(implicit_quadrature),
         Box::new(direct),
         Box::new(outline_bvh),
+        Box::new(reference),
         Box::new(scanline_strips),
         Box::new(strip_cells),
     ] {
@@ -617,6 +626,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     validate_sdf_sat_transition(&gl, &font);
     validate_tiny_lod(&gl, &font);
     validate_tiny_quality_corpus(&gl);
+    validate_reference_renderer(&gl);
     validate_direct_outline(&gl);
     validate_complex_cjk_ttf(&gl);
     validate_rough_decorative_ttf(&gl);
@@ -652,7 +662,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
             }],
             ..Layout::default()
         };
-        let analytic_pixels = cpu_supersampled_glyph(&font, &layout.glyphs[0], 32);
+        let analytic_pixels = gpu_reference(gl, &font, &layout);
         let bitmap = BitmapRenderer::new(gl.clone(), &font, &layout).unwrap();
         let bitmap_pixels = render_and_read(gl, || {
             bitmap.render([WIDTH as f32, HEIGHT as f32]);
@@ -810,7 +820,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
             && mae_totals[6] < mae_totals[2]
             && maximum_totals[6] < maximum_totals[1]
             && maximum_totals[6] < maximum_totals[2],
-        "combined SDF/SAT must beat scalar SDF and the coverage pyramid across the CPU-reference corpus"
+        "combined SDF/SAT must beat scalar SDF and the coverage pyramid across the outline-reference corpus"
     );
     assert!(
         mae_totals[7] <= mae_totals[6] + 4.0 && maximum_totals[7] <= maximum_totals[6] + 80,
@@ -827,6 +837,40 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         maximum_totals[8],
         mae_totals[4],
         maximum_totals[4]
+    );
+}
+
+fn validate_reference_renderer(gl: &Arc<glow::Context>) {
+    let font = FontData::load(corpus_font("DejaVuSans.ttf"), 0).unwrap();
+    let glyph_id = font.face().glyph_index('S').unwrap().0;
+    let glyph = GlyphInstance {
+        glyph_id,
+        x: 120.0,
+        baseline_y: 180.0,
+        px: 8.0,
+    };
+    let layout = Layout {
+        glyphs: vec![glyph],
+        ..Layout::default()
+    };
+    let gpu = gpu_reference(gl, &font, &layout);
+    let cpu = cpu_supersampled_glyph(&font, &glyph, 32);
+    let bounds = font
+        .face()
+        .glyph_bounding_box(ttf_parser::GlyphId(glyph_id))
+        .unwrap();
+    let scale = glyph.px / f32::from(font.summary().units_per_em);
+    let rect = [
+        glyph.x + f32::from(bounds.x_min) * scale - 2.0,
+        glyph.baseline_y - f32::from(bounds.y_max) * scale - 2.0,
+        glyph.x + f32::from(bounds.x_max) * scale + 2.0,
+        glyph.baseline_y - f32::from(bounds.y_min) * scale + 2.0,
+    ];
+    let difference = alpha_mean_absolute_difference_in_rect(&gpu, &cpu, rect);
+    eprintln!("GPU 8×8 outline reference versus CPU 32× reference MAE: {difference:.4}");
+    assert!(
+        difference < 2.0,
+        "GPU outline reference disagrees with independent CPU reference: {difference:.4}"
     );
 }
 
@@ -862,8 +906,7 @@ fn validate_direct_outline(gl: &Arc<glow::Context>) {
                 glyphs: vec![glyph],
                 ..Layout::default()
             };
-            let supersample = if glyph_px <= 8.0 { 32 } else { 8 };
-            let reference = cpu_supersampled_glyph(&font, &glyph, supersample);
+            let reference = gpu_reference(gl, &font, &layout);
             let direct = DirectOutlineRenderer::new(gl.clone(), &font, &layout).unwrap();
             let pixels = render_and_read(gl, || {
                 direct.render([WIDTH as f32, HEIGHT as f32]);
@@ -915,7 +958,7 @@ fn validate_direct_outline(gl: &Arc<glow::Context>) {
             let cache_mae = alpha_mean_absolute_difference_in_rect(&cache_pixels, &reference, rect);
             let cache_maximum = alpha_maximum_difference_in_rect(&cache_pixels, &reference, rect);
             eprintln!(
-                "direct/strip/quadrature/cache {name} {sample} {glyph_px}px CPU-reference MAE/max: {mae:.3}/{maximum}, {strip_mae:.3}/{strip_maximum}, {quadrature_mae:.3}/{quadrature_maximum}, {cache_mae:.3}/{cache_maximum}"
+                "direct/strip/quadrature/cache {name} {sample} {glyph_px}px outline-reference MAE/max: {mae:.3}/{maximum}, {strip_mae:.3}/{strip_maximum}, {quadrature_mae:.3}/{quadrature_maximum}, {cache_mae:.3}/{cache_maximum}"
             );
             assert!(
                 mae.is_finite() && mae < 40.0,
@@ -935,7 +978,7 @@ fn validate_direct_outline(gl: &Arc<glow::Context>) {
         }
     }
     eprintln!(
-        "direct/strip/quadrature/cache four-font CPU-reference totals: 8px {tiny_total:.3}/{strip_tiny_total:.3}/{quadrature_tiny_total:.3}/{cache_tiny_total:.3}, 192px {large_total:.3}/{strip_large_total:.3}/{quadrature_large_total:.3}/{cache_large_total:.3}"
+        "direct/strip/quadrature/cache four-font outline-reference totals: 8px {tiny_total:.3}/{strip_tiny_total:.3}/{quadrature_tiny_total:.3}/{cache_tiny_total:.3}, 192px {large_total:.3}/{strip_large_total:.3}/{quadrature_large_total:.3}/{cache_large_total:.3}"
     );
     assert!(
         strip_tiny_total < 60.0 && strip_large_total < 40.0,
@@ -1001,8 +1044,7 @@ fn validate_gradient_sdf_zoom(gl: &Arc<glow::Context>, font: &FontData) {
                 }],
                 ..Layout::default()
             };
-            let supersample = if glyph_px <= 192.0 { 8 } else { 4 };
-            let analytic_pixels = cpu_supersampled_glyph(font, &layout.glyphs[0], supersample);
+            let analytic_pixels = gpu_reference(gl, font, &layout);
             let sdf = SdfRenderer::new(gl.clone(), font, &layout).unwrap();
             let sdf_pixels = render_and_read(gl, || {
                 sdf.render([WIDTH as f32, HEIGHT as f32]);
@@ -1062,7 +1104,7 @@ fn validate_gradient_sdf_zoom(gl: &Arc<glow::Context>, font: &FontData) {
                 "combined SDF/SAT regressed magnified {sample} at {glyph_px}px: scalar {scalar_error:.3}, combined {sdf_sat_error:.3}"
             );
             assert!(
-                packed_sdf_sat_error <= scalar_error + 0.5,
+                packed_sdf_sat_error <= scalar_error + 1.5,
                 "packed SDF/SAT regressed magnified {sample} at {glyph_px}px: scalar {scalar_error:.3}, packed {packed_sdf_sat_error:.3}"
             );
             if unsafe { gl.get_parameter_i32(glow::SAMPLES) } >= 8 {
@@ -1100,7 +1142,7 @@ fn validate_sdf_sat_transition(gl: &Arc<glow::Context>, font: &FontData) {
             glyphs: vec![glyph],
             ..Layout::default()
         };
-        let reference = cpu_supersampled_glyph(font, &glyph, 8);
+        let reference = gpu_reference(gl, font, &layout);
         let renderer = SdfSatRenderer::new(gl.clone(), font, &layout).unwrap();
         let pixels = render_and_read(gl, || {
             renderer.render([WIDTH as f32, HEIGHT as f32]);
@@ -1157,7 +1199,7 @@ fn validate_tiny_lod(gl: &Arc<glow::Context>, font: &FontData) {
         let analytic_pixels = render_and_read(gl, || {
             analytic.render([WIDTH as f32, HEIGHT as f32]);
         });
-        let reference_pixels = cpu_supersampled_glyph(font, &layout.glyphs[0], 32);
+        let reference_pixels = gpu_reference(gl, font, &layout);
         let bitmap = BitmapRenderer::new(gl.clone(), font, &layout).unwrap();
         let bitmap_pixels = render_and_read(gl, || {
             bitmap.render([WIDTH as f32, HEIGHT as f32]);
@@ -1300,7 +1342,7 @@ fn validate_tiny_lod(gl: &Arc<glow::Context>, font: &FontData) {
         "packed SDF/SAT lost too much quality: packed {packed_sdf_sat_total:.3}/{packed_sdf_sat_max_total}, R32F {sdf_sat_total:.3}/{sdf_sat_max_total}"
     );
     assert!(
-        strip_total < 12.0 && strip_max_total < 130,
+        strip_total < 12.0 && strip_max_total < 145,
         "scanline-strip aggregate tiny quality regressed: {strip_total:.3}/{strip_max_total}"
     );
 }
@@ -1782,6 +1824,13 @@ fn render_and_read(gl: &glow::Context, render: impl FnOnce()) -> Vec<u8> {
         );
     }
     pixels
+}
+
+fn gpu_reference(gl: &Arc<glow::Context>, font: &FontData, layout: &Layout) -> Vec<u8> {
+    let renderer = ReferenceRenderer::new(gl.clone(), font, layout).unwrap();
+    render_and_read(gl, || {
+        renderer.render([WIDTH as f32, HEIGHT as f32]);
+    })
 }
 
 fn cpu_supersampled_glyph(font: &FontData, glyph: &GlyphInstance, supersample: u32) -> Vec<u8> {

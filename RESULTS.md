@@ -2,6 +2,11 @@
 
 Results captured on 2026-08-04–05. They are a point-in-time comparison on one GPU, not universal performance claims.
 
+The tables below predate the 2026-08-06 outline reference renderer and retain
+their original CPU-reference measurements. The current benchmark adds
+glyph-region alpha MAE against the shared, transform-capable 8×8 outline
+reference; rerun the commands below for current comparable quality values.
+
 ## Methods compared
 
 1. **Bitmap atlas:** 48 px grayscale coverage, one `R8` atlas, 32-byte instances.
@@ -24,6 +29,7 @@ Results captured on 2026-08-04–05. They are a point-in-time comparison on one 
 18. **Analytic scanline strips:** splits quadratics at vertical extrema and decomposes non-zero-winding interiors into spans bounded by two original curves. Adjacent spans with the same boundaries merge. Each fragment clips the strip to the pixel and applies two-point Gaussian integration to analytic horizontal coverage.
 19. **Random-access strip cells:** stores the same strips once, then maps each glyph fragment through an 8×8 object-space grid to a local strip-index program. It emits one complete glyph alpha from one bounding-box quad, so normal source-over blending replaces additive per-strip compositing. This adapts the cell-program structure of [Nehab and Hoppe](https://www.microsoft.com/en-us/research/publication/random-access-rendering-of-general-vector-graphics/) to analytic span integrals.
 20. **Implicit curve quadrature:** keeps the sparse chord mesh and correction triangles, but reconstructs each implicit quadratic at a 4×4 subpixel grid instead of applying one derivative-smoothed threshold. It is a boundary-local test inspired by [quadrature prefiltering](https://www.microsoft.com/en-us/research/?p=151608).
+21. **Outline reference:** evaluates non-zero winding on the original line and quadratic segments at an 8×8 screen-space sample grid. It shares the normal scene transforms and depth path, but is intentionally too slow for production use.
 
 ## Large-text benchmark
 

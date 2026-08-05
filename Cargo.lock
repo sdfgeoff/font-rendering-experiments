@@ -2227,6 +2227,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "reference-renderer"
+version = "0.1.0"
+dependencies = [
+ "analytic-outline",
+ "anyhow",
+ "bytemuck",
+ "gl-timer",
+ "glow",
+ "text-render-core",
+]
+
+[[package]]
 name = "renderdoc-sys"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2636,6 +2648,7 @@ dependencies = [
  "mesh-renderer",
  "outline-bvh-renderer",
  "packed-sdf-sat-renderer",
+ "reference-renderer",
  "scale-cache-renderer",
  "scanline-strip-renderer",
  "sdf-renderer",

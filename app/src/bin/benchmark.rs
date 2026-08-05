@@ -14,7 +14,7 @@ use coverage_pyramid_renderer::CoveragePyramidRenderer;
 use cubic_sdf_renderer::CubicSdfRenderer;
 use curvature_sdf_renderer::CurvatureSdfRenderer;
 use direct_outline_renderer::DirectOutlineRenderer;
-use glow::HasContext as _;
+use glow::{HasContext as _, PixelPackData};
 use glutin::{
     config::{ConfigTemplateBuilder, GlConfig as _},
     context::{ContextApi, ContextAttributesBuilder, NotCurrentGlContext as _, Version},
@@ -30,6 +30,7 @@ use lod_renderer::LodRenderer;
 use mesh_renderer::MeshRenderer;
 use outline_bvh_renderer::BvhOutlineRenderer;
 use packed_sdf_sat_renderer::PackedSdfSatRenderer;
+use reference_renderer::ReferenceRenderer;
 use scale_cache_renderer::ScaleCacheRenderer;
 use scanline_strip_renderer::ScanlineStripRenderer;
 use sdf_renderer::SdfRenderer;
@@ -108,6 +109,9 @@ fn main() -> Result<()> {
     let started = Instant::now();
     let direct = DirectOutlineRenderer::new(gl.clone(), &font, &layout)?;
     let direct_build = started.elapsed();
+    let started = Instant::now();
+    let reference = ReferenceRenderer::new(gl.clone(), &font, &layout)?;
+    let reference_build = started.elapsed();
     let started = Instant::now();
     let outline_bvh = BvhOutlineRenderer::new(gl.clone(), &font, &layout)?;
     let outline_bvh_build = started.elapsed();
@@ -209,6 +213,9 @@ fn main() -> Result<()> {
         benchmark(&gl, "Direct outline", || {
             direct.render([WIDTH as f32, HEIGHT as f32])
         }),
+        benchmark_n(&gl, "8×8 outline reference", 1, 3, || {
+            reference.render([WIDTH as f32, HEIGHT as f32])
+        }),
         benchmark(&gl, "Outline BVH", || {
             outline_bvh.render([WIDTH as f32, HEIGHT as f32])
         }),
@@ -233,12 +240,22 @@ fn main() -> Result<()> {
         HEIGHT
     );
     println!();
-    println!("| Renderer | GPU p50 | GPU p95 | CPU submit p50 | VRAM | Draws | Triangles |");
-    println!("|---|---:|---:|---:|---:|---:|---:|");
+    let reference_alpha = results
+        .iter()
+        .find(|result| result.name == "8×8 outline reference")
+        .expect("reference benchmark is present")
+        .alpha
+        .clone();
+    println!(
+        "| Renderer | Reference glyph alpha MAE | GPU p50 | GPU p95 | CPU submit p50 | VRAM | Draws | Triangles |"
+    );
+    println!("|---|---:|---:|---:|---:|---:|---:|---:|");
     for result in results {
+        let alpha_mae = glyph_alpha_mae(&result.alpha, &reference_alpha);
         println!(
-            "| {} | {:.3} ms | {:.3} ms | {:.3} ms | {:.1} KiB | {} | {} |",
+            "| {} | {:.3} | {:.3} ms | {:.3} ms | {:.3} ms | {:.1} KiB | {} | {} |",
             result.name,
+            alpha_mae,
             millis(result.gpu_p50),
             millis(result.gpu_p95),
             millis(result.cpu_p50),
@@ -281,6 +298,7 @@ fn main() -> Result<()> {
         ("Implicit quadratics", implicit_build),
         ("Implicit quadrature", implicit_quadrature_build),
         ("Direct outline", direct_build),
+        ("8×8 outline reference", reference_build),
         ("Outline BVH", outline_bvh_build),
         ("Scanline strips", scanline_strips_build),
         ("Strip cells", strip_cells_build),
@@ -307,22 +325,33 @@ struct BenchmarkResult {
     gpu_p95: Duration,
     cpu_p50: Duration,
     metrics: FrameMetrics,
+    alpha: Vec<u8>,
 }
 
 fn benchmark(
     gl: &glow::Context,
     name: &'static str,
+    render: impl FnMut() -> FrameMetrics,
+) -> BenchmarkResult {
+    benchmark_n(gl, name, WARMUP_FRAMES, SAMPLES, render)
+}
+
+fn benchmark_n(
+    gl: &glow::Context,
+    name: &'static str,
+    warmup_frames: usize,
+    samples: usize,
     mut render: impl FnMut() -> FrameMetrics,
 ) -> BenchmarkResult {
-    for _ in 0..WARMUP_FRAMES {
+    for _ in 0..warmup_frames {
         unsafe { gl.clear(glow::COLOR_BUFFER_BIT) };
         render();
         unsafe { gl.finish() };
     }
-    let mut gpu = Vec::with_capacity(SAMPLES);
-    let mut cpu = Vec::with_capacity(SAMPLES);
+    let mut gpu = Vec::with_capacity(samples);
+    let mut cpu = Vec::with_capacity(samples);
     let mut latest = FrameMetrics::default();
-    while gpu.len() < SAMPLES {
+    while gpu.len() < samples {
         unsafe { gl.clear(glow::COLOR_BUFFER_BIT) };
         latest = render();
         unsafe { gl.finish() };
@@ -333,18 +362,49 @@ fn benchmark(
     }
     gpu.sort_unstable();
     cpu.sort_unstable();
+    let mut rgba = vec![0_u8; WIDTH * HEIGHT * 4];
+    unsafe {
+        gl.read_pixels(
+            0,
+            0,
+            WIDTH as i32,
+            HEIGHT as i32,
+            glow::RGBA,
+            glow::UNSIGNED_BYTE,
+            PixelPackData::Slice(Some(&mut rgba)),
+        );
+    }
     BenchmarkResult {
         name,
         gpu_p50: percentile(&gpu, 0.50),
         gpu_p95: percentile(&gpu, 0.95),
         cpu_p50: percentile(&cpu, 0.50),
         metrics: latest,
+        alpha: rgba.chunks_exact(4).map(|pixel| pixel[3]).collect(),
     }
 }
 
 fn percentile(samples: &[Duration], percentile: f32) -> Duration {
     let index = ((samples.len() - 1) as f32 * percentile).round() as usize;
     samples[index]
+}
+
+fn glyph_alpha_mae(actual: &[u8], reference: &[u8]) -> f32 {
+    let (difference, pixels) = actual
+        .iter()
+        .zip(reference)
+        .filter(|(actual, expected)| **actual != 0 || **expected != 0)
+        .fold((0.0_f32, 0_usize), |(sum, count), (actual, expected)| {
+            (
+                sum + (f32::from(*actual) - f32::from(*expected)).abs(),
+                count + 1,
+            )
+        });
+    if pixels == 0 {
+        0.0
+    } else {
+        difference / pixels as f32
+    }
 }
 
 fn millis(duration: Duration) -> f64 {
@@ -431,4 +491,15 @@ fn benchmark_args() -> Result<(PathBuf, BenchmarkWorkload)> {
         path.context("no test TTF found; pass a font path as the first argument")?,
         workload,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::glyph_alpha_mae;
+
+    #[test]
+    fn quality_metric_ignores_shared_empty_background() {
+        assert_eq!(glyph_alpha_mae(&[0, 0, 100, 200], &[0, 0, 120, 180]), 20.0);
+        assert_eq!(glyph_alpha_mae(&[0, 0], &[0, 0]), 0.0);
+    }
 }
