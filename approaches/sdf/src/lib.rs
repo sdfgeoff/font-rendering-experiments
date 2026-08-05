@@ -23,6 +23,7 @@ use text_render_core::{
 
 const DESIGN_PX: f32 = 96.0;
 const SPREAD: usize = 12;
+const GUARD: usize = 2;
 const ATLAS_WIDTH: usize = 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -221,10 +222,11 @@ impl DistanceGrid {
 
 fn make_outline_sdf(segments: &[Segment], bounds: [f32; 4], units_per_em: f32) -> OutlineField {
     let design_scale = DESIGN_PX / units_per_em;
-    let left = (bounds[0] * design_scale).floor() - SPREAD as f32;
-    let bottom = (bounds[1] * design_scale).floor() - SPREAD as f32;
-    let right = ((bounds[0] + bounds[2]) * design_scale).ceil() + SPREAD as f32;
-    let top = ((bounds[1] + bounds[3]) * design_scale).ceil() + SPREAD as f32;
+    let padding = (SPREAD + GUARD) as f32;
+    let left = (bounds[0] * design_scale).floor() - padding;
+    let bottom = (bounds[1] * design_scale).floor() - padding;
+    let right = ((bounds[0] + bounds[2]) * design_scale).ceil() + padding;
+    let top = ((bounds[1] + bounds[3]) * design_scale).ceil() + padding;
     let width = (right - left) as usize;
     let height = (top - bottom) as usize;
     let design_segments: Vec<DesignSegment> = segments
@@ -262,6 +264,11 @@ fn make_outline_sdf(segments: &[Segment], bounds: [f32; 4], units_per_em: f32) -
         let mut winding: i32 = events.iter().map(|event| event.1).sum();
         let mut event_index = 0;
         for x in 0..width {
+            if x < GUARD || x >= width - GUARD || y < GUARD || y >= height - GUARD {
+                pixels.push(0.0);
+                gradient_angles.push(0.5);
+                continue;
+            }
             let point = [left as f64 + x as f64 + 0.5, sample_y];
             while event_index < events.len() && events[event_index].0 <= point[0] {
                 winding -= events[event_index].1;
@@ -564,16 +571,7 @@ impl SdfRenderer {
             }
             gl.bind_texture(glow::TEXTURE_2D, Some(texture));
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
-            gl.tex_parameter_i32(
-                glow::TEXTURE_2D,
-                glow::TEXTURE_MIN_FILTER,
-                glow::LINEAR as i32,
-            );
-            gl.tex_parameter_i32(
-                glow::TEXTURE_2D,
-                glow::TEXTURE_MAG_FILTER,
-                glow::LINEAR as i32,
-            );
+            configure_atlas_sampler(&gl, glow::LINEAR);
             upload_variant_atlas(&gl, &atlas, variant);
             (program, vao, buffer, texture)
         };
@@ -933,16 +931,7 @@ impl GradientSdfRenderer {
             }
             for texture in textures {
                 gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-                gl.tex_parameter_i32(
-                    glow::TEXTURE_2D,
-                    glow::TEXTURE_MIN_FILTER,
-                    glow::NEAREST as i32,
-                );
-                gl.tex_parameter_i32(
-                    glow::TEXTURE_2D,
-                    glow::TEXTURE_MAG_FILTER,
-                    glow::NEAREST as i32,
-                );
+                configure_atlas_sampler(&gl, glow::NEAREST);
             }
             gl.bind_texture(glow::TEXTURE_2D, Some(textures[0]));
             upload_atlas(&gl, &atlas);
@@ -1254,6 +1243,23 @@ unsafe fn upload_atlas(gl: &glow::Context, atlas: &Atlas) {
     }
 }
 
+unsafe fn configure_atlas_sampler(gl: &glow::Context, filter: u32) {
+    unsafe {
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, filter as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, filter as i32);
+        gl.tex_parameter_i32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_WRAP_S,
+            glow::CLAMP_TO_EDGE as i32,
+        );
+        gl.tex_parameter_i32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_WRAP_T,
+            glow::CLAMP_TO_EDGE as i32,
+        );
+    }
+}
+
 fn combined_sdf_sat_pixels(atlas: &Atlas) -> Vec<f32> {
     let width = 2 * atlas.width + 1;
     let height = atlas.height + 1;
@@ -1370,20 +1376,20 @@ layout(location=0) in vec4 i_rect;layout(location=1) in vec4 i_uv;
 layout(location=2) in vec4 i_model0;layout(location=3) in vec4 i_model1;
 layout(location=4) in vec4 i_model2;layout(location=5) in vec4 i_model3;
 layout(location=6) in vec4 i_color;uniform mat4 u_view;uniform mat4 u_projection;
-out vec2 v_uv;out vec4 v_color;
+out vec2 v_uv;flat out vec4 v_uv_rect;out vec4 v_color;
 const vec2 C[6]=vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
 void main(){vec2 c=C[gl_VertexID];vec2 p=i_rect.xy+c*i_rect.zw;
 mat4 model=mat4(i_model0,i_model1,i_model2,i_model3);
-gl_Position=u_projection*u_view*model*vec4(p,0,1);v_uv=mix(i_uv.xy,i_uv.zw,c);v_color=i_color;}"#;
+gl_Position=u_projection*u_view*model*vec4(p,0,1);v_uv=mix(i_uv.xy,i_uv.zw,c);v_uv_rect=i_uv;v_color=i_color;}"#;
 
 unsafe fn create_gradient_program(gl: &glow::Context) -> Result<glow::Program> {
     const VERTEX: &str = SCENE_VERTEX;
     const FRAGMENT: &str = r#"#version 330 core
-in vec2 v_uv;in vec4 v_color;out vec4 color;uniform sampler2D u_distance;uniform sampler2D u_angle;
+in vec2 v_uv;flat in vec4 v_uv_rect;in vec4 v_color;out vec4 color;uniform sampler2D u_distance;uniform sampler2D u_angle;
 float plane(ivec2 i,vec2 p){ivec2 s=textureSize(u_distance,0);i=clamp(i,ivec2(0),s-1);
  float distanceValue=texelFetch(u_distance,i,0).r;float angle=(texelFetch(u_angle,i,0).r-0.5)*6.28318530718;
  vec2 gradient=vec2(cos(angle),sin(angle))/24.0;return distanceValue+dot(gradient,p-vec2(i));}
-void main(){ivec2 size=textureSize(u_distance,0);vec2 p=v_uv*vec2(size)-vec2(0.5);ivec2 i=ivec2(floor(p+vec2(0.5)));
+void main(){ivec2 size=textureSize(u_distance,0);vec2 s=vec2(size);vec2 uv=clamp(v_uv,v_uv_rect.xy+0.5/s,v_uv_rect.zw-0.5/s);vec2 p=uv*s-vec2(0.5);ivec2 i=ivec2(floor(p+vec2(0.5)));
  float d=plane(i,p);float width=max(fwidth(d),1.0/65535.0);
  float coverage=clamp((d-0.5)/width+0.5,0.0,1.0);float alpha=coverage*v_color.a;color=vec4(v_color.rgb*alpha,alpha);}"#;
     unsafe {
@@ -1417,7 +1423,7 @@ void main(){ivec2 size=textureSize(u_distance,0);vec2 p=v_uv*vec2(size)-vec2(0.5
 unsafe fn create_curvature_program(gl: &glow::Context) -> Result<glow::Program> {
     const VERTEX: &str = SCENE_VERTEX;
     const FRAGMENT: &str = r#"#version 330 core
-in vec2 v_uv;in vec4 v_color;out vec4 color;uniform sampler2D u_distance;uniform sampler2D u_angle;
+in vec2 v_uv;flat in vec4 v_uv_rect;in vec4 v_color;out vec4 color;uniform sampler2D u_distance;uniform sampler2D u_angle;
 vec2 directionAt(ivec2 i,ivec2 s){i=clamp(i,ivec2(0),s-1);float angle=(texelFetch(u_angle,i,0).r-0.5)*6.28318530718;
  return vec2(cos(angle),sin(angle));}
 float curvedPlane(ivec2 i,vec2 p){ivec2 s=textureSize(u_distance,0);i=clamp(i,ivec2(0),s-1);vec2 delta=p-vec2(i);
@@ -1426,7 +1432,7 @@ float curvedPlane(ivec2 i,vec2 p){ivec2 s=textureSize(u_distance,0);i=clamp(i,iv
  vec2 dgdy=(directionAt(i+ivec2(0,1),s)-directionAt(i-ivec2(0,1),s))*0.5;
  vec2 gradientChange=dgdx*delta.x+dgdy*delta.y;
  return d+(dot(g,delta)+0.5*dot(delta,gradientChange))/24.0;}
-void main(){ivec2 size=textureSize(u_distance,0);vec2 p=v_uv*vec2(size)-vec2(0.5);ivec2 i=ivec2(floor(p+vec2(0.5)));
+void main(){ivec2 size=textureSize(u_distance,0);vec2 s=vec2(size);vec2 uv=clamp(v_uv,v_uv_rect.xy+0.5/s,v_uv_rect.zw-0.5/s);vec2 p=uv*s-vec2(0.5);ivec2 i=ivec2(floor(p+vec2(0.5)));
  float d=curvedPlane(i,p);float width=max(fwidth(d),1.0/65535.0);
  float coverage=clamp((d-0.5)/width+0.5,0.0,1.0);float alpha=coverage*v_color.a;color=vec4(v_color.rgb*alpha,alpha);}"#;
     unsafe {
@@ -1460,8 +1466,8 @@ void main(){ivec2 size=textureSize(u_distance,0);vec2 p=v_uv*vec2(size)-vec2(0.5
 unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
     const VERTEX: &str = SCENE_VERTEX;
     const FRAGMENT: &str = r#"#version 330 core
-in vec2 v_uv;in vec4 v_color;out vec4 color;uniform sampler2D u_atlas;
-void main(){float d=texture(u_atlas,v_uv).r;float width=max(fwidth(d),1.0/65535.0);
+in vec2 v_uv;flat in vec4 v_uv_rect;in vec4 v_color;out vec4 color;uniform sampler2D u_atlas;
+void main(){vec2 s=vec2(textureSize(u_atlas,0));vec2 uv=clamp(v_uv,v_uv_rect.xy+0.5/s,v_uv_rect.zw-0.5/s);float d=texture(u_atlas,uv).r;float width=max(fwidth(d),1.0/65535.0);
 float coverage=clamp((d-0.5)/width+0.5,0.0,1.0);float alpha=coverage*v_color.a;color=vec4(v_color.rgb*alpha,alpha);}"#;
     unsafe {
         let program = gl.create_program().map_err(anyhow::Error::msg)?;
@@ -1494,14 +1500,14 @@ float coverage=clamp((d-0.5)/width+0.5,0.0,1.0);float alpha=coverage*v_color.a;c
 unsafe fn create_combined_sat_program(gl: &glow::Context) -> Result<glow::Program> {
     const VERTEX: &str = SCENE_VERTEX;
     const FRAGMENT: &str = r#"#version 330 core
-in vec2 v_uv;in vec4 v_color;out vec4 color;uniform sampler2D u_atlas;
+in vec2 v_uv;flat in vec4 v_uv_rect;in vec4 v_color;out vec4 color;uniform sampler2D u_atlas;
 float summedAt(vec2 p,vec2 combinedSize,vec2 baseSize){p=clamp(p,vec2(0),baseSize);p.x+=baseSize.x;return texture(u_atlas,(p+vec2(0.5))/combinedSize).r;}
-float satCoverage(vec2 p,vec2 footprint,vec2 combinedSize,vec2 baseSize){vec2 a=p-footprint*0.5;vec2 b=p+footprint*0.5;float sum=summedAt(b,combinedSize,baseSize)-summedAt(vec2(a.x,b.y),combinedSize,baseSize)-summedAt(vec2(b.x,a.y),combinedSize,baseSize)+summedAt(a,combinedSize,baseSize);return clamp(sum/(footprint.x*footprint.y),0.0,1.0);}
+float satCoverage(vec2 p,vec2 footprint,vec2 combinedSize,vec2 baseSize,vec4 cell){vec2 a=max(p-footprint*0.5,cell.xy);vec2 b=min(p+footprint*0.5,cell.zw);if(any(lessThanEqual(b,a)))return 0.0;float sum=summedAt(b,combinedSize,baseSize)-summedAt(vec2(a.x,b.y),combinedSize,baseSize)-summedAt(vec2(b.x,a.y),combinedSize,baseSize)+summedAt(a,combinedSize,baseSize);return clamp(sum/(footprint.x*footprint.y),0.0,1.0);}
 float sdfCoverage(vec2 p,vec2 combinedSize){float d=texture(u_atlas,p/combinedSize).r;float width=max(fwidth(d),1.0/65535.0);return clamp((d-0.5)/width+0.5,0.0,1.0);}
 void main(){
  vec2 combinedSize=vec2(textureSize(u_atlas,0));vec2 baseSize=vec2((combinedSize.x-1.0)*0.5,combinedSize.y-1.0);
- vec2 p=v_uv*baseSize;vec2 rawFootprint=abs(dFdx(p))+abs(dFdy(p));float minification=max(rawFootprint.x,rawFootprint.y);
- float coverage;if(minification>=1.5){coverage=satCoverage(p,max(rawFootprint,vec2(1)),combinedSize,baseSize);}else if(minification<=0.8){coverage=sdfCoverage(p,combinedSize);}else{float sdf=sdfCoverage(p,combinedSize);float sat=satCoverage(p,max(rawFootprint,vec2(1)),combinedSize,baseSize);coverage=mix(sdf,sat,smoothstep(0.8,1.5,minification));}
+ vec2 p=v_uv*baseSize;vec4 cell=v_uv_rect*vec4(baseSize,baseSize);vec2 safeP=clamp(p,cell.xy+vec2(0.5),cell.zw-vec2(0.5));vec2 rawFootprint=abs(dFdx(p))+abs(dFdy(p));float minification=max(rawFootprint.x,rawFootprint.y);
+ float coverage;if(minification>=1.5){coverage=satCoverage(p,max(rawFootprint,vec2(1)),combinedSize,baseSize,cell);}else if(minification<=0.8){coverage=sdfCoverage(safeP,combinedSize);}else{float sdf=sdfCoverage(safeP,combinedSize);float sat=satCoverage(p,max(rawFootprint,vec2(1)),combinedSize,baseSize,cell);coverage=mix(sdf,sat,smoothstep(0.8,1.5,minification));}
  float alpha=coverage*v_color.a;color=vec4(v_color.rgb*alpha,alpha);}"#;
     unsafe {
         let program = gl.create_program().map_err(anyhow::Error::msg)?;
@@ -1534,11 +1540,11 @@ void main(){
 unsafe fn create_packed_sat_program(gl: &glow::Context) -> Result<glow::Program> {
     const VERTEX: &str = SCENE_VERTEX;
     const FRAGMENT: &str = r#"#version 330 core
-in vec2 v_uv;in vec4 v_color;out vec4 color;uniform sampler2D u_atlas;
+in vec2 v_uv;flat in vec4 v_uv_rect;in vec4 v_color;out vec4 color;uniform sampler2D u_atlas;
 float summedAt(vec2 p,vec2 combinedSize,vec2 baseSize){p=clamp(p,vec2(0),baseSize);vec2 encoded=texture(u_atlas,(p+vec2(0.5))/combinedSize).gb;return (encoded.x+encoded.y)*(baseSize.x*baseSize.y);}
-float satCoverage(vec2 p,vec2 footprint,vec2 combinedSize,vec2 baseSize){vec2 a=p-footprint*0.5;vec2 b=p+footprint*0.5;float sum=summedAt(b,combinedSize,baseSize)-summedAt(vec2(a.x,b.y),combinedSize,baseSize)-summedAt(vec2(b.x,a.y),combinedSize,baseSize)+summedAt(a,combinedSize,baseSize);return clamp(sum/(footprint.x*footprint.y),0.0,1.0);}
+float satCoverage(vec2 p,vec2 footprint,vec2 combinedSize,vec2 baseSize,vec4 cell){vec2 a=max(p-footprint*0.5,cell.xy);vec2 b=min(p+footprint*0.5,cell.zw);if(any(lessThanEqual(b,a)))return 0.0;float sum=summedAt(b,combinedSize,baseSize)-summedAt(vec2(a.x,b.y),combinedSize,baseSize)-summedAt(vec2(b.x,a.y),combinedSize,baseSize)+summedAt(a,combinedSize,baseSize);return clamp(sum/(footprint.x*footprint.y),0.0,1.0);}
 float sdfCoverage(vec2 p,vec2 combinedSize){float d=texture(u_atlas,p/combinedSize).r;float width=max(fwidth(d),1.0/65535.0);return clamp((d-0.5)/width+0.5,0.0,1.0);}
-void main(){vec2 combinedSize=vec2(textureSize(u_atlas,0));vec2 baseSize=combinedSize-vec2(1);vec2 p=v_uv*baseSize;vec2 rawFootprint=abs(dFdx(p))+abs(dFdy(p));float minification=max(rawFootprint.x,rawFootprint.y);float coverage;if(minification>=1.5){coverage=satCoverage(p,max(rawFootprint,vec2(1)),combinedSize,baseSize);}else if(minification<=0.8){coverage=sdfCoverage(p,combinedSize);}else{float sdf=sdfCoverage(p,combinedSize);float sat=satCoverage(p,max(rawFootprint,vec2(1)),combinedSize,baseSize);coverage=mix(sdf,sat,smoothstep(0.8,1.5,minification));}float alpha=coverage*v_color.a;color=vec4(v_color.rgb*alpha,alpha);}"#;
+void main(){vec2 combinedSize=vec2(textureSize(u_atlas,0));vec2 baseSize=combinedSize-vec2(1);vec2 p=v_uv*baseSize;vec4 cell=v_uv_rect*vec4(baseSize,baseSize);vec2 safeP=clamp(p,cell.xy+vec2(0.5),cell.zw-vec2(0.5));vec2 rawFootprint=abs(dFdx(p))+abs(dFdy(p));float minification=max(rawFootprint.x,rawFootprint.y);float coverage;if(minification>=1.5){coverage=satCoverage(p,max(rawFootprint,vec2(1)),combinedSize,baseSize,cell);}else if(minification<=0.8){coverage=sdfCoverage(safeP,combinedSize);}else{float sdf=sdfCoverage(safeP,combinedSize);float sat=satCoverage(p,max(rawFootprint,vec2(1)),combinedSize,baseSize,cell);coverage=mix(sdf,sat,smoothstep(0.8,1.5,minification));}float alpha=coverage*v_color.a;color=vec4(v_color.rgb*alpha,alpha);}"#;
     unsafe {
         let program = gl.create_program().map_err(anyhow::Error::msg)?;
         for (kind, source) in [
@@ -1570,13 +1576,13 @@ void main(){vec2 combinedSize=vec2(textureSize(u_atlas,0));vec2 baseSize=combine
 unsafe fn create_cubic_program(gl: &glow::Context) -> Result<glow::Program> {
     const VERTEX: &str = SCENE_VERTEX;
     const FRAGMENT: &str = r#"#version 330 core
-in vec2 v_uv;in vec4 v_color;out vec4 color;uniform sampler2D u_atlas;
+in vec2 v_uv;flat in vec4 v_uv_rect;in vec4 v_color;out vec4 color;uniform sampler2D u_atlas;
 vec4 weights(float t){float t2=t*t;float t3=t2*t;return vec4(
  (1.0-3.0*t+3.0*t2-t3)/6.0,(4.0-6.0*t2+3.0*t3)/6.0,
  (1.0+3.0*t+3.0*t2-3.0*t3)/6.0,t3/6.0);}
 float filtered(vec2 p,vec2 s){p=clamp(p,vec2(0.0),s-vec2(1.0));return texture(u_atlas,(p+vec2(0.5))/s).r;}
-void main(){vec2 s=vec2(textureSize(u_atlas,0));vec2 p=v_uv*s-vec2(0.5);
- float probe=texture(u_atlas,v_uv).r;
+void main(){vec2 s=vec2(textureSize(u_atlas,0));vec2 uv=clamp(v_uv,v_uv_rect.xy+0.5/s,v_uv_rect.zw-0.5/s);vec2 p=uv*s-vec2(0.5);
+ float probe=texture(u_atlas,uv).r;
  if(probe<=0.2){color=vec4(0);return;}
  if(probe>=0.8){color=vec4(v_color.rgb*v_color.a,v_color.a);return;}
  vec2 i=floor(p);vec2 f=fract(p);vec4 wx=weights(f.x);vec4 wy=weights(f.y);
@@ -1683,6 +1689,18 @@ mod tests {
         let center_y = 16;
         assert!(field.pixels[center_y * field.width + center_x] > 0.5);
         assert!(field.pixels[0] < 0.5);
+    }
+
+    #[test]
+    fn field_has_a_saturated_transparent_guard() {
+        let field = make_outline_sdf(&square_segments(0.0), [0.0, 0.0, 10.0, 10.0], DESIGN_PX);
+        for y in 0..field.height {
+            for x in 0..field.width {
+                if x < GUARD || x >= field.width - GUARD || y < GUARD || y >= field.height - GUARD {
+                    assert_eq!(field.pixels[y * field.width + x], 0.0);
+                }
+            }
+        }
     }
 
     #[test]
