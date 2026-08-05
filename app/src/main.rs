@@ -153,7 +153,7 @@ struct LabApp {
     layout: Layout,
     scene: GlyphScene,
     scene_case: SceneCase,
-    scale: f32,
+    text_scale: f32,
     started: Instant,
     techniques: Vec<TechniqueEntry>,
     scene_geometry: Arc<SceneGeometry>,
@@ -193,8 +193,8 @@ impl LabApp {
                 gl.get_parameter_string(glow::VERSION)
             )
         };
-        let layout = build_layout(&font, 1.0, SceneCase::Perspective);
-        let scene = build_scene(&font, &layout, SceneCase::Perspective, 0.0);
+        let layout = build_layout(&font, SceneCase::Perspective);
+        let scene = build_scene(&font, &layout, SceneCase::Perspective, 1.0, 0.0);
         let preparation_layout = build_preparation_layout(&font);
         let techniques = build_techniques(gl.clone(), &font, &preparation_layout, &scene)?;
         let scene_geometry = Arc::new(SceneGeometry::new(gl.clone())?);
@@ -206,7 +206,7 @@ impl LabApp {
             layout,
             scene,
             scene_case: SceneCase::Perspective,
-            scale: 1.0,
+            text_scale: 1.0,
             started: Instant::now(),
             techniques,
             scene_geometry,
@@ -214,12 +214,12 @@ impl LabApp {
         })
     }
 
-    fn rebuild_scene(&mut self) {
-        self.layout = build_layout(&self.font, self.scale, self.scene_case);
+    fn update_scene(&mut self) {
         self.scene = build_scene(
             &self.font,
             &self.layout,
             self.scene_case,
+            self.text_scale,
             self.started.elapsed().as_secs_f32(),
         );
         for technique in &mut self.techniques {
@@ -233,13 +233,19 @@ impl LabApp {
         }
     }
 
+    fn rebuild_layout(&mut self) {
+        self.layout = build_layout(&self.font, self.scene_case);
+        self.update_scene();
+    }
+
     fn load_font(&mut self, path: PathBuf) -> Result<()> {
         let font = FontData::load(&path, 0)?;
-        let layout = build_layout(&font, self.scale, self.scene_case);
+        let layout = build_layout(&font, self.scene_case);
         let scene = build_scene(
             &font,
             &layout,
             self.scene_case,
+            self.text_scale,
             self.started.elapsed().as_secs_f32(),
         );
         let preparation_layout = build_preparation_layout(&font);
@@ -271,7 +277,7 @@ impl eframe::App for LabApp {
         }
 
         if self.scene_case == SceneCase::Animated {
-            self.rebuild_scene();
+            self.update_scene();
             ui.ctx().request_repaint();
         }
 
@@ -280,43 +286,50 @@ impl eframe::App for LabApp {
             .default_size(240.0)
             .size_range(200.0..=320.0)
             .show(ui, |ui| {
-                ui.heading("3D text bench");
-                ui.small(&self.gl_summary);
-                ui.separator();
-                ui.heading("Scene");
-                for case in SceneCase::ALL {
-                    if ui
-                        .selectable_label(self.scene_case == case, case.name())
-                        .clicked()
-                    {
-                        self.scene_case = case;
-                        self.rebuild_scene();
-                    }
-                }
-                let old_scale = self.scale;
-                ui.add(
-                    egui::Slider::new(&mut self.scale, 0.35..=2.5)
-                        .logarithmic(true)
-                        .text("layout scale"),
-                );
-                if self.scale != old_scale {
-                    self.rebuild_scene();
-                }
-                ui.separator();
-                ui.heading("Techniques");
-                for technique in &mut self.techniques {
-                    ui.checkbox(&mut technique.visible, technique.name)
-                        .on_hover_text(technique.description);
-                }
-                ui.separator();
-                ui.heading("Input");
-                ui.label(&self.font.summary().family);
-                ui.small(self.font_path.display().to_string());
-                ui.label(format!("{} glyph instances", self.scene.glyphs.len()));
-                ui.small("Drop a TTF to rebuild all technique resources");
-                if let Some(status) = &self.font_status {
-                    ui.small(status);
-                }
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.heading("3D text bench");
+                        ui.small(&self.gl_summary);
+                        ui.separator();
+                        ui.heading("Scene");
+                        for case in SceneCase::ALL {
+                            if ui
+                                .selectable_label(self.scene_case == case, case.name())
+                                .clicked()
+                            {
+                                self.scene_case = case;
+                                self.rebuild_layout();
+                            }
+                        }
+                        let old_scale = self.text_scale;
+                        ui.add(
+                            egui::Slider::new(&mut self.text_scale, 0.35..=2.5)
+                                .logarithmic(true)
+                                .text("text scale"),
+                        )
+                        .on_hover_text(
+                            "Uniform scene-space scale; does not reshape or reflow text",
+                        );
+                        if self.text_scale != old_scale {
+                            self.update_scene();
+                        }
+                        ui.separator();
+                        ui.heading("Techniques");
+                        for technique in &mut self.techniques {
+                            ui.checkbox(&mut technique.visible, technique.name)
+                                .on_hover_text(technique.description);
+                        }
+                        ui.separator();
+                        ui.heading("Input");
+                        ui.label(&self.font.summary().family);
+                        ui.small(self.font_path.display().to_string());
+                        ui.label(format!("{} glyph instances", self.scene.glyphs.len()));
+                        ui.small("Drop a TTF to rebuild all technique resources");
+                        if let Some(status) = &self.font_status {
+                            ui.small(status);
+                        }
+                    });
             });
 
         egui::CentralPanel::default().show(ui, |ui| {
@@ -329,19 +342,30 @@ impl eframe::App for LabApp {
                 ui.centered_and_justified(|ui| ui.label("Select a rendering technique"));
                 return;
             }
+            let visible_count = visible.len();
             let scene_case = self.scene_case;
             let geometry = self.scene_geometry.clone();
-            egui::ScrollArea::horizontal().show(ui, |ui| {
-                ui.horizontal_top(|ui| {
-                    for technique in visible {
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(390.0, ui.available_height()),
-                            egui::Layout::top_down(egui::Align::Min),
-                            |ui| render_panel(ui, technique, scene_case, geometry.clone()),
-                        );
-                    }
+            egui::ScrollArea::horizontal()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let column_width = 390.0;
+                    let gap = ui.spacing().item_spacing.x;
+                    ui.set_min_width(visible_count as f32 * (column_width + gap));
+                    let column_height = ui.available_height();
+                    ui.horizontal_top(|ui| {
+                        for technique in visible {
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(column_width, column_height),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    ui.set_min_width(column_width);
+                                    ui.set_max_width(column_width);
+                                    render_panel(ui, technique, scene_case, geometry.clone());
+                                },
+                            );
+                        }
+                    });
                 });
-            });
         });
     }
 }
@@ -474,9 +498,9 @@ fn build_techniques(
     Ok(result)
 }
 
-fn build_layout(font: &FontData, scale: f32, case: SceneCase) -> Layout {
+fn build_layout(font: &FontData, case: SceneCase) -> Layout {
     let workload = match case {
-        SceneCase::Lorem => Workload::lorem(4, 20.0 * scale),
+        SceneCase::Lorem => Workload::lorem(4, 20.0),
         SceneCase::MultiSize => Workload {
             name: "Multi-size comparison",
             kind: WorkloadKind::SizeLadder,
@@ -484,12 +508,12 @@ fn build_layout(font: &FontData, scale: f32, case: SceneCase) -> Layout {
                 .into_iter()
                 .map(|px| TextRun {
                     text: format!("{px:>2.0} px — Sphinx 0123456789"),
-                    px: px * scale,
+                    px,
                 })
                 .collect(),
         },
         _ => {
-            let mut workload = Workload::lorem(1, 46.0 * scale);
+            let mut workload = Workload::lorem(1, 46.0);
             workload.runs[0].text = "Fancy Fq overlap · Sphinx of black quartz\nPerspective curves 0123456789\nThin strokes · counters · colour".to_owned();
             workload
         }
@@ -517,7 +541,13 @@ fn build_preparation_layout(font: &FontData) -> Layout {
     )
 }
 
-fn build_scene(font: &FontData, layout: &Layout, case: SceneCase, time: f32) -> GlyphScene {
+fn build_scene(
+    font: &FontData,
+    layout: &Layout,
+    case: SceneCase,
+    text_scale: f32,
+    time: f32,
+) -> GlyphScene {
     let units = f32::from(font.summary().units_per_em);
     let extent = layout.width.max(layout.height).max(1.0);
     let world_per_pixel = 2.7 / extent;
@@ -547,8 +577,8 @@ fn build_scene(font: &FontData, layout: &Layout, case: SceneCase, time: f32) -> 
                 } else {
                     0.0
                 };
-                let x = (glyph.x + overlap - center[0]) * world_per_pixel;
-                let y = (center[1] - glyph.baseline_y) * world_per_pixel;
+                let x = (glyph.x + overlap - center[0]) * world_per_pixel * text_scale;
+                let y = (center[1] - glyph.baseline_y) * world_per_pixel * text_scale;
                 let mut z = 0.0;
                 let mut local_rotation = identity();
                 if case == SceneCase::Rotation {
@@ -562,7 +592,7 @@ fn build_scene(font: &FontData, layout: &Layout, case: SceneCase, time: f32) -> 
                         rotation_z(phase.cos() * 0.12),
                     );
                 }
-                let glyph_scale = glyph.px / units * world_per_pixel;
+                let glyph_scale = glyph.px / units * world_per_pixel * text_scale;
                 let model = multiply(
                     global,
                     multiply(
@@ -570,7 +600,11 @@ fn build_scene(font: &FontData, layout: &Layout, case: SceneCase, time: f32) -> 
                         multiply(local_rotation, uniform_scale(glyph_scale)),
                     ),
                 );
-                let mut color = palette[index % palette.len()];
+                let mut color = if matches!(case, SceneCase::Overlap | SceneCase::Animated) {
+                    palette[index % palette.len()]
+                } else {
+                    [0.94, 0.94, 0.94, 1.0]
+                };
                 if case == SceneCase::Animated {
                     color[3] = 0.72 + 0.28 * (time + index as f32 * 0.31).sin().abs();
                 }
