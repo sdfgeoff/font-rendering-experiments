@@ -354,10 +354,10 @@ fn horizontal_crossing_events(y: f64, segments: &[DesignSegment]) -> Vec<(f64, i
         let b = 2.0 * (segment.p1[1] - segment.p0[1]);
         let c = segment.p0[1] - y;
         for t in quadratic_real_roots(a, b, c).into_iter().flatten() {
-            if (0.0..1.0).contains(&t) {
+            let derivative = 2.0 * (a * t + segment.p1[1] - segment.p0[1]);
+            if crossing_uses_root(t, derivative) {
                 let u = 1.0 - t;
                 let x = u * u * segment.p0[0] + 2.0 * u * t * segment.p1[0] + t * t * segment.p2[0];
-                let derivative = 2.0 * (a * t + segment.p1[1] - segment.p0[1]);
                 if derivative.abs() > 1.0e-12 {
                     events.push((x, if derivative > 0.0 { 1 } else { -1 }));
                 }
@@ -366,6 +366,20 @@ fn horizontal_crossing_events(y: f64, segments: &[DesignSegment]) -> Vec<(f64, i
     }
     events.sort_by(|left, right| left.0.total_cmp(&right.0));
     events
+}
+
+fn crossing_uses_root(t: f64, derivative: f64) -> bool {
+    const ENDPOINT_EPSILON: f64 = 1.0e-9;
+    if t > ENDPOINT_EPSILON && t < 1.0 - ENDPOINT_EPSILON {
+        return true;
+    }
+    if t.abs() <= ENDPOINT_EPSILON {
+        return derivative > 0.0;
+    }
+    if (t - 1.0).abs() <= ENDPOINT_EPSILON {
+        return derivative < 0.0;
+    }
+    false
 }
 
 #[cfg(test)]
@@ -421,10 +435,10 @@ fn add_horizontal_crossings(point: [f64; 2], segment: DesignSegment, winding: &m
     let b = 2.0 * (segment.p1[1] - segment.p0[1]);
     let c = segment.p0[1] - point[1];
     for t in quadratic_real_roots(a, b, c).into_iter().flatten() {
-        if (0.0..1.0).contains(&t) {
+        let derivative = 2.0 * (a * t + segment.p1[1] - segment.p0[1]);
+        if crossing_uses_root(t, derivative) {
             let u = 1.0 - t;
             let x = u * u * segment.p0[0] + 2.0 * u * t * segment.p1[0] + t * t * segment.p2[0];
-            let derivative = 2.0 * (a * t + segment.p1[1] - segment.p0[1]);
             if x > point[0] && derivative.abs() > 1.0e-12 {
                 *winding += if derivative > 0.0 { 1 } else { -1 };
             }
@@ -1700,6 +1714,28 @@ mod tests {
                     assert_eq!(field.pixels[y * field.width + x], 0.0);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn disconnected_i_contours_do_not_leak_into_left_padding() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../test-fonts/DejaVuSans.ttf");
+        let font = FontData::load(path, 0).unwrap();
+        let glyph_id = font.face().glyph_index('i').unwrap().0;
+        let outlines = OutlineStore::build(&font, [glyph_id]);
+        let glyph = &outlines.glyphs[&glyph_id];
+        let field = make_outline_sdf(
+            &outlines.segments[glyph.segment_start..glyph.segment_start + glyph.segment_count],
+            glyph.bounds,
+            f32::from(font.summary().units_per_em),
+        );
+        for row in field.pixels.chunks_exact(field.width) {
+            assert!(
+                row[..SPREAD + GUARD]
+                    .iter()
+                    .all(|distance| *distance <= 0.5)
+            );
         }
     }
 
