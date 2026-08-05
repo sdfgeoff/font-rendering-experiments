@@ -24,6 +24,7 @@ use glutin_winit::DisplayBuilder;
 use gradient_sdf_renderer::GradientSdfRenderer;
 use hybrid_renderer::HybridRenderer;
 use implicit_quadratic_renderer::ImplicitQuadraticRenderer;
+use implicit_quadrature_renderer::QuadratureImplicitRenderer;
 use lod_renderer::LodRenderer;
 use mesh_renderer::MeshRenderer;
 use outline_bvh_renderer::BvhOutlineRenderer;
@@ -255,6 +256,15 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     });
     assert_visible_output("implicit quadratics", &implicit_pixels);
     assert_gpu_timer(&gl, || implicit.render([WIDTH as f32, HEIGHT as f32]));
+
+    let implicit_quadrature = QuadratureImplicitRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let quadrature_pixels = render_and_read(&gl, || {
+        implicit_quadrature.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("implicit quadrature", &quadrature_pixels);
+    assert_gpu_timer(&gl, || {
+        implicit_quadrature.render([WIDTH as f32, HEIGHT as f32])
+    });
 
     let direct = DirectOutlineRenderer::new(gl.clone(), &font, &layout).unwrap();
     let direct_pixels = render_and_read(&gl, || {
@@ -758,6 +768,8 @@ fn validate_direct_outline(gl: &Arc<glow::Context>) {
     let mut large_total = 0.0;
     let mut strip_tiny_total = 0.0;
     let mut strip_large_total = 0.0;
+    let mut quadrature_tiny_total = 0.0;
+    let mut quadrature_large_total = 0.0;
     for (name, sample) in [
         ("DejaVuSans.ttf", 'S'),
         ("DancingScript[wght].ttf", 'g'),
@@ -800,6 +812,10 @@ fn validate_direct_outline(gl: &Arc<glow::Context>) {
             let scanline_pixels = render_and_read(gl, || {
                 scanline.render([WIDTH as f32, HEIGHT as f32]);
             });
+            let quadrature = QuadratureImplicitRenderer::new(gl.clone(), &font, &layout).unwrap();
+            let quadrature_pixels = render_and_read(gl, || {
+                quadrature.render([WIDTH as f32, HEIGHT as f32]);
+            });
             let covered = covered_pixel_count(&pixels);
             eprintln!("direct outline {name} {sample} {glyph_px}px covered pixels: {covered}");
             assert!(
@@ -819,8 +835,12 @@ fn validate_direct_outline(gl: &Arc<glow::Context>) {
                 alpha_mean_absolute_difference_in_rect(&scanline_pixels, &reference, rect);
             let strip_maximum =
                 alpha_maximum_difference_in_rect(&scanline_pixels, &reference, rect);
+            let quadrature_mae =
+                alpha_mean_absolute_difference_in_rect(&quadrature_pixels, &reference, rect);
+            let quadrature_maximum =
+                alpha_maximum_difference_in_rect(&quadrature_pixels, &reference, rect);
             eprintln!(
-                "direct/strip {name} {sample} {glyph_px}px CPU-reference MAE/max: {mae:.3}/{maximum}, {strip_mae:.3}/{strip_maximum}"
+                "direct/strip/quadrature {name} {sample} {glyph_px}px CPU-reference MAE/max: {mae:.3}/{maximum}, {strip_mae:.3}/{strip_maximum}, {quadrature_mae:.3}/{quadrature_maximum}"
             );
             assert!(
                 mae.is_finite() && mae < 40.0,
@@ -829,14 +849,16 @@ fn validate_direct_outline(gl: &Arc<glow::Context>) {
             if glyph_px <= 8.0 {
                 tiny_total += mae;
                 strip_tiny_total += strip_mae;
+                quadrature_tiny_total += quadrature_mae;
             } else {
                 large_total += mae;
                 strip_large_total += strip_mae;
+                quadrature_large_total += quadrature_mae;
             }
         }
     }
     eprintln!(
-        "direct/strip four-font CPU-reference totals: 8px {tiny_total:.3}/{strip_tiny_total:.3}, 192px {large_total:.3}/{strip_large_total:.3}"
+        "direct/strip/quadrature four-font CPU-reference totals: 8px {tiny_total:.3}/{strip_tiny_total:.3}/{quadrature_tiny_total:.3}, 192px {large_total:.3}/{strip_large_total:.3}/{quadrature_large_total:.3}"
     );
     assert!(
         strip_tiny_total < 60.0 && strip_large_total < 40.0,

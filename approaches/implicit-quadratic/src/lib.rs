@@ -322,6 +322,15 @@ pub struct ImplicitQuadraticRenderer {
 
 impl ImplicitQuadraticRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Self::new_with_curve_shader(gl, font, layout, CURVE_FRAGMENT)
+    }
+
+    fn new_with_curve_shader(
+        gl: Arc<glow::Context>,
+        font: &FontData,
+        layout: &Layout,
+        curve_fragment: &str,
+    ) -> Result<Self> {
         let (
             fill_program,
             curve_program,
@@ -333,7 +342,7 @@ impl ImplicitQuadraticRenderer {
             instance_buffer,
         ) = unsafe {
             let fill = create_program(&gl, FILL_FRAGMENT)?;
-            let curve = create_program(&gl, CURVE_FRAGMENT)?;
+            let curve = create_program(&gl, curve_fragment)?;
             let line_add = create_program(&gl, LINE_ADD_FRAGMENT)?;
             let line_subtract = create_program(&gl, LINE_SUBTRACT_FRAGMENT)?;
             let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
@@ -595,6 +604,39 @@ impl ImplicitQuadraticRenderer {
     }
 }
 
+pub struct QuadratureImplicitRenderer(ImplicitQuadraticRenderer);
+
+impl QuadratureImplicitRenderer {
+    pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Ok(Self(ImplicitQuadraticRenderer::new_with_curve_shader(
+            gl,
+            font,
+            layout,
+            QUADRATURE_CURVE_FRAGMENT,
+        )?))
+    }
+
+    pub fn info() -> RendererInfo {
+        RendererInfo {
+            name: "Implicit quadrature",
+            description: "Chord mesh with 4 by 4 quadrature-prefiltered curve corrections",
+            resolution_independent: true,
+        }
+    }
+
+    pub fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        self.0.prepare(font, layout)
+    }
+
+    pub fn render(&self, viewport: [f32; 2]) -> FrameMetrics {
+        self.0.render(viewport)
+    }
+
+    pub fn gpu_bytes(&self) -> usize {
+        self.0.gpu_bytes()
+    }
+}
+
 impl Drop for ImplicitQuadraticRenderer {
     fn drop(&mut self) {
         unsafe {
@@ -618,6 +660,9 @@ const FILL_FRAGMENT: &str = r#"#version 330 core
 out vec4 color; void main(){color=vec4(vec3(0.92),1.0);}"#;
 const CURVE_FRAGMENT: &str = r#"#version 330 core
 in vec2 v_implicit; out vec4 color; void main(){float f=v_implicit.x*v_implicit.x-v_implicit.y;float a=clamp(0.5-f/max(fwidth(f),1e-6),0.0,1.0);color=vec4(vec3(0.92)*a,a);}"#;
+const QUADRATURE_CURVE_FRAGMENT: &str = r#"#version 330 core
+in vec2 v_implicit;out vec4 color;
+void main(){vec2 dx=dFdx(v_implicit),dy=dFdy(v_implicit);float a=0.0;for(int iy=0;iy<4;iy++){for(int ix=0;ix<4;ix++){vec2 offset=(vec2(ix,iy)+vec2(0.5))/4.0-vec2(0.5);vec2 uv=v_implicit+dx*offset.x+dy*offset.y;a+=float(uv.x*uv.x-uv.y<=0.0);}}a/=16.0;color=vec4(vec3(0.92)*a,a);}"#;
 const LINE_ADD_FRAGMENT: &str = r#"#version 330 core
 in float v_side; out vec4 color; void main(){float a=clamp(0.5+v_side/max(fwidth(v_side),1e-6),0.0,1.0);color=vec4(vec3(0.92)*a,a);}"#;
 const LINE_SUBTRACT_FRAGMENT: &str = r#"#version 330 core

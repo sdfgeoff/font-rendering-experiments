@@ -1259,6 +1259,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "implicit-quadrature-renderer"
+version = "0.1.0"
+dependencies = [
+ "implicit-quadratic-renderer",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2617,6 +2624,7 @@ dependencies = [
  "gradient-sdf-renderer",
  "hybrid-renderer",
  "implicit-quadratic-renderer",
+ "implicit-quadrature-renderer",
  "lod-renderer",
  "mesh-renderer",
  "outline-bvh-renderer",

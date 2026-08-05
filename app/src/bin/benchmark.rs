@@ -25,6 +25,7 @@ use glutin_winit::DisplayBuilder;
 use gradient_sdf_renderer::GradientSdfRenderer;
 use hybrid_renderer::HybridRenderer;
 use implicit_quadratic_renderer::ImplicitQuadraticRenderer;
+use implicit_quadrature_renderer::QuadratureImplicitRenderer;
 use lod_renderer::LodRenderer;
 use mesh_renderer::MeshRenderer;
 use outline_bvh_renderer::BvhOutlineRenderer;
@@ -93,6 +94,9 @@ fn main() -> Result<()> {
     let started = Instant::now();
     let implicit = ImplicitQuadraticRenderer::new(gl.clone(), &font, &layout)?;
     let implicit_build = started.elapsed();
+    let started = Instant::now();
+    let implicit_quadrature = QuadratureImplicitRenderer::new(gl.clone(), &font, &layout)?;
+    let implicit_quadrature_build = started.elapsed();
     let started = Instant::now();
     let direct = DirectOutlineRenderer::new(gl.clone(), &font, &layout)?;
     let direct_build = started.elapsed();
@@ -188,6 +192,9 @@ fn main() -> Result<()> {
         benchmark(&gl, "Implicit quadratics", || {
             implicit.render([WIDTH as f32, HEIGHT as f32])
         }),
+        benchmark(&gl, "Implicit quadrature", || {
+            implicit_quadrature.render([WIDTH as f32, HEIGHT as f32])
+        }),
         benchmark(&gl, "Direct outline", || {
             direct.render([WIDTH as f32, HEIGHT as f32])
         }),
@@ -260,6 +267,7 @@ fn main() -> Result<()> {
         ("Summed Area Table", sat_build),
         ("Tessellated mesh", mesh_build),
         ("Implicit quadratics", implicit_build),
+        ("Implicit quadrature", implicit_quadrature_build),
         ("Direct outline", direct_build),
         ("Outline BVH", outline_bvh_build),
         ("Scanline strips", scanline_strips_build),

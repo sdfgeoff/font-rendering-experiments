@@ -23,6 +23,7 @@ Results captured on 2026-08-04–05. They are a point-in-time comparison on one 
 17. **Outline BVH:** a stackless per-glyph hierarchy that jointly prunes curve groups unable to improve closest distance or cross the winding ray. It reproduces direct-outline pixels exactly without a fixed grid.
 18. **Analytic scanline strips:** splits quadratics at vertical extrema and decomposes non-zero-winding interiors into spans bounded by two original curves. Adjacent spans with the same boundaries merge. Each fragment clips the strip to the pixel and applies two-point Gaussian integration to analytic horizontal coverage.
 19. **Random-access strip cells:** stores the same strips once, then maps each glyph fragment through an 8×8 object-space grid to a local strip-index program. It emits one complete glyph alpha from one bounding-box quad, so normal source-over blending replaces additive per-strip compositing. This adapts the cell-program structure of [Nehab and Hoppe](https://www.microsoft.com/en-us/research/publication/random-access-rendering-of-general-vector-graphics/) to analytic span integrals.
+20. **Implicit curve quadrature:** keeps the sparse chord mesh and correction triangles, but reconstructs each implicit quadratic at a 4×4 subpixel grid instead of applying one derivative-smoothed threshold. It is a boundary-local test inspired by [quadrature prefiltering](https://www.microsoft.com/en-us/research/?p=151608).
 
 ## Large-text benchmark
 
@@ -60,6 +61,7 @@ Configuration:
 | **Scale-aware LOD** | **0.219 ms** | **0.249 ms** | **0.002 ms** | **757.0 KiB** | **1** | **15,680** |
 | Direct outline (2026-08-05) | 6.969 ms | 7.004 ms | 0.012 ms | 230.4 KiB | 1 | 15,680 |
 | Outline BVH (2026-08-05) | 11.917 ms | 11.998 ms | 0.010 ms | 278.4 KiB | 1 | 15,680 |
+| Implicit quadrature (2026-08-05) | 2.945 ms | 2.991 ms | 0.005 ms | 268.9 KiB | 120 | 765,080 |
 | **Scanline strips (2026-08-05)** | **1.034 ms** | **1.053 ms** | **0.009 ms** | **154.5 KiB** | **24** | **211,280** |
 | Strip cells (2026-08-05) | 2.529 ms | 2.578 ms | 0.006 ms | 475.1 KiB | 1 | 15,680 |
 
@@ -82,6 +84,7 @@ One-time renderer construction is measured separately from frame submission:
 | Scale-aware LOD | 42.156 ms |
 | Direct outline (2026-08-05) | 0.815 ms |
 | Outline BVH (2026-08-05) | 0.621 ms |
+| Implicit quadrature (2026-08-05) | 0.813 ms |
 | Scanline strips (2026-08-05) | 0.729 ms |
 | Strip cells (2026-08-05) | 6.604 ms |
 
@@ -111,6 +114,7 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 15. Analytic scanline strips are the strongest new single representation. They beat the mesh's quality at 8 px and magnification, cut ordinary dense triangles by 92.7%, halve VRAM, build in under a millisecond, and render 39% faster. Unlike an atlas, their curve boundaries do not lose precision when enlarged beyond the screen.
 16. Their remaining complexity failure is Rubik Dirt: 12.8 million repeated strip triangles cost 36.2 ms versus mesh's 13.3 ms. Exact merging improved the initial strip result from 41.3 million triangles and 110 ms, but a better repeated-geometry batching strategy is still needed for pathological outlines.
 17. Random-access strip cells remove the geometry explosion but not the work. Ordinary geometry falls from 211,280 to 15,680 triangles and 24 draws become one, yet cell-program traversal costs 2.529 ms and 475.1 KiB versus 0.973 ms and 154.5 KiB for geometry-driven strips in the paired run. On Rubik Dirt it costs 62.918 ms and 3,764.8 KiB versus strips at 37.200 ms and 1,850.5 KiB. Broad filled spans duplicate indices across cells, while divergent loops and texture indirection outweigh rasterization savings.
+18. A 4×4 implicit-curve quadrature is another precise negative boundary. It costs 2.945 ms versus the original implicit shader's 2.970 ms in the paired run, with identical 268.9 KiB geometry. Four-font 8 px MAE changes from 58.405 to 58.485 rather than improving; the error is dominated by chord-fill sampling and overlapping add/subtract correction passes, not curve-threshold sampling density.
 
 ## Practical selection
 
@@ -280,6 +284,7 @@ The suite verifies:
 9. Compound TrueType outlines are exercised with `Å`, and exact line/quadratic contour closure is unit-tested.
 10. Gradient SDF preserves the counter of `O`; magnification diagnostics remain reported without asserting the formerly biased always-better claim.
 11. Random-access strip-cell output stays within 0.1 mean alpha levels of geometry-driven strips on the non-overlapping size ladder, while using a single source-over glyph draw.
+12. The implicit-quadrature renderer produces visible antialiased output across the size ladder and is scored against the same CPU oracle in the four-font 8 px/192 px comparison.
 11. Coverage-pyramid tests use cropped MAE and maximum local error at 4, 6, 8, and 10 px, require aggregate improvement over bitmap and SDF, preserve `O`, and render complex CJK and rough decorative outlines.
 12. Tessellated mesh tests run against an 8-sample pbuffer, preserve `O`, cover complex CJK and rough decorative outlines, and report tiny and magnified CPU-reference error.
 13. Summed Area Table must improve aggregate maximum local error over the coverage pyramid, while preserving holes and rendering complex CJK and rough decorative outlines.
