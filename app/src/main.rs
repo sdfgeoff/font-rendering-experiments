@@ -1230,38 +1230,25 @@ fn font_path_from_args() -> Result<PathBuf> {
 }
 
 unsafe fn create_scene_program(gl: &glow::Context) -> Result<glow::Program> {
-    const VERTEX: &str = r#"#version 330 core
-uniform mat4 u_view;uniform mat4 u_projection;
-const vec3 P[6]=vec3[6](vec3(-.72,-.18,.18),vec3(.72,-.18,.18),vec3(.72,.18,.18),vec3(-.72,-.18,.18),vec3(.72,.18,.18),vec3(-.72,.18,.18));
-void main(){gl_Position=u_projection*u_view*vec4(P[gl_VertexID],1);}"#;
-    const FRAGMENT: &str = r#"#version 330 core
-out vec4 color;void main(){color=vec4(.06,.09,.13,1);}"#;
     unsafe {
-        let program = gl.create_program().map_err(anyhow::Error::msg)?;
-        for (kind, source) in [
-            (glow::VERTEX_SHADER, VERTEX),
-            (glow::FRAGMENT_SHADER, FRAGMENT),
-        ] {
-            let shader = gl.create_shader(kind).map_err(anyhow::Error::msg)?;
-            gl.shader_source(shader, source);
-            gl.compile_shader(shader);
-            if !gl.get_shader_compile_status(shader) {
-                bail!(
-                    "bench scene shader failed: {}",
-                    gl.get_shader_info_log(shader)
-                );
-            }
-            gl.attach_shader(program, shader);
-            gl.delete_shader(shader);
-        }
-        gl.link_program(program);
-        if !gl.get_program_link_status(program) {
-            bail!(
-                "bench scene program failed: {}",
-                gl.get_program_info_log(program)
-            );
-        }
-        Ok(program)
+        gl_shader::create_program(
+            gl,
+            "bench scene",
+            &[
+                gl_shader::ShaderSource::new(
+                    glow::VERTEX_SHADER,
+                    "vertex",
+                    "app/shaders/scene.vert",
+                    include_str!("../shaders/scene.vert"),
+                ),
+                gl_shader::ShaderSource::new(
+                    glow::FRAGMENT_SHADER,
+                    "fragment",
+                    "app/shaders/scene.frag",
+                    include_str!("../shaders/scene.frag"),
+                ),
+            ],
+        )
     }
 }
 

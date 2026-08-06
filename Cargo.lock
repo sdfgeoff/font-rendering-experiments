@@ -970,6 +970,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gl-shader"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "glow",
+]
+
+[[package]]
 name = "gl-timer"
 version = "0.1.0"
 dependencies = [
@@ -2776,6 +2784,7 @@ dependencies = [
  "exact-strip-renderer",
  "fontdue",
  "full-moment-grid-renderer",
+ "gl-shader",
  "glow",
  "glutin",
  "glutin-winit",
