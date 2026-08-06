@@ -33,6 +33,7 @@ use scale_cache_renderer::ScaleCacheRenderer;
 use scanline_strip_renderer::ScanlineStripRenderer;
 use sdf_renderer::SdfRenderer;
 use sdf_sat_renderer::SdfSatRenderer;
+use second_moment_grid_renderer::SecondMomentGridRenderer;
 use slug_renderer::SlugRenderer;
 use strip_cell_renderer::StripCellRenderer;
 use summed_area_table_renderer::SummedAreaTableRenderer;
@@ -794,6 +795,9 @@ fn approach_summary(id: &str) -> &'static str {
         "moment-edge-grid" => {
             "Interprets each analytic moment-grid cell as an oriented binary half-plane rather than smooth density. A closed-form projected-square CDF recovers an area-matched edge from coverage and centroid, then integrates it over the pixel footprint with fixed bounded work."
         }
+        "second-moment-grid" => {
+            "Adds exact radial spread to each area-and-centroid grid cell and propagates it analytically through the mip hierarchy. A closed-form quadratic density matches zeroth, first, and radial second moments, capturing center-versus-perimeter structure that a linear field cannot."
+        }
         "summed-area-table" => {
             "Stores a two-dimensional prefix sum of glyph coverage. Four texture reads integrate an axis-aligned source rectangle, giving accurate reduction across arbitrary minification ratios."
         }
@@ -882,6 +886,7 @@ fn technique_registry() -> Vec<TechniqueEntry> {
     add!("moment-area-tree", MomentAreaTreeRenderer);
     add!("moment-grid", MomentGridRenderer);
     add!("moment-edge-grid", MomentEdgeGridRenderer);
+    add!("second-moment-grid", SecondMomentGridRenderer);
     add!("summed-area-table", SummedAreaTableRenderer);
     add!("sdf", SdfRenderer);
     add!("sdf-sat", SdfSatRenderer);
@@ -1221,7 +1226,7 @@ mod tests {
     #[test]
     fn technique_registry_is_lazy() {
         let registry = technique_registry();
-        assert_eq!(registry.len(), 29);
+        assert_eq!(registry.len(), 30);
         assert_eq!(registry.iter().filter(|entry| entry.visible).count(), 2);
         assert!(registry.iter().all(|entry| entry.renderer.is_none()));
     }

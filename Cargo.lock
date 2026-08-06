@@ -2418,6 +2418,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "second-moment-grid-renderer"
+version = "0.1.0"
+dependencies = [
+ "moment-grid-renderer",
+]
+
+[[package]]
 name = "self_cell"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2712,6 +2719,7 @@ dependencies = [
  "scanline-strip-renderer",
  "sdf-renderer",
  "sdf-sat-renderer",
+ "second-moment-grid-renderer",
  "slug-renderer",
  "strip-cell-renderer",
  "summed-area-table-renderer",

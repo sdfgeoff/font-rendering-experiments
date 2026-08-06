@@ -518,6 +518,7 @@ fn coverage_and_centroid(area: &GlyphArea, rect: [f64; 4]) -> (f32, u32) {
         area: covered,
         x,
         y,
+        ..
     } = area.covered_moments(rect);
     let coverage = (covered / rect_area).clamp(0.0, 1.0) as f32;
     if covered <= rect_area * 1.0e-12 {

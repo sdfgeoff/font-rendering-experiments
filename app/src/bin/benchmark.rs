@@ -41,6 +41,7 @@ use scale_cache_renderer::ScaleCacheRenderer;
 use scanline_strip_renderer::ScanlineStripRenderer;
 use sdf_renderer::SdfRenderer;
 use sdf_sat_renderer::SdfSatRenderer;
+use second_moment_grid_renderer::SecondMomentGridRenderer;
 use slug_renderer::SlugRenderer;
 use strip_cell_renderer::StripCellRenderer;
 use summed_area_table_renderer::SummedAreaTableRenderer;
@@ -115,6 +116,9 @@ fn main() -> Result<()> {
     let started = Instant::now();
     let moment_edge_grid = MomentEdgeGridRenderer::new(gl.clone(), &font, &layout)?;
     let moment_edge_grid_build = started.elapsed();
+    let started = Instant::now();
+    let second_moment_grid = SecondMomentGridRenderer::new(gl.clone(), &font, &layout)?;
+    let second_moment_grid_build = started.elapsed();
     let started = Instant::now();
     let summed_area_table = SummedAreaTableRenderer::new(gl.clone(), &font, &layout)?;
     let sat_build = started.elapsed();
@@ -203,6 +207,9 @@ fn main() -> Result<()> {
         }),
         benchmark(&gl, "Moment edge grid", || {
             moment_edge_grid.render([WIDTH as f32, HEIGHT as f32])
+        }),
+        benchmark(&gl, "Second-moment grid", || {
+            second_moment_grid.render([WIDTH as f32, HEIGHT as f32])
         }),
         benchmark(&gl, "Summed Area Table", || {
             summed_area_table.render([WIDTH as f32, HEIGHT as f32])
@@ -344,6 +351,7 @@ fn main() -> Result<()> {
         ("Moment area tree", moment_area_tree_build),
         ("Moment grid", moment_grid_build),
         ("Moment edge grid", moment_edge_grid_build),
+        ("Second-moment grid", second_moment_grid_build),
         ("Summed Area Table", sat_build),
         ("Tessellated mesh", mesh_build),
         ("Implicit quadratics", implicit_build),
