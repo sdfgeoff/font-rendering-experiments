@@ -47,6 +47,7 @@ use sdf_renderer::SdfRenderer;
 use sdf_sat_renderer::SdfSatRenderer;
 use second_moment_grid_renderer::SecondMomentGridRenderer;
 use slug_renderer::SlugRenderer;
+use spectral_glyph_renderer::SpectralGlyphRenderer;
 use strip_cell_renderer::StripCellRenderer;
 use summed_area_table_renderer::SummedAreaTableRenderer;
 use text_render_core::{
@@ -236,6 +237,13 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert_gpu_timer(&gl, || {
         cubic_moment_grid.render([WIDTH as f32, HEIGHT as f32])
     });
+
+    let spectral_glyph = SpectralGlyphRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let spectral_glyph_pixels = render_and_read(&gl, || {
+        spectral_glyph.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("spectral glyph", &spectral_glyph_pixels);
+    assert_gpu_timer(&gl, || spectral_glyph.render([WIDTH as f32, HEIGHT as f32]));
 
     let summed_area_table = SummedAreaTableRenderer::new(gl.clone(), &font, &layout).unwrap();
     let sat_pixels = render_and_read(&gl, || {
@@ -452,6 +460,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         Box::new(full_moment_grid),
         Box::new(packed_moment_grid),
         Box::new(cubic_moment_grid),
+        Box::new(spectral_glyph),
         Box::new(summed_area_table),
         Box::new(mesh),
         Box::new(sdf),
@@ -490,6 +499,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     let full_moment_grid_covered = covered_pixel_count(&full_moment_grid_pixels);
     let packed_moment_grid_covered = covered_pixel_count(&packed_moment_grid_pixels);
     let cubic_moment_grid_covered = covered_pixel_count(&cubic_moment_grid_pixels);
+    let spectral_glyph_covered = covered_pixel_count(&spectral_glyph_pixels);
     let mesh_covered = covered_pixel_count(&mesh_pixels);
     let sat_covered = covered_pixel_count(&sat_pixels);
     let sdf_covered = covered_pixel_count(&sdf_pixels);
@@ -561,6 +571,10 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         cubic_moment_grid_covered > bitmap_covered / 3
             && cubic_moment_grid_covered < bitmap_covered * 3,
         "cubic-moment-grid coverage {cubic_moment_grid_covered} is implausible versus bitmap coverage {bitmap_covered}"
+    );
+    assert!(
+        spectral_glyph_covered > bitmap_covered / 3 && spectral_glyph_covered < bitmap_covered * 3,
+        "spectral-glyph coverage {spectral_glyph_covered} is implausible versus bitmap coverage {bitmap_covered}"
     );
     assert!(
         mesh_covered > bitmap_covered / 3 && mesh_covered < bitmap_covered * 3,
@@ -949,12 +963,19 @@ fn validate_rotated_exact_strip_area(gl: &Arc<glow::Context>) {
     let sampled_pixels = render_and_read(gl, || {
         sampled.render([WIDTH as f32, HEIGHT as f32]);
     });
+    let mut spectral = SpectralGlyphRenderer::new(gl.clone(), &font, &layout).unwrap();
+    Renderer::update_scene(&mut spectral, &scene);
+    let spectral_pixels = render_and_read(gl, || {
+        spectral.render([WIDTH as f32, HEIGHT as f32]);
+    });
     let exact_mae = alpha_edge_mean_absolute_difference(&exact_pixels, &cpu);
     let sampled_mae = alpha_edge_mean_absolute_difference(&sampled_pixels, &cpu);
     let exact_max = alpha_maximum_difference(&exact_pixels, &cpu);
     let sampled_max = alpha_maximum_difference(&sampled_pixels, &cpu);
+    let spectral_mae = alpha_edge_mean_absolute_difference(&spectral_pixels, &cpu);
+    let spectral_max = alpha_maximum_difference(&spectral_pixels, &cpu);
     eprintln!(
-        "rotated exact/sample CPU32 edge MAE/max: {exact_mae:.6}/{exact_max}, {sampled_mae:.6}/{sampled_max}"
+        "rotated exact/sample/spectral CPU32 edge MAE/max: {exact_mae:.6}/{exact_max}, {sampled_mae:.6}/{sampled_max}, {spectral_mae:.6}/{spectral_max}"
     );
     assert!(
         exact_mae < sampled_mae && exact_mae < 0.3 && exact_max <= 3,
@@ -963,8 +984,8 @@ fn validate_rotated_exact_strip_area(gl: &Arc<glow::Context>) {
 }
 
 fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
-    let mut mae_totals = [0.0_f32; 17];
-    let mut maximum_totals = [0_u16; 17];
+    let mut mae_totals = [0.0_f32; 18];
+    let mut maximum_totals = [0_u16; 18];
     for (name, sample) in [
         ("DejaVuSans.ttf", 'S'),
         ("DejaVuSerif-Italic.ttf", 'S'),
@@ -1044,6 +1065,10 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         let cubic_moment_grid_pixels = render_and_read(gl, || {
             cubic_moment_grid.render([WIDTH as f32, HEIGHT as f32]);
         });
+        let spectral_glyph = SpectralGlyphRenderer::new(gl.clone(), &font, &layout).unwrap();
+        let spectral_glyph_pixels = render_and_read(gl, || {
+            spectral_glyph.render([WIDTH as f32, HEIGHT as f32]);
+        });
         let summed_area_table = SummedAreaTableRenderer::new(gl.clone(), &font, &layout).unwrap();
         let sat_pixels = render_and_read(gl, || {
             summed_area_table.render([WIDTH as f32, HEIGHT as f32]);
@@ -1090,6 +1115,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         let mesh_score = score(&mesh_pixels);
         let implicit_score = score(&implicit_pixels);
         let scanline_score = score(&scanline_pixels);
+        let spectral_glyph_score = score(&spectral_glyph_pixels);
         for (index, score) in [
             bitmap_score,
             sdf_score,
@@ -1108,6 +1134,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
             sdf_sat_score,
             packed_sdf_sat_score,
             scanline_score,
+            spectral_glyph_score,
         ]
         .into_iter()
         .enumerate()
@@ -1116,7 +1143,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
             maximum_totals[index] += u16::from(score.1);
         }
         eprintln!(
-            "8px {name} {sample} MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, analytic_haar {:.3}/{}, area_tree {:.3}/{}, moment_tree {:.3}/{}, moment_grid {:.3}/{}, moment_edge {:.3}/{}, second_moment {:.3}/{}, full_moment {:.3}/{}, cubic_moment {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}, implicit {:.3}/{}, SDF+SAT {:.3}/{}, packed {:.3}/{}, strips {:.3}/{}",
+            "8px {name} {sample} MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, analytic_haar {:.3}/{}, area_tree {:.3}/{}, moment_tree {:.3}/{}, moment_grid {:.3}/{}, moment_edge {:.3}/{}, second_moment {:.3}/{}, full_moment {:.3}/{}, cubic_moment {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}, implicit {:.3}/{}, SDF+SAT {:.3}/{}, packed {:.3}/{}, strips {:.3}/{}, spectral {:.3}/{}",
             bitmap_score.0,
             bitmap_score.1,
             sdf_score.0,
@@ -1151,6 +1178,8 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
             packed_sdf_sat_score.1,
             scanline_score.0,
             scanline_score.1,
+            spectral_glyph_score.0,
+            spectral_glyph_score.1,
         );
         assert!(
             [
@@ -1170,7 +1199,8 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
                 implicit_score.0,
                 sdf_sat_score.0,
                 packed_sdf_sat_score.0,
-                scanline_score.0
+                scanline_score.0,
+                spectral_glyph_score.0
             ]
             .iter()
             .all(|value| value.is_finite()),
@@ -1178,7 +1208,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         );
     }
     eprintln!(
-        "8px corpus totals MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, analytic_haar {:.3}/{}, area_tree {:.3}/{}, moment_tree {:.3}/{}, moment_grid {:.3}/{}, moment_edge {:.3}/{}, second_moment {:.3}/{}, full_moment {:.3}/{}, cubic_moment {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}, implicit {:.3}/{}, SDF+SAT {:.3}/{}, packed {:.3}/{}, strips {:.3}/{}",
+        "8px corpus totals MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, analytic_haar {:.3}/{}, area_tree {:.3}/{}, moment_tree {:.3}/{}, moment_grid {:.3}/{}, moment_edge {:.3}/{}, second_moment {:.3}/{}, full_moment {:.3}/{}, cubic_moment {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}, implicit {:.3}/{}, SDF+SAT {:.3}/{}, packed {:.3}/{}, strips {:.3}/{}, spectral {:.3}/{}",
         mae_totals[0],
         maximum_totals[0],
         mae_totals[1],
@@ -1213,6 +1243,8 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         maximum_totals[15],
         mae_totals[16],
         maximum_totals[16],
+        mae_totals[17],
+        maximum_totals[17],
     );
     assert!(
         mae_totals[2] < mae_totals[0]
@@ -1326,6 +1358,14 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         maximum_totals[16],
         mae_totals[12],
         maximum_totals[12]
+    );
+    assert!(
+        mae_totals[17] < mae_totals[2] && maximum_totals[17] < maximum_totals[2],
+        "spectral glyph must improve on coverage-pyramid aggregate tiny quality: spectral {:.3}/{}, pyramid {:.3}/{}",
+        mae_totals[17],
+        maximum_totals[17],
+        mae_totals[2],
+        maximum_totals[2]
     );
 }
 
@@ -1626,6 +1666,10 @@ fn validate_gradient_sdf_zoom(gl: &Arc<glow::Context>, font: &FontData) {
             let cubic_moment_grid_pixels = render_and_read(gl, || {
                 cubic_moment_grid.render([WIDTH as f32, HEIGHT as f32]);
             });
+            let spectral_glyph = SpectralGlyphRenderer::new(gl.clone(), font, &layout).unwrap();
+            let spectral_glyph_pixels = render_and_read(gl, || {
+                spectral_glyph.render([WIDTH as f32, HEIGHT as f32]);
+            });
             let scalar_error = alpha_edge_mean_absolute_difference(&sdf_pixels, &analytic_pixels);
             let sdf_sat_error =
                 alpha_edge_mean_absolute_difference(&sdf_sat_pixels, &analytic_pixels);
@@ -1651,8 +1695,10 @@ fn validate_gradient_sdf_zoom(gl: &Arc<glow::Context>, font: &FontData) {
                 alpha_edge_mean_absolute_difference(&full_moment_grid_pixels, &analytic_pixels);
             let cubic_moment_grid_error =
                 alpha_edge_mean_absolute_difference(&cubic_moment_grid_pixels, &analytic_pixels);
+            let spectral_glyph_error =
+                alpha_edge_mean_absolute_difference(&spectral_glyph_pixels, &analytic_pixels);
             eprintln!(
-                "{sample} {glyph_px}px edge MAE: scalar {scalar_error:.3}, SDF+SAT {sdf_sat_error:.3}, packed {packed_sdf_sat_error:.3}, cubic {cubic_error:.3}, gradient {gradient_error:.3}, curvature {curvature_error:.3}, mesh {mesh_error:.3}, implicit {implicit_error:.3}, strips {scanline_error:.3}, moment grid {moment_grid_error:.3}, moment edge {moment_edge_grid_error:.3}, second moment {second_moment_grid_error:.3}, full moment {full_moment_grid_error:.3}, cubic moment {cubic_moment_grid_error:.3}"
+                "{sample} {glyph_px}px edge MAE: scalar {scalar_error:.3}, SDF+SAT {sdf_sat_error:.3}, packed {packed_sdf_sat_error:.3}, cubic {cubic_error:.3}, gradient {gradient_error:.3}, curvature {curvature_error:.3}, mesh {mesh_error:.3}, implicit {implicit_error:.3}, strips {scanline_error:.3}, moment grid {moment_grid_error:.3}, moment edge {moment_edge_grid_error:.3}, second moment {second_moment_grid_error:.3}, full moment {full_moment_grid_error:.3}, cubic moment {cubic_moment_grid_error:.3}, spectral {spectral_glyph_error:.3}"
             );
             assert!(
                 sdf_sat_error <= scalar_error + 1.0,
@@ -1695,6 +1741,10 @@ fn validate_gradient_sdf_zoom(gl: &Arc<glow::Context>, font: &FontData) {
             assert!(
                 cubic_moment_grid_error <= scalar_error + 1.0,
                 "cubic-moment grid regressed scalar SDF magnification for {sample} at {glyph_px}px: cubic {cubic_moment_grid_error:.3}, SDF {scalar_error:.3}"
+            );
+            assert!(
+                spectral_glyph_error.is_finite() && spectral_glyph_error < 100.0,
+                "spectral glyph has implausible magnification error for {sample} at {glyph_px}px: {spectral_glyph_error:.3}"
             );
         }
     }

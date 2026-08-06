@@ -39,6 +39,7 @@ use sdf_renderer::SdfRenderer;
 use sdf_sat_renderer::SdfSatRenderer;
 use second_moment_grid_renderer::SecondMomentGridRenderer;
 use slug_renderer::SlugRenderer;
+use spectral_glyph_renderer::SpectralGlyphRenderer;
 use strip_cell_renderer::StripCellRenderer;
 use summed_area_table_renderer::SummedAreaTableRenderer;
 use text_render_core::{
@@ -814,6 +815,9 @@ fn approach_summary(id: &str) -> &'static str {
         "cubic-moment-grid" => {
             "Stores all ten exact Cartesian area moments through degree three and propagates them analytically through the grid hierarchy. A complete cubic Legendre density is integrated in closed form over each pixel intersection, testing higher-order volumetric accuracy without curve evaluation in the fragment shader."
         }
+        "spectral-glyph" => {
+            "Represents glyph area with a compact two-dimensional Fourier series rather than a spatial atlas. The shader applies the exact sinc response of the derivative-derived pixel axes to every mode, directly reconstructing average pixel energy under scale, rotation, and locally affine perspective."
+        }
         "summed-area-table" => {
             "Stores a two-dimensional prefix sum of glyph coverage. Four texture reads integrate an axis-aligned source rectangle, giving accurate reduction across arbitrary minification ratios."
         }
@@ -907,6 +911,7 @@ fn technique_registry() -> Vec<TechniqueEntry> {
     add!("interval-strips", IntervalStripRenderer);
     add!("packed-moment-grid", PackedMomentGridRenderer);
     add!("cubic-moment-grid", CubicMomentGridRenderer);
+    add!("spectral-glyph", SpectralGlyphRenderer);
     add!("summed-area-table", SummedAreaTableRenderer);
     add!("sdf", SdfRenderer);
     add!("sdf-sat", SdfSatRenderer);
@@ -1246,7 +1251,7 @@ mod tests {
     #[test]
     fn technique_registry_is_lazy() {
         let registry = technique_registry();
-        assert_eq!(registry.len(), 34);
+        assert_eq!(registry.len(), 35);
         assert_eq!(registry.iter().filter(|entry| entry.visible).count(), 2);
         assert!(registry.iter().all(|entry| entry.renderer.is_none()));
     }

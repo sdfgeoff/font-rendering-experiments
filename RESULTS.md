@@ -88,6 +88,18 @@ is 7.329/77, narrowly ahead of both the quadratic grid's 7.453/82 and SAT's
 4.426–11.131 at 192–768 px versus quadratic's 3.071–6.833. Higher moments
 better approximate broad pixel energy, but an unconstrained cubic density
 rings when a pixel resolves the discontinuity inside one 64×64 base cell.
+A separate spectral experiment removes the spatial grid entirely. It stores DC
+plus 84 complex half-plane Fourier modes through frequency six—680 bytes per
+unique glyph—and applies the exact sinc response of both derivative-derived
+pixel axes in the fragment shader. Its six-font 8 px score is 13.464/203,
+beating the coverage pyramid's 26.920/289 and approaching combined SDF+SAT's
+12.756/228 with much smaller representation storage. Dense 8 px GPU p50 is
+1.144 ms and ordinary p50 is 2.429 ms; total ordinary allocation is 873.4 KiB,
+mostly the shared 96-byte per-instance transforms rather than coefficients. A
+separable DFT reduced build time from 129.295 to 16.805 ms. Bandwidth is the
+hard limit: a rotated 48 px `S` scores 30.638 edge MAE, and 384–768 px cases
+score 38.762–45.122. Analytic footprint filtering prevents aliasing but cannot
+recover frequencies that the compact global basis did not store.
 
 ## Methods compared
 
@@ -123,6 +135,7 @@ rings when a pixel resolves the discontinuity inside one 64×64 base cell.
 30. **Interval-indexed strips:** builds six conservative y-bin levels over exact curve strips. A derivative-selected bin contains every strip that can overlap the footprint, reducing exact integrations without changing the representation or coverage result.
 31. **Packed full-moment grid:** bit-packs the same six 8-bit moment channels into one `RGB16UI` texel. One integer fetch replaces two normalized fetches, after which shifts and masks recover the identical quadratic coefficients.
 32. **Cubic-moment grid:** stores all ten Cartesian moments through total degree three in `RGB8 + RGB8 + RGBA8`. A complete orthogonal cubic density is integrated in closed form over each pixel/cell intersection using the same bounded 5×5 query.
+33. **Spectral glyph:** stores a conjugate half-plane of low-frequency complex Fourier coefficients for covered area. The shader multiplies each mode by the exact sinc response of the two local pixel derivative axes, directly evaluating average energy under affine scale and rotation.
 
 ## Large-text benchmark
 
@@ -224,6 +237,7 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 26. Conservative interval bins prove that exact strip cost is partly avoidable search. They save 24% on ordinary DejaVu and 40% on Rubik Dirt with identical pixels, but the rough font remains two orders of magnitude slower than fixed-grid methods. One-dimensional locality cannot reject the many horizontally distinct features sharing the same y range.
 27. Fewer texture instructions are not automatically faster. The packed full-moment grid is 8–9% slower at unchanged logical storage, showing that native normalized conversion and independent texture fetch scheduling beat explicit integer unpacking on the tested Renoir GPU.
 28. Higher polynomial order helps minification but is not monotonic progress. The cubic grid is the best moment-family result on the six-font 8 px corpus, yet its unconstrained density rings around a resolved step and roughly doubles the quadratic grid's error at 768 px. Exact regional moments do not uniquely determine sub-cell topology; adding coefficients can amplify that ambiguity.
+29. A global frequency basis is an unusually compact minification representation. Six bands beat the coverage pyramid's tiny-font aggregate with only 680 coefficient bytes per glyph and naturally filter affine footprints, but shader cost scales with retained modes and magnification exposes its hard bandwidth ceiling. It is a useful direct-energy point, not a replacement for original-curve rendering.
 
 ## Practical selection
 
@@ -239,6 +253,7 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 | Balanced fixed-cost moment reconstruction | Second-moment grid | Modest gain for one extra channel and more arithmetic |
 | Best fixed-cost analytic grid | Full-moment grid | Two texture fetches per cell and finite 64×64 base detail |
 | Best moment-grid tiny-text score | Cubic-moment grid | Three fetches per cell; cubic ringing at extreme zoom |
+| Compact transform-friendly minification | Spectral glyph | 84-mode shader loop and poor magnification |
 | Maximum tiny/extreme accuracy | Analytic scanline strips | Detailed outlines can create many strips |
 | Faster exact original-curve integration | Interval-indexed strips | Extra index memory; rough outlines remain expensive |
 | One sampled representation across minification and zoom | Combined SDF + SAT | Roughly 3× scalar-SDF VRAM |

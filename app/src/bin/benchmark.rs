@@ -47,6 +47,7 @@ use sdf_renderer::SdfRenderer;
 use sdf_sat_renderer::SdfSatRenderer;
 use second_moment_grid_renderer::SecondMomentGridRenderer;
 use slug_renderer::SlugRenderer;
+use spectral_glyph_renderer::SpectralGlyphRenderer;
 use strip_cell_renderer::StripCellRenderer;
 use summed_area_table_renderer::SummedAreaTableRenderer;
 use text_render_core::{FontData, FrameMetrics, LayoutEngine, LayoutOptions, Workload};
@@ -97,14 +98,7 @@ fn main() -> Result<()> {
     };
 
     if let Some(focused) = focused {
-        return benchmark_focused_strips(
-            &gl,
-            &font,
-            &layout,
-            &font_path,
-            &gl_description,
-            &focused,
-        );
+        return benchmark_focused(&gl, &font, &layout, &font_path, &gl_description, &focused);
     }
 
     let started = Instant::now();
@@ -143,6 +137,9 @@ fn main() -> Result<()> {
     let started = Instant::now();
     let cubic_moment_grid = CubicMomentGridRenderer::new(gl.clone(), &font, &layout)?;
     let cubic_moment_grid_build = started.elapsed();
+    let started = Instant::now();
+    let spectral_glyph = SpectralGlyphRenderer::new(gl.clone(), &font, &layout)?;
+    let spectral_glyph_build = started.elapsed();
     let started = Instant::now();
     let summed_area_table = SummedAreaTableRenderer::new(gl.clone(), &font, &layout)?;
     let sat_build = started.elapsed();
@@ -246,6 +243,9 @@ fn main() -> Result<()> {
         }),
         benchmark(&gl, "Cubic-moment grid", || {
             cubic_moment_grid.render([WIDTH as f32, HEIGHT as f32])
+        }),
+        benchmark(&gl, "Spectral glyph", || {
+            spectral_glyph.render([WIDTH as f32, HEIGHT as f32])
         }),
         benchmark(&gl, "Summed Area Table", || {
             summed_area_table.render([WIDTH as f32, HEIGHT as f32])
@@ -394,6 +394,7 @@ fn main() -> Result<()> {
         ("Full-moment grid", full_moment_grid_build),
         ("Packed full-moment grid", packed_moment_grid_build),
         ("Cubic-moment grid", cubic_moment_grid_build),
+        ("Spectral glyph", spectral_glyph_build),
         ("Summed Area Table", sat_build),
         ("Tessellated mesh", mesh_build),
         ("Implicit quadratics", implicit_build),
@@ -514,7 +515,7 @@ fn millis(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
 }
 
-fn benchmark_focused_strips(
+fn benchmark_focused(
     gl: &Arc<glow::Context>,
     font: &FontData,
     layout: &text_render_core::Layout,
@@ -524,8 +525,13 @@ fn benchmark_focused_strips(
 ) -> Result<()> {
     let run_exact = focused.split(',').any(|name| name == "exact-strips");
     let run_interval = focused.split(',').any(|name| name == "interval-strips");
-    if !run_exact && !run_interval {
-        bail!("focused benchmark supports exact-strips and interval-strips");
+    let run_full_moment = focused.split(',').any(|name| name == "full-moment-grid");
+    let run_cubic_moment = focused.split(',').any(|name| name == "cubic-moment-grid");
+    let run_spectral = focused.split(',').any(|name| name == "spectral-glyph");
+    if !run_exact && !run_interval && !run_full_moment && !run_cubic_moment && !run_spectral {
+        bail!(
+            "focused benchmark supports exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, and spectral-glyph"
+        );
     }
     println!("Font: {} ({})", font.summary().family, font_path.display());
     println!("GPU: {gl_description}");
@@ -552,6 +558,54 @@ fn benchmark_focused_strips(
         let renderer = IntervalStripRenderer::new(gl.clone(), font, layout)?;
         let build = started.elapsed();
         let result = benchmark(gl, "Interval-indexed strips", || {
+            renderer.render([WIDTH as f32, HEIGHT as f32])
+        });
+        println!(
+            "| {} | {:.3} ms | {:.3} ms | {:.1} KiB | {:.3} ms |",
+            result.name,
+            millis(result.gpu_p50),
+            millis(result.gpu_p95),
+            result.metrics.gpu_bytes as f64 / 1024.0,
+            millis(build)
+        );
+    }
+    if run_full_moment {
+        let started = Instant::now();
+        let renderer = FullMomentGridRenderer::new(gl.clone(), font, layout)?;
+        let build = started.elapsed();
+        let result = benchmark(gl, "Full-moment grid", || {
+            renderer.render([WIDTH as f32, HEIGHT as f32])
+        });
+        println!(
+            "| {} | {:.3} ms | {:.3} ms | {:.1} KiB | {:.3} ms |",
+            result.name,
+            millis(result.gpu_p50),
+            millis(result.gpu_p95),
+            result.metrics.gpu_bytes as f64 / 1024.0,
+            millis(build)
+        );
+    }
+    if run_cubic_moment {
+        let started = Instant::now();
+        let renderer = CubicMomentGridRenderer::new(gl.clone(), font, layout)?;
+        let build = started.elapsed();
+        let result = benchmark(gl, "Cubic-moment grid", || {
+            renderer.render([WIDTH as f32, HEIGHT as f32])
+        });
+        println!(
+            "| {} | {:.3} ms | {:.3} ms | {:.1} KiB | {:.3} ms |",
+            result.name,
+            millis(result.gpu_p50),
+            millis(result.gpu_p95),
+            result.metrics.gpu_bytes as f64 / 1024.0,
+            millis(build)
+        );
+    }
+    if run_spectral {
+        let started = Instant::now();
+        let renderer = SpectralGlyphRenderer::new(gl.clone(), font, layout)?;
+        let build = started.elapsed();
+        let result = benchmark(gl, "Spectral glyph", || {
             renderer.render([WIDTH as f32, HEIGHT as f32])
         });
         println!(
