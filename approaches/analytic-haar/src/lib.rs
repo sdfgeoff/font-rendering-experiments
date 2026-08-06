@@ -854,19 +854,16 @@ unsafe fn create_program(gl: &glow::Context, query_mode: QueryMode) -> Result<gl
     const VERTEX: &str = include_str!("../shaders/tree.vert");
     const FRAGMENT_SOURCE: &str = include_str!("../shaders/tree.frag");
     unsafe {
-        let (name, define) = match query_mode {
-            QueryMode::Haar => ("analytic Haar tree", ""),
-            QueryMode::Integrated => ("integrated area tree", "\n#define INTEGRATED_QUERY"),
-            QueryMode::Moments => ("moment area tree", "\n#define MOMENT_QUERY"),
-            QueryMode::CurveResidual => {
-                ("curve-residual area tree", "\n#define CURVE_RESIDUAL_QUERY")
-            }
+        let (name, defines): (&str, &[&str]) = match query_mode {
+            QueryMode::Haar => ("analytic Haar tree", &[]),
+            QueryMode::Integrated => ("integrated area tree", &["#define INTEGRATED_QUERY"]),
+            QueryMode::Moments => ("moment area tree", &["#define MOMENT_QUERY"]),
+            QueryMode::CurveResidual => (
+                "curve-residual area tree",
+                &["#define CURVE_RESIDUAL_QUERY"],
+            ),
         };
-        let fragment = FRAGMENT_SOURCE.replacen(
-            "#version 330 core",
-            &format!("#version 330 core{define}"),
-            1,
-        );
+        let fragment = gl_shader::with_defines(FRAGMENT_SOURCE, defines);
         gl_shader::create_program(
             gl,
             name,

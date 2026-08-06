@@ -68,6 +68,15 @@ cargo run --release -p text-render-lab --bin benchmark -- 'test-fonts/DancingScr
 
 The default font search covers common Linux, macOS, and Windows locations.
 
+## Shader sources
+
+GLSL stages live under the owning crate's `shaders/` directory and are embedded
+at compile time with `include_str!`; release binaries therefore have no runtime
+dependency on the source tree. The shared `crates/gl-shader` helper reports the
+program, stage, source path, compiler log, and numbered assembled source when a
+shader fails. Renderer variants retain complete default files on disk and add
+their small `#define` sets immediately after the version directive at startup.
+
 The application shows any selected approaches side-by-side in horizontally scrollable, fixed-width columns, with an independently scrollable control sidebar. SDF and scanline strips start enabled; every distinct implemented technique is available in the sidebar under the exact name of its `approaches/` directory. Technique resources are built lazily the first time a technique becomes visible and remain cached while it is hidden. Dropping a new `.ttf` invalidates the old caches and immediately rebuilds only the currently visible techniques. Bench controls independently select content (a printable ASCII table, several pages from Project Gutenberg’s public-domain *Moby-Dick*, or an 8–80 px size comparison), view (front-facing or camera-projected perspective), and modifiers (per-glyph rotation, colour, animation, overlap, and opaque-scene occlusion). Long text wraps at word boundaries, fits the page width, and continues below the viewport for panning; an over-wide individual word falls back to character wrapping. The text-scale control uniformly scales the completed layout in scene space without reshaping or reflowing it. Dragging any render viewport pans the shared comparison camera, while the mouse wheel zooms all viewports together around the pointer; “Reset viewport” restores the default camera. CPU submission and GPU timings update continuously and show a rolling one-second average. Each column keeps its technique summary, font preparation, scene upload, timing, draw count, triangle count, and VRAM statistics at the bottom.
 
 ## Measurement contract

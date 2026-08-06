@@ -22,6 +22,18 @@ impl<'a> ShaderSource<'a> {
     }
 }
 
+/// Insert compile-time variant declarations immediately after the GLSL
+/// version directive while retaining a complete default source file on disk.
+pub fn with_defines(source: &str, defines: &[&str]) -> String {
+    if defines.is_empty() {
+        return source.to_owned();
+    }
+    match source.split_once('\n') {
+        Some((version, body)) => format!("{version}\n{}\n{body}", defines.join("\n")),
+        None => format!("{source}\n{}\n", defines.join("\n")),
+    }
+}
+
 /// Compile and link a named program, retaining the originating file in errors.
 ///
 /// # Safety
@@ -115,5 +127,17 @@ mod tests {
         let source = ShaderSource::new(7, "vertex", "shaders/example.vert", "source");
         assert_eq!(source.stage, "vertex");
         assert_eq!(source.path, "shaders/example.vert");
+    }
+
+    #[test]
+    fn variant_defines_follow_the_version_directive() {
+        assert_eq!(
+            with_defines(
+                "#version 330 core\nvoid main() {}\n",
+                &["#define BOX_ONLY", "#define INTERVAL_INDEX"],
+            ),
+            "#version 330 core\n#define BOX_ONLY\n#define INTERVAL_INDEX\nvoid main() {}\n"
+        );
+        assert_eq!(with_defines("source", &[]), "source");
     }
 }

@@ -995,21 +995,17 @@ unsafe fn create_program(
     reconstruction: Reconstruction,
 ) -> Result<glow::Program> {
     unsafe {
-        let (name, define) = match reconstruction {
-            Reconstruction::Linear => ("moment grid", ""),
-            Reconstruction::Edge => ("moment edge grid", "\n#define EDGE_RECONSTRUCTION"),
-            Reconstruction::Quadratic => ("second-moment grid", "\n#define SECOND_MOMENT"),
-            Reconstruction::FullQuadratic => ("full-moment grid", "\n#define FULL_SECOND_MOMENT"),
+        let (name, defines): (&str, &[&str]) = match reconstruction {
+            Reconstruction::Linear => ("moment grid", &[]),
+            Reconstruction::Edge => ("moment edge grid", &["#define EDGE_RECONSTRUCTION"]),
+            Reconstruction::Quadratic => ("second-moment grid", &["#define SECOND_MOMENT"]),
+            Reconstruction::FullQuadratic => ("full-moment grid", &["#define FULL_SECOND_MOMENT"]),
             Reconstruction::PackedFullQuadratic => {
-                ("packed full-moment grid", "\n#define PACKED_FULL_MOMENT")
+                ("packed full-moment grid", &["#define PACKED_FULL_MOMENT"])
             }
-            Reconstruction::Cubic => ("cubic-moment grid", "\n#define CUBIC_MOMENT"),
+            Reconstruction::Cubic => ("cubic-moment grid", &["#define CUBIC_MOMENT"]),
         };
-        let fragment = FRAGMENT.replacen(
-            "#version 330 core",
-            &format!("#version 330 core{define}"),
-            1,
-        );
+        let fragment = gl_shader::with_defines(FRAGMENT, defines);
         gl_shader::create_program(
             gl,
             name,

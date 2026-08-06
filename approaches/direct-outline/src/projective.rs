@@ -547,11 +547,7 @@ pub struct ExactAreaStripRenderer(ProjectiveStripRenderer);
 
 impl ExactAreaStripRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
-        let box_fragment = EXACT_AREA_FRAGMENT.replacen(
-            "#version 330 core",
-            "#version 330 core\n#define BOX_ONLY",
-            1,
-        );
+        let box_fragment = gl_shader::with_defines(EXACT_AREA_FRAGMENT, &["#define BOX_ONLY"]);
         Ok(Self(ProjectiveStripRenderer::new_with_shaders(
             gl,
             font,
@@ -597,16 +593,12 @@ pub struct IntervalStripRenderer(ProjectiveStripRenderer);
 
 impl IntervalStripRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
-        let box_fragment = EXACT_AREA_FRAGMENT.replacen(
-            "#version 330 core",
-            "#version 330 core\n#define BOX_ONLY\n#define INTERVAL_INDEX",
-            1,
+        let box_fragment = gl_shader::with_defines(
+            EXACT_AREA_FRAGMENT,
+            &["#define BOX_ONLY", "#define INTERVAL_INDEX"],
         );
-        let transformed_fragment = EXACT_AREA_FRAGMENT.replacen(
-            "#version 330 core",
-            "#version 330 core\n#define INTERVAL_INDEX",
-            1,
-        );
+        let transformed_fragment =
+            gl_shader::with_defines(EXACT_AREA_FRAGMENT, &["#define INTERVAL_INDEX"]);
         Ok(Self(ProjectiveStripRenderer::new_with_shaders(
             gl,
             font,
