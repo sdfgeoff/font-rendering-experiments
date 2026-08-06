@@ -214,7 +214,7 @@ impl SpectralGlyphRenderer {
                 self.gl.tex_image_2d(
                     glow::TEXTURE_2D,
                     0,
-                    glow::RGBA32F as i32,
+                    glow::RGBA16F as i32,
                     LEGENDRE_PACKED_WIDTH as i32,
                     (rows * (LEGENDRE_DEGREE + 1)) as i32,
                     0,
@@ -223,7 +223,7 @@ impl SpectralGlyphRenderer {
                     PixelUnpackData::Slice(Some(bytemuck::cast_slice(&texels))),
                 );
             }
-            self.texture_bytes = texels.len() * size_of::<f32>();
+            self.texture_bytes = texels.len() * size_of::<u16>();
         } else {
             let mut texels = vec![0.0_f32; self.coefficient_count * rows * 2];
             for (row, coefficients) in self.coefficients.iter().enumerate() {
