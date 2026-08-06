@@ -14,6 +14,7 @@ use coverage_pyramid_renderer::CoveragePyramidRenderer;
 use cubic_sdf_renderer::CubicSdfRenderer;
 use curvature_sdf_renderer::CurvatureSdfRenderer;
 use direct_outline_renderer::DirectOutlineRenderer;
+use exact_strip_renderer::ExactAreaStripRenderer;
 use glow::{HasContext as _, PixelPackData};
 use glutin::{
     config::{ConfigTemplateBuilder, GlConfig as _},
@@ -119,6 +120,9 @@ fn main() -> Result<()> {
     let scanline_strips = ScanlineStripRenderer::new(gl.clone(), &font, &layout)?;
     let scanline_strips_build = started.elapsed();
     let started = Instant::now();
+    let exact_strips = ExactAreaStripRenderer::new(gl.clone(), &font, &layout)?;
+    let exact_strips_build = started.elapsed();
+    let started = Instant::now();
     let strip_cells = StripCellRenderer::new(gl.clone(), &font, &layout)?;
     let strip_cells_build = started.elapsed();
     let started = Instant::now();
@@ -222,6 +226,9 @@ fn main() -> Result<()> {
         benchmark(&gl, "Scanline strips", || {
             scanline_strips.render([WIDTH as f32, HEIGHT as f32])
         }),
+        benchmark(&gl, "Exact strip area", || {
+            exact_strips.render([WIDTH as f32, HEIGHT as f32])
+        }),
         benchmark(&gl, "Strip cells", || {
             strip_cells.render([WIDTH as f32, HEIGHT as f32])
         }),
@@ -301,6 +308,7 @@ fn main() -> Result<()> {
         ("8×8 outline reference", reference_build),
         ("Outline BVH", outline_bvh_build),
         ("Scanline strips", scanline_strips_build),
+        ("Exact strip area", exact_strips_build),
         ("Strip cells", strip_cells_build),
         ("SDF atlas", sdf_build),
         ("SDF + SAT atlas", sdf_sat_build),

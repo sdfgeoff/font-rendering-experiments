@@ -13,6 +13,7 @@ use coverage_pyramid_renderer::CoveragePyramidRenderer;
 use cubic_sdf_renderer::CubicSdfRenderer;
 use curvature_sdf_renderer::CurvatureSdfRenderer;
 use direct_outline_renderer::DirectOutlineRenderer;
+use exact_strip_renderer::ExactAreaStripRenderer;
 use fontdue::{Font as CpuFont, FontSettings};
 use glow::{HasContext as _, PixelPackData};
 use glutin::{
@@ -309,6 +310,13 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert_visible_output("8×8 outline reference", &reference_pixels);
     assert_gpu_timer(&gl, || reference.render([WIDTH as f32, HEIGHT as f32]));
 
+    let exact_strips = ExactAreaStripRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let exact_strip_pixels = render_and_read(&gl, || {
+        exact_strips.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("exact strip area", &exact_strip_pixels);
+    assert_gpu_timer(&gl, || exact_strips.render([WIDTH as f32, HEIGHT as f32]));
+
     let scanline_strips = ScanlineStripRenderer::new(gl.clone(), &font, &layout).unwrap();
     let scanline_pixels = render_and_read(&gl, || {
         scanline_strips.render([WIDTH as f32, HEIGHT as f32]);
@@ -349,6 +357,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         Box::new(direct),
         Box::new(outline_bvh),
         Box::new(reference),
+        Box::new(exact_strips),
         Box::new(scanline_strips),
         Box::new(strip_cells),
     ] {
@@ -616,6 +625,67 @@ fn gpu_reference_matches_cpu_at_32x() {
     }
     let font = FontData::load(corpus_font("DejaVuSans.ttf"), 0).unwrap();
     validate_matched_reference_32x(&gl, &font);
+}
+
+#[test]
+fn exact_strip_area_improves_on_sampled_strips() {
+    let (gl, _current_context, _surface) = create_offscreen_context();
+    unsafe {
+        gl.viewport(0, 0, WIDTH as i32, HEIGHT as i32);
+        gl.clear_color(0.0, 0.0, 0.0, 0.0);
+    }
+    for (font_name, sample, glyph_px) in [
+        ("DejaVuSans.ttf", 'S', 8.0),
+        ("DejaVuSans.ttf", 'S', 48.0),
+        ("DancingScript[wght].ttf", 'g', 48.0),
+        ("RubikDirt-Regular.ttf", 'R', 8.0),
+        ("ipag.ttf", '語', 8.0),
+    ] {
+        let font = FontData::load(corpus_font(font_name), 0).unwrap();
+        let glyph_id = font.face().glyph_index(sample).unwrap().0;
+        let glyph = GlyphInstance {
+            glyph_id,
+            x: 120.25,
+            baseline_y: 220.375,
+            px: glyph_px,
+        };
+        let layout = Layout {
+            glyphs: vec![glyph],
+            ..Layout::default()
+        };
+        let cpu_grid = if font_name == "ipag.ttf" { 64 } else { 32 };
+        let cpu = cpu_outline_sampled_glyph(&font, &glyph, cpu_grid);
+        let exact = ExactAreaStripRenderer::new(gl.clone(), &font, &layout).unwrap();
+        let exact_pixels = render_and_read(&gl, || {
+            exact.render([WIDTH as f32, HEIGHT as f32]);
+        });
+        let sampled = ScanlineStripRenderer::new(gl.clone(), &font, &layout).unwrap();
+        let sampled_pixels = render_and_read(&gl, || {
+            sampled.render([WIDTH as f32, HEIGHT as f32]);
+        });
+        let bounds = font
+            .face()
+            .glyph_bounding_box(ttf_parser::GlyphId(glyph_id))
+            .unwrap();
+        let scale = glyph.px / f32::from(font.summary().units_per_em);
+        let rect = [
+            glyph.x + f32::from(bounds.x_min) * scale - 2.0,
+            glyph.baseline_y - f32::from(bounds.y_max) * scale - 2.0,
+            glyph.x + f32::from(bounds.x_max) * scale + 2.0,
+            glyph.baseline_y - f32::from(bounds.y_min) * scale + 2.0,
+        ];
+        let exact_mae = alpha_mean_absolute_difference_in_rect(&exact_pixels, &cpu, rect);
+        let sampled_mae = alpha_mean_absolute_difference_in_rect(&sampled_pixels, &cpu, rect);
+        let exact_max = alpha_maximum_difference_in_rect(&exact_pixels, &cpu, rect);
+        let sampled_max = alpha_maximum_difference_in_rect(&sampled_pixels, &cpu, rect);
+        eprintln!(
+            "{font_name} {sample} {glyph_px}px exact/sample CPU{cpu_grid} MAE/max: {exact_mae:.6}/{exact_max}, {sampled_mae:.6}/{sampled_max}"
+        );
+        assert!(
+            exact_mae * 3.0 < sampled_mae && exact_max <= 3,
+            "exact integration did not improve {font_name} {sample} at {glyph_px}px: exact {exact_mae:.6}, sampled {sampled_mae:.6}"
+        );
+    }
 }
 
 fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {

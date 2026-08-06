@@ -14,6 +14,7 @@ use cubic_sdf_renderer::CubicSdfRenderer;
 use curvature_sdf_renderer::CurvatureSdfRenderer;
 use direct_outline_renderer::DirectOutlineRenderer;
 use eframe::{egui, glow, glow::HasContext as _};
+use exact_strip_renderer::ExactAreaStripRenderer;
 use gradient_sdf_renderer::GradientSdfRenderer;
 use hybrid_renderer::HybridRenderer;
 use implicit_quadratic_renderer::ImplicitQuadraticRenderer;
@@ -815,6 +816,9 @@ fn approach_summary(id: &str) -> &'static str {
         "direct-outline" => {
             "Stores the original line and quadratic segments and searches them directly in each glyph-quad fragment. It is accurate and simple to prepare, but dense text makes the brute-force fragment loop expensive."
         }
+        "exact-strips" => {
+            "Integrates the exact box-filtered area between quadratic scanline-strip boundaries for axis-aligned pixels. It splits at curve/pixel-edge intersections and uses closed-form contour integrals, with a screen-space sampled fallback for rotation and perspective."
+        }
         "reference" => {
             "Evaluates the original line and quadratic outlines at an 8×8 subpixel grid, producing 64 exact non-zero-winding tests per output pixel. It is deliberately too expensive for production and serves as the visual and numerical ground truth for the other techniques."
         }
@@ -867,6 +871,7 @@ fn technique_registry() -> Vec<TechniqueEntry> {
     add!("lod", LodRenderer);
     add!("mesh", MeshRenderer);
     add!("direct-outline", DirectOutlineRenderer);
+    add!("exact-strips", ExactAreaStripRenderer);
     add!("reference", ReferenceRenderer);
     add!("outline-bvh", BvhOutlineRenderer);
     add!("implicit-quadratic", ImplicitQuadraticRenderer);
@@ -1191,7 +1196,7 @@ mod tests {
     #[test]
     fn technique_registry_is_lazy() {
         let registry = technique_registry();
-        assert_eq!(registry.len(), 23);
+        assert_eq!(registry.len(), 24);
         assert_eq!(registry.iter().filter(|entry| entry.visible).count(), 2);
         assert!(registry.iter().all(|entry| entry.renderer.is_none()));
     }

@@ -23,7 +23,7 @@ pub use scanline::ScanlineStripRenderer;
 mod programs;
 pub use programs::StripCellRenderer;
 mod projective;
-pub use projective::ProjectiveStripRenderer;
+pub use projective::{ExactAreaStripRenderer, ProjectiveStripRenderer};
 
 #[derive(Clone, Copy)]
 enum Command {

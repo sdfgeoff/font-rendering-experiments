@@ -756,6 +756,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "exact-strip-renderer"
+version = "0.1.0"
+dependencies = [
+ "direct-outline-renderer",
+]
+
+[[package]]
 name = "fax"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2637,6 +2644,7 @@ dependencies = [
  "direct-outline-renderer",
  "eframe",
  "egui_glow",
+ "exact-strip-renderer",
  "fontdue",
  "glow",
  "glutin",

@@ -54,8 +54,19 @@ pub struct ProjectiveStripRenderer {
 
 impl ProjectiveStripRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Self::new_with_shaders(gl, font, layout, VERTEX, FRAGMENT, "projective-strip")
+    }
+
+    fn new_with_shaders(
+        gl: Arc<glow::Context>,
+        font: &FontData,
+        layout: &Layout,
+        vertex: &str,
+        fragment: &str,
+        shader_name: &str,
+    ) -> Result<Self> {
         let (program, vao, instance_buffer, strip_texture) = unsafe {
-            let program = create_program(&gl)?;
+            let program = create_program(&gl, vertex, fragment, shader_name)?;
             let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
             let buffer = gl.create_buffer().map_err(anyhow::Error::msg)?;
             let texture = gl.create_texture().map_err(anyhow::Error::msg)?;
@@ -297,6 +308,13 @@ impl ProjectiveStripRenderer {
                         .uniform_matrix_4_f32_slice(Some(&location), false, matrix);
                 }
             }
+            if let Some(location) = self.gl.get_uniform_location(self.program, "u_viewport") {
+                self.gl.uniform_2_f32(
+                    Some(&location),
+                    frame.viewport_px[0].max(1) as f32,
+                    frame.viewport_px[1].max(1) as f32,
+                );
+            }
             self.gl.draw_arrays_instanced(
                 glow::TRIANGLES,
                 0,
@@ -335,8 +353,53 @@ impl Renderer for ProjectiveStripRenderer {
     fn update_scene(&mut self, scene: &GlyphScene) {
         Self::update_scene(self, scene);
     }
+    fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        Self::prepare(self, font, layout)
+    }
     fn render(&mut self, frame: RenderFrame) -> FrameMetrics {
         self.render_frame(frame)
+    }
+}
+
+pub struct ExactAreaStripRenderer(ProjectiveStripRenderer);
+
+impl ExactAreaStripRenderer {
+    pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Ok(Self(ProjectiveStripRenderer::new_with_shaders(
+            gl,
+            font,
+            layout,
+            EXACT_AREA_VERTEX,
+            EXACT_AREA_FRAGMENT,
+            "exact-area-strip",
+        )?))
+    }
+
+    pub fn info() -> RendererInfo {
+        RendererInfo {
+            name: "Exact strip area",
+            description: "Closed-form box coverage for axis-aligned curve strips; transformed fallback",
+            resolution_independent: true,
+        }
+    }
+
+    pub fn render(&self, viewport: [f32; 2]) -> FrameMetrics {
+        self.0.render(viewport)
+    }
+}
+
+impl Renderer for ExactAreaStripRenderer {
+    fn info(&self) -> RendererInfo {
+        Self::info()
+    }
+    fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        self.0.prepare(font, layout)
+    }
+    fn update_scene(&mut self, scene: &GlyphScene) {
+        self.0.update_scene(scene);
+    }
+    fn render(&mut self, frame: RenderFrame) -> FrameMetrics {
+        self.0.render_frame(frame)
     }
 }
 
@@ -466,6 +529,40 @@ void main(){
     v_color=i_color;
 }"#;
 
+const EXACT_AREA_VERTEX: &str = r#"#version 330 core
+layout(location=0) in vec4 i_bounds;
+layout(location=1) in vec4 i_strip_range;
+layout(location=2) in vec4 i_model0;
+layout(location=3) in vec4 i_model1;
+layout(location=4) in vec4 i_model2;
+layout(location=5) in vec4 i_model3;
+layout(location=6) in vec4 i_color;
+uniform mat4 u_view;
+uniform mat4 u_projection;
+uniform vec2 u_viewport;
+out vec2 v_font_pos;
+out vec4 v_color;
+flat out int v_strip_start;
+flat out int v_strip_count;
+void main(){
+    const vec2 corners[6]=vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
+    vec2 corner=corners[gl_VertexID];
+    vec2 base=mix(i_bounds.xy,i_bounds.zw,corner);
+    v_strip_start=int(i_strip_range.x+0.5);
+    v_strip_count=int(i_strip_range.y+0.5);
+    mat4 model=mat4(i_model0,i_model1,i_model2,i_model3);
+    mat4 mvp=u_projection*u_view*model;
+    vec4 clip=mvp*vec4(base,0.0,1.0);
+    vec4 clipX=mvp*vec4(base+vec2(1.0,0.0),0.0,1.0);
+    vec4 clipY=mvp*vec4(base+vec2(0.0,1.0),0.0,1.0);
+    vec2 pixelsX=(clipX.xy/clipX.w-clip.xy/clip.w)*u_viewport*0.5;
+    vec2 pixelsY=(clipY.xy/clipY.w-clip.xy/clip.w)*u_viewport*0.5;
+    vec2 padding=vec2(0.75/max(length(pixelsX),1e-6),0.75/max(length(pixelsY),1e-6));
+    v_font_pos=base+(corner*2.0-1.0)*padding;
+    gl_Position=mvp*vec4(v_font_pos,0.0,1.0);
+    v_color=i_color;
+}"#;
+
 const FRAGMENT: &str = r#"#version 330 core
 uniform sampler2D u_strips;
 in vec2 v_font_pos;
@@ -507,12 +604,128 @@ void main(){
     color=vec4(v_color.rgb*alpha,alpha);
 }"#;
 
-unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
+const EXACT_AREA_FRAGMENT: &str = r#"#version 330 core
+uniform sampler2D u_strips;
+in vec2 v_font_pos;
+in vec4 v_color;
+flat in int v_strip_start;
+flat in int v_strip_count;
+out vec4 color;
+vec4 loadTexel(int n){int width=textureSize(u_strips,0).x;return texelFetch(u_strips,ivec2(n%width,n/width),0);}
+vec2 curvePoint(vec4 q0,vec4 q1,float t){
+    vec2 a=q0.xy,c=q1.xy;
+    if(q1.z<0.5)return mix(a,c,t);
+    return mix(mix(a,q0.zw,t),mix(q0.zw,c,t),t);
+}
+float curveTAtY(vec4 q0,vec4 q1,float y){
+    vec2 a=q0.xy,b=q0.zw,c=q1.xy;
+    if(q1.z<0.5)return clamp((y-a.y)/(c.y-a.y),0.0,1.0);
+    float qa=a.y-2.0*b.y+c.y,qb=2.0*(b.y-a.y),qc=a.y-y,t;
+    if(abs(qa)<1e-7)t=-qc/qb;
+    else{float root=sqrt(max(qb*qb-4.0*qa*qc,0.0));float t0=(-qb-root)/(2.0*qa),t1=(-qb+root)/(2.0*qa);t=(t0>=-0.0001&&t0<=1.0001)?t0:t1;}
+    return clamp(t,0.0,1.0);
+}
+float curveX(vec4 q0,vec4 q1,float y){return curvePoint(q0,q1,curveTAtY(q0,q1,y)).x;}
+float integralXdyAt(vec4 q0,vec4 q1,float t){
+    vec2 p0=q0.xy,p2=q1.xy;
+    if(q1.z<0.5){float dx=p2.x-p0.x,dy=p2.y-p0.y;return dy*(p0.x*t+0.5*dx*t*t);}
+    vec2 p1=q0.zw;
+    float ax=p0.x-2.0*p1.x+p2.x,bx=2.0*(p1.x-p0.x);
+    float ay=p0.y-2.0*p1.y+p2.y,by=2.0*(p1.y-p0.y);
+    float c0=p0.x*by;
+    float c1=2.0*p0.x*ay+bx*by;
+    float c2=2.0*bx*ay+ax*by;
+    float c3=2.0*ax*ay;
+    float t2=t*t,t3=t2*t,t4=t2*t2;
+    return c0*t+0.5*c1*t2+(c2/3.0)*t3+0.25*c3*t4;
+}
+float integralXdy(vec4 q0,vec4 q1,float y0,float y1){
+    float t0=curveTAtY(q0,q1,y0),t1=curveTAtY(q0,q1,y1);
+    return integralXdyAt(q0,q1,t1)-integralXdyAt(q0,q1,t0);
+}
+void addCut(float y,float y0,float y1,inout float cuts[10],inout int count){
+    if(y<=y0+1e-5||y>=y1-1e-5||count>=10)return;
+    for(int i=0;i<count;i++)if(abs(cuts[i]-y)<1e-4)return;
+    cuts[count++]=y;
+}
+void addXRoots(vec4 q0,vec4 q1,float edge,float y0,float y1,inout float cuts[10],inout int count){
+    vec2 p0=q0.xy,p1=q0.zw,p2=q1.xy;
+    if(q1.z<0.5){
+        float denominator=p2.x-p0.x;
+        if(abs(denominator)>1e-7){float t=(edge-p0.x)/denominator;if(t>0.0&&t<1.0)addCut(curvePoint(q0,q1,t).y,y0,y1,cuts,count);}
+        return;
+    }
+    float a=p0.x-2.0*p1.x+p2.x,b=2.0*(p1.x-p0.x),c=p0.x-edge;
+    if(abs(a)<1e-7){if(abs(b)>1e-7){float t=-c/b;if(t>0.0&&t<1.0)addCut(curvePoint(q0,q1,t).y,y0,y1,cuts,count);}return;}
+    float discriminant=b*b-4.0*a*c;
+    if(discriminant<0.0)return;
+    float root=sqrt(discriminant),t0=(-b-root)/(2.0*a),t1=(-b+root)/(2.0*a);
+    if(t0>0.0&&t0<1.0)addCut(curvePoint(q0,q1,t0).y,y0,y1,cuts,count);
+    if(t1>0.0&&t1<1.0)addCut(curvePoint(q0,q1,t1).y,y0,y1,cuts,count);
+}
+float clampedCurveIntegral(vec4 q0,vec4 q1,float y0,float y1,float x0,float x1){
+    float x=curveX(q0,q1,0.5*(y0+y1));
+    if(x<=x0)return x0*(y1-y0);
+    if(x>=x1)return x1*(y1-y0);
+    return integralXdy(q0,q1,y0,y1);
+}
+float stripArea(vec4 l0,vec4 l1,vec4 r0,vec4 r1,float y0,float y1,float x0,float x1){
+    float cuts[10];int count=2;cuts[0]=y0;cuts[1]=y1;
+    addXRoots(l0,l1,x0,y0,y1,cuts,count);addXRoots(l0,l1,x1,y0,y1,cuts,count);
+    addXRoots(r0,r1,x0,y0,y1,cuts,count);addXRoots(r0,r1,x1,y0,y1,cuts,count);
+    for(int i=1;i<10;i++){if(i>=count)break;float value=cuts[i];int j=i-1;for(;j>=0;j--){if(cuts[j]<=value)break;cuts[j+1]=cuts[j];}cuts[j+1]=value;}
+    float area=0.0;
+    for(int i=0;i<9;i++){if(i+1>=count)break;float ya=cuts[i],yb=cuts[i+1],ym=0.5*(ya+yb);
+        vec4 left0=l0,left1=l1,right0=r0,right1=r1;
+        if(curveX(left0,left1,ym)>curveX(right0,right1,ym)){left0=r0;left1=r1;right0=l0;right1=l1;}
+        float left=clampedCurveIntegral(left0,left1,ya,yb,x0,x1);
+        float right=clampedCurveIntegral(right0,right1,ya,yb,x0,x1);
+        area+=max(right-left,0.0);
+    }
+    return area;
+}
+float exactCoverage(vec2 center,vec2 dx,vec2 dy){
+    float xRadius=0.5*abs(dx.x),yRadius=0.5*abs(dy.y);
+    float x0=center.x-xRadius,x1=center.x+xRadius,y0=center.y-yRadius,y1=center.y+yRadius;
+    float area=0.0;
+    for(int i=0;i<v_strip_count;i++){
+        int base=(v_strip_start+i)*5;vec4 bounds=loadTexel(base+4);
+        float ya=max(y0,bounds.x),yb=min(y1,bounds.y);
+        if(ya>=yb||x1<=bounds.z||x0>=bounds.w)continue;
+        area+=stripArea(loadTexel(base),loadTexel(base+1),loadTexel(base+2),loadTexel(base+3),ya,yb,x0,x1);
+    }
+    return clamp(area/max(abs(dx.x*dy.y),1e-12),0.0,1.0);
+}
+float sampledInside(vec2 p){
+    float inside=0.0;
+    for(int i=0;i<v_strip_count;i++){
+        int base=(v_strip_start+i)*5;vec4 bounds=loadTexel(base+4);
+        if(p.y<bounds.x||p.y>bounds.y||p.x<bounds.z||p.x>bounds.w)continue;
+        vec4 l0=loadTexel(base),l1=loadTexel(base+1),r0=loadTexel(base+2),r1=loadTexel(base+3);
+        float xl=curveX(l0,l1,p.y),xr=curveX(r0,r1,p.y);if(xl>xr){float swap=xl;xl=xr;xr=swap;}
+        inside=max(inside,float(p.x>=xl&&p.x<=xr));
+    }
+    return inside;
+}
+void main(){
+    vec2 dx=dFdx(v_font_pos),dy=dFdy(v_font_pos);float alpha=0.0;
+    bool axisAligned=abs(dx.y)<=max(abs(dx.x),1e-6)*1e-4&&abs(dy.x)<=max(abs(dy.y),1e-6)*1e-4;
+    if(axisAligned)alpha=exactCoverage(v_font_pos,dx,dy);
+    else for(int y=0;y<4;y++)for(int x=0;x<4;x++){vec2 offset=(vec2(x,y)+vec2(0.5))/4.0-vec2(0.5);alpha+=sampledInside(v_font_pos+dx*offset.x+dy*offset.y)/16.0;}
+    alpha*=v_color.a;color=vec4(v_color.rgb*alpha,alpha);
+}"#;
+
+unsafe fn create_program(
+    gl: &glow::Context,
+    vertex: &str,
+    fragment: &str,
+    shader_name: &str,
+) -> Result<glow::Program> {
     unsafe {
         let program = gl.create_program().map_err(anyhow::Error::msg)?;
         for (kind, source) in [
-            (glow::VERTEX_SHADER, VERTEX),
-            (glow::FRAGMENT_SHADER, FRAGMENT),
+            (glow::VERTEX_SHADER, vertex),
+            (glow::FRAGMENT_SHADER, fragment),
         ] {
             let shader = gl.create_shader(kind).map_err(anyhow::Error::msg)?;
             gl.shader_source(shader, source);
@@ -521,7 +734,7 @@ unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
                 let log = gl.get_shader_info_log(shader);
                 gl.delete_shader(shader);
                 gl.delete_program(program);
-                bail!("projective-strip shader compilation failed: {log}");
+                bail!("{shader_name} shader compilation failed: {log}");
             }
             gl.attach_shader(program, shader);
             gl.delete_shader(shader);
@@ -530,7 +743,7 @@ unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
         if !gl.get_program_link_status(program) {
             let log = gl.get_program_info_log(program);
             gl.delete_program(program);
-            bail!("projective-strip shader link failed: {log}");
+            bail!("{shader_name} shader link failed: {log}");
         }
         Ok(program)
     }
