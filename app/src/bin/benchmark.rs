@@ -7,6 +7,7 @@ use std::{
 };
 
 use adaptive_renderer::AdaptiveRenderer;
+use analytic_haar_renderer::AnalyticHaarRenderer;
 use anyhow::{Context as _, Result, bail};
 use bitmap_renderer::BitmapRenderer;
 use cell_axial_renderer::CellAxialRenderer;
@@ -96,6 +97,9 @@ fn main() -> Result<()> {
     let pyramid = CoveragePyramidRenderer::new(gl.clone(), &font, &layout)?;
     let pyramid_build = started.elapsed();
     let started = Instant::now();
+    let analytic_haar = AnalyticHaarRenderer::new(gl.clone(), &font, &layout)?;
+    let analytic_haar_build = started.elapsed();
+    let started = Instant::now();
     let summed_area_table = SummedAreaTableRenderer::new(gl.clone(), &font, &layout)?;
     let sat_build = started.elapsed();
     let started = Instant::now();
@@ -168,6 +172,9 @@ fn main() -> Result<()> {
         }),
         benchmark(&gl, "Coverage pyramid", || {
             pyramid.render([WIDTH as f32, HEIGHT as f32])
+        }),
+        benchmark(&gl, "Analytic Haar tree", || {
+            analytic_haar.render([WIDTH as f32, HEIGHT as f32])
         }),
         benchmark(&gl, "Summed Area Table", || {
             summed_area_table.render([WIDTH as f32, HEIGHT as f32])
@@ -293,6 +300,10 @@ fn main() -> Result<()> {
         "Scale-aware LOD: {} tiny analytic / {} SDF / {} large analytic instances",
         stats.small_analytic_instances, stats.sdf_instances, stats.large_analytic_instances
     );
+    println!(
+        "Analytic Haar tree: {} sparse nodes",
+        analytic_haar.node_count()
+    );
     println!();
     println!("| Renderer | One-time build |");
     println!("|---|---:|");
@@ -300,6 +311,7 @@ fn main() -> Result<()> {
         ("Bitmap atlas", bitmap_build),
         ("Scale-keyed raster cache", scale_cache_build),
         ("Coverage pyramid", pyramid_build),
+        ("Analytic Haar tree", analytic_haar_build),
         ("Summed Area Table", sat_build),
         ("Tessellated mesh", mesh_build),
         ("Implicit quadratics", implicit_build),

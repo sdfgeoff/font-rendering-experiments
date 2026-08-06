@@ -6,6 +6,9 @@ use bytemuck::{Pod, Zeroable};
 use text_render_core::FontData;
 use ttf_parser::{GlyphId, OutlineBuilder};
 
+mod area;
+pub use area::{AreaStrip, GlyphArea};
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub struct Segment {

@@ -17,6 +17,12 @@ For a rotated 48 px glyph, it measures 0.208/1 edge MAE/maximum against CPU32,
 versus 5.024/22 for sampled strips. Separate box and transformed shader variants
 keep the axis-aligned fast path compact; construction costs about 6.2 ms.
 
+The 2026-08-06 analytic-Haar experiment stores exact contour-integrated cell
+energy in 33,720 sparse boundary nodes. At 8 px, trilinear tree reconstruction
+costs 0.404 ms and 1,401.5 KiB with 15.268 reference MAE, versus the dense SAT's
+0.129 ms, 4,963.5 KiB, and 14.296 MAE. Across the six-font tiny corpus its
+aggregate MAE/max is 23.574/285, improving the coverage pyramid's 26.920/289.
+
 ## Methods compared
 
 1. **Bitmap atlas:** 48 px grayscale coverage, one `R8` atlas, 32-byte instances.
@@ -41,6 +47,7 @@ keep the axis-aligned fast path compact; construction costs about 6.2 ms.
 20. **Implicit curve quadrature:** keeps the sparse chord mesh and correction triangles, but reconstructs each implicit quadratic at a 4×4 subpixel grid instead of applying one derivative-smoothed threshold. It is a boundary-local test inspired by [quadrature prefiltering](https://www.microsoft.com/en-us/research/?p=151608).
 21. **Outline reference:** evaluates non-zero winding on the original line and quadratic segments at an 8×8 screen-space sample grid. It shares the normal scene transforms and depth path, but is intentionally too slow for production use.
 22. **Exact strip area:** reuses analytic scanline strips but integrates the clipped area between their quadratic boundaries in closed form for axis-aligned and affine-transformed text. Its perspective path currently falls back to 4×4 screen-space sampling.
+23. **Analytic Haar tree:** computes exact child-cell energy from original TTF contours and stores a packed adaptive quadtree refined only along boundaries. Four tree traversals at each of two adjacent derivative-selected depths reconstruct a trilinear multiresolution sample.
 
 ## Large-text benchmark
 
@@ -132,6 +139,7 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 16. Their remaining complexity failure is Rubik Dirt: 12.8 million repeated strip triangles cost 36.2 ms versus mesh's 13.3 ms. Exact merging improved the initial strip result from 41.3 million triangles and 110 ms, but a better repeated-geometry batching strategy is still needed for pathological outlines.
 17. Random-access strip cells remove the geometry explosion but not the work. Ordinary geometry falls from 211,280 to 15,680 triangles and 24 draws become one, yet cell-program traversal costs 2.529 ms and 475.1 KiB versus 0.973 ms and 154.5 KiB for geometry-driven strips in the paired run. On Rubik Dirt it costs 62.918 ms and 3,764.8 KiB versus strips at 37.200 ms and 1,850.5 KiB. Broad filled spans duplicate indices across cells, while divergent loops and texture indirection outweigh rasterization savings.
 18. A 4×4 implicit-curve quadrature is another precise negative boundary. It costs 2.945 ms versus the original implicit shader's 2.970 ms in the paired run, with identical 268.9 KiB geometry. Four-font 8 px MAE changes from 58.405 to 58.485 rather than improving; the error is dominated by chord-fill sampling and overlapping add/subtract correction passes, not curve-threshold sampling density.
+19. The analytic Haar tree demonstrates a useful third point between a mip pyramid and SAT. Analytic coefficients improve six-font tiny quality over the dense coverage pyramid while using 37% less total GPU memory, and it approaches SAT quality with 72% less memory. Its explicit tree traversal is 3.1× slower than SAT at 8 px and 4.9× slower than SAT at 16 px, so the result is a memory-for-bandwidth trade rather than a universal replacement.
 
 ## Practical selection
 
@@ -139,6 +147,7 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 |---|---|---|
 | Fast ordinary UI text | Bitmap or coverage pyramid | Bitmap has limited scaling; pyramid spends more VRAM |
 | Fast, robust text below 10 px | Combined SDF + SAT | 2.3 MiB ordinary allocation |
+| Memory-conscious analytic minification | Analytic Haar tree | More indirection and finite 256-cell detail |
 | Maximum tiny/extreme accuracy | Analytic scanline strips | Detailed outlines can create many strips |
 | One sampled representation across minification and zoom | Combined SDF + SAT | Roughly 3× scalar-SDF VRAM |
 | Best exact box-filtered sampled result on sans/CJK | Summed Area Table | Four fetches and 4.25 MiB ordinary allocation |

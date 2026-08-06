@@ -6,6 +6,7 @@ use std::{
 };
 
 use adaptive_renderer::AdaptiveRenderer;
+use analytic_haar_renderer::AnalyticHaarRenderer;
 use anyhow::{Context as _, Result, bail};
 use bitmap_renderer::BitmapRenderer;
 use cell_axial_renderer::CellAxialRenderer;
@@ -774,6 +775,9 @@ fn approach_summary(id: &str) -> &'static str {
         "coverage-pyramid" => {
             "Stores ordinary glyph coverage together with a complete mip pyramid. Trilinear sampling selects prefiltered coverage for small text, while magnification remains limited by the source bitmap."
         }
+        "analytic-haar" => {
+            "Stores analytically integrated glyph energy in a sparse Haar quadtree that refines only boundary cells. At two adjacent derivative-selected depths, four queries reconstruct neighbouring dyadic cell averages before the levels are blended."
+        }
         "summed-area-table" => {
             "Stores a two-dimensional prefix sum of glyph coverage. Four texture reads integrate an axis-aligned source rectangle, giving accurate reduction across arbitrary minification ratios."
         }
@@ -857,6 +861,7 @@ fn technique_registry() -> Vec<TechniqueEntry> {
     add!("bitmap", BitmapRenderer);
     add!("scale-cache", ScaleCacheRenderer);
     add!("coverage-pyramid", CoveragePyramidRenderer);
+    add!("analytic-haar", AnalyticHaarRenderer);
     add!("summed-area-table", SummedAreaTableRenderer);
     add!("sdf", SdfRenderer);
     add!("sdf-sat", SdfSatRenderer);
@@ -1196,7 +1201,7 @@ mod tests {
     #[test]
     fn technique_registry_is_lazy() {
         let registry = technique_registry();
-        assert_eq!(registry.len(), 24);
+        assert_eq!(registry.len(), 25);
         assert_eq!(registry.iter().filter(|entry| entry.visible).count(), 2);
         assert!(registry.iter().all(|entry| entry.renderer.is_none()));
     }

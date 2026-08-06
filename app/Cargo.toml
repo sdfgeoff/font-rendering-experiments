@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 adaptive-renderer = { path = "../approaches/adaptive" }
+analytic-haar-renderer = { path = "../approaches/analytic-haar" }
 anyhow.workspace = true
 bitmap-renderer = { path = "../approaches/bitmap" }
 cell-axial-renderer = { path = "../approaches/cell-axial" }
