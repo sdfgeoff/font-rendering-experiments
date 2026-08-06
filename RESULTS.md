@@ -57,6 +57,15 @@ at 8 px and from 0.952 to 1.186 ms normally. `RGBA8` storage is 1,369.5 KiB,
 improves linear-grid edge MAE in all six 192–768 px tests without the
 half-plane model's corner collapse. The gain is real but small: one isotropic
 second moment cannot identify anisotropic curvature or multiple boundaries.
+Storing the full `xx`/`yy`/`xy` tensor resolves that missing orientation. The
+full-moment grid reaches 6.034 MAE in 0.655 ms at 8 px and 5.316 in 1.283 ms on
+the normal workload, using 1,625.5 KiB. Its six-font result is 7.453/82,
+effectively the dense SAT's 7.431/76 at 33% of its memory. The largest change
+is magnification: across `A` and `S` at 192–768 px it scores 3.071–6.833 edge
+MAE, versus 8.983–16.902 for the linear grid and 7.519–15.433 for the radial
+variant. A second `RGB8` texture raises normal GPU time only 8% over radial
+moments in this paired run. This is the strongest fixed-cost, single-representation
+result in the moment family.
 
 ## Methods compared
 
@@ -88,6 +97,7 @@ second moment cannot identify anisotropic curvature or multiple boundaries.
 26. **Moment grid:** stores exact area and covered centroid in a 64×64 `RGB8` texture-array layer per glyph. Exact moment aggregation creates its mip levels; a derivative-selected fixed 5×5 neighbourhood integrates linear cell densities with no tree traversal.
 27. **Moment edge grid:** derives a local edge normal from each moment cell's centroid direction. A closed-form projected-square CDF and inverse place a half-plane with exactly the stored area, then integrate its overlap with the pixel footprint.
 28. **Second-moment grid:** stores exact radial spread in a fourth 8-bit channel. A quadratic density fitted to area, centroid, and radial second moment remains analytically integrable over the pixel rectangle with the same bounded 5×5 query.
+29. **Full-moment grid:** stores exact `xx`, `yy`, and `xy` moments in a second `RGB8` grid. A general anisotropic quadratic density matches the complete symmetric tensor and remains closed-form integrable with fixed bounded work.
 
 ## Large-text benchmark
 
@@ -185,6 +195,7 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 22. The fixed moment grid retains nearly all of that cross-font quality while making work predictable. Its six-font 7.904/89 is only 0.473 MAE and 13 maximum-error levels behind SAT, at one quarter of SAT's storage. On ordinary text it is 9.1× faster than exact strips at nearly identical MAE. This isolates finite 64×64 magnification detail—not minification or outline complexity—as the representation's main remaining limit.
 23. Surface and volume interpretations of the same moments have different failure modes. Area-matched half-planes improve default tiny and normal MAE and remain close to SAT across six fonts, but are twice the cost of linear density and degrade sharply when one cell contains a corner or multiple edges at extreme magnification. First moments identify an edge direction well; they do not prove that the cell contains only one edge.
 24. A radial second moment is a safer refinement than forcing a surface model. It consistently improves the linear grid in the default, six-font, and extreme-zoom comparisons, and costs 24% more GPU time plus 10% more total storage on the normal workload. The modest quality gain suggests that the next useful test needs the full anisotropic second-moment tensor rather than higher isotropic polynomial order.
+25. The full tensor confirms that hypothesis. Cross-covariance and separate axial spread barely change already-good minification, but reduce focused magnification error by roughly 2–3× because a quadratic cell can preserve edge orientation and distinguish line-like from corner-like energy. At 1.283 ms it is still about 6.8× faster than exact strips on ordinary text. It beats strips in five of six focused zoom cases; strips retain the only representation without a finite grid ceiling and win the 768 px `A` case.
 
 ## Practical selection
 
@@ -198,6 +209,7 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 | Fixed-cost high-quality minification | Moment grid | Finite 64×64 magnification detail and up to 25 fetches |
 | Sharper fixed-cost ordinary text | Moment edge grid | Single-plane assumption fails on corners at extreme zoom |
 | Balanced fixed-cost moment reconstruction | Second-moment grid | Modest gain for one extra channel and more arithmetic |
+| Best fixed-cost analytic grid | Full-moment grid | Two texture fetches per cell and finite 64×64 base detail |
 | Maximum tiny/extreme accuracy | Analytic scanline strips | Detailed outlines can create many strips |
 | One sampled representation across minification and zoom | Combined SDF + SAT | Roughly 3× scalar-SDF VRAM |
 | Best exact box-filtered sampled result on sans/CJK | Summed Area Table | Four fetches and 4.25 MiB ordinary allocation |

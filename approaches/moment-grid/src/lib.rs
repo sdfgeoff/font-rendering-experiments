@@ -24,7 +24,7 @@ const LEVELS: usize = 7;
 struct Cell {
     coverage: f64,
     centroid: [f64; 2],
-    radial: f64,
+    second: [f64; 3],
 }
 
 impl Default for Cell {
@@ -32,7 +32,7 @@ impl Default for Cell {
         Self {
             coverage: 0.0,
             centroid: [0.5, 0.5],
-            radial: 0.0,
+            second: [0.0; 3],
         }
     }
 }
@@ -42,6 +42,7 @@ enum Reconstruction {
     Linear,
     Edge,
     Quadratic,
+    FullQuadratic,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -65,12 +66,13 @@ pub struct MomentGridRenderer {
     vao: glow::VertexArray,
     instance_buffer: glow::Buffer,
     texture: glow::Texture,
+    second_texture: Option<glow::Texture>,
     grids: HashMap<u16, GlyphGrid>,
     built_glyphs: HashSet<u16>,
     chains: Vec<Vec<Vec<Cell>>>,
     instances: Vec<Instance>,
     texture_bytes: usize,
-    second_moment: bool,
+    reconstruction: Reconstruction,
     ledger: ResourceLedger,
     prepare_micros: u128,
     timer: Mutex<GpuTimer>,
@@ -87,11 +89,16 @@ impl MomentGridRenderer {
         layout: &Layout,
         reconstruction: Reconstruction,
     ) -> Result<Self> {
-        let (program, vao, instance_buffer, texture) = unsafe {
+        let (program, vao, instance_buffer, texture, second_texture) = unsafe {
             let program = create_program(&gl, reconstruction)?;
             let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
             let instance_buffer = gl.create_buffer().map_err(anyhow::Error::msg)?;
             let texture = gl.create_texture().map_err(anyhow::Error::msg)?;
+            let second_texture = if reconstruction == Reconstruction::FullQuadratic {
+                Some(gl.create_texture().map_err(anyhow::Error::msg)?)
+            } else {
+                None
+            };
             gl.bind_vertex_array(Some(vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(instance_buffer));
             let stride = size_of::<Instance>() as i32;
@@ -123,7 +130,25 @@ impl MomentGridRenderer {
                 glow::TEXTURE_MAX_LEVEL,
                 (LEVELS - 1) as i32,
             );
-            (program, vao, instance_buffer, texture)
+            if let Some(second_texture) = second_texture {
+                gl.bind_texture(glow::TEXTURE_2D_ARRAY, Some(second_texture));
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D_ARRAY,
+                    glow::TEXTURE_MIN_FILTER,
+                    glow::NEAREST as i32,
+                );
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D_ARRAY,
+                    glow::TEXTURE_MAG_FILTER,
+                    glow::NEAREST as i32,
+                );
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D_ARRAY,
+                    glow::TEXTURE_MAX_LEVEL,
+                    (LEVELS - 1) as i32,
+                );
+            }
+            (program, vao, instance_buffer, texture, second_texture)
         };
         let mut renderer = Self {
             timer: Mutex::new(GpuTimer::new(gl.clone())),
@@ -132,12 +157,13 @@ impl MomentGridRenderer {
             vao,
             instance_buffer,
             texture,
+            second_texture,
             grids: HashMap::new(),
             built_glyphs: HashSet::new(),
             chains: Vec::new(),
             instances: Vec::new(),
             texture_bytes: 0,
-            second_moment: reconstruction == Reconstruction::Quadratic,
+            reconstruction,
             ledger: ResourceLedger::default(),
             prepare_micros: 0,
         };
@@ -179,8 +205,14 @@ impl MomentGridRenderer {
                 ];
                 let area = GlyphArea::from_store(&outlines, glyph_id);
                 let layer = self.chains.len();
-                self.chains
-                    .push(build_chain(&area, rect, self.second_moment));
+                self.chains.push(build_chain(
+                    &area,
+                    rect,
+                    matches!(
+                        self.reconstruction,
+                        Reconstruction::Quadratic | Reconstruction::FullQuadratic
+                    ),
+                ));
                 self.grids.insert(
                     glyph_id,
                     GlyphGrid {
@@ -210,7 +242,11 @@ impl MomentGridRenderer {
             self.gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
             for level in 0..LEVELS {
                 let size = GRID_SIZE >> level;
-                let channels = if self.second_moment { 4 } else { 3 };
+                let channels = if self.reconstruction == Reconstruction::Quadratic {
+                    4
+                } else {
+                    3
+                };
                 let mut bytes = vec![0_u8; size * size * layers * channels];
                 for (layer, chain) in self.chains.iter().enumerate() {
                     for (index, cell) in chain[level].iter().enumerate() {
@@ -218,15 +254,15 @@ impl MomentGridRenderer {
                         bytes[target] = quantize(cell.coverage);
                         bytes[target + 1] = quantize(cell.centroid[0]);
                         bytes[target + 2] = quantize(cell.centroid[1]);
-                        if self.second_moment {
-                            bytes[target + 3] = quantize(cell.radial * 2.0);
+                        if self.reconstruction == Reconstruction::Quadratic {
+                            bytes[target + 3] = quantize((cell.second[0] + cell.second[1]) * 2.0);
                         }
                     }
                 }
                 self.gl.tex_image_3d(
                     glow::TEXTURE_2D_ARRAY,
                     level as i32,
-                    if self.second_moment {
+                    if self.reconstruction == Reconstruction::Quadratic {
                         glow::RGBA8 as i32
                     } else {
                         glow::RGB8 as i32
@@ -235,7 +271,7 @@ impl MomentGridRenderer {
                     size as i32,
                     layers as i32,
                     0,
-                    if self.second_moment {
+                    if self.reconstruction == Reconstruction::Quadratic {
                         glow::RGBA
                     } else {
                         glow::RGB
@@ -244,6 +280,35 @@ impl MomentGridRenderer {
                     PixelUnpackData::Slice(Some(&bytes)),
                 );
                 self.texture_bytes += bytes.len();
+
+                if let Some(second_texture) = self.second_texture {
+                    let mut second_bytes = vec![0_u8; size * size * layers * 3];
+                    for (layer, chain) in self.chains.iter().enumerate() {
+                        for (index, cell) in chain[level].iter().enumerate() {
+                            let target = (layer * size * size + index) * 3;
+                            second_bytes[target] = quantize(cell.second[0] * 4.0);
+                            second_bytes[target + 1] = quantize(cell.second[1] * 4.0);
+                            second_bytes[target + 2] = quantize(cell.second[2] * 2.0 + 0.5);
+                        }
+                    }
+                    self.gl
+                        .bind_texture(glow::TEXTURE_2D_ARRAY, Some(second_texture));
+                    self.gl.tex_image_3d(
+                        glow::TEXTURE_2D_ARRAY,
+                        level as i32,
+                        glow::RGB8 as i32,
+                        size as i32,
+                        size as i32,
+                        layers as i32,
+                        0,
+                        glow::RGB,
+                        glow::UNSIGNED_BYTE,
+                        PixelUnpackData::Slice(Some(&second_bytes)),
+                    );
+                    self.texture_bytes += second_bytes.len();
+                    self.gl
+                        .bind_texture(glow::TEXTURE_2D_ARRAY, Some(self.texture));
+                }
             }
         }
         Ok(())
@@ -306,6 +371,14 @@ impl MomentGridRenderer {
             if let Some(location) = self.gl.get_uniform_location(self.program, "u_grid") {
                 self.gl.uniform_1_i32(Some(&location), 0);
             }
+            if let Some(second_texture) = self.second_texture {
+                self.gl.active_texture(glow::TEXTURE1);
+                self.gl
+                    .bind_texture(glow::TEXTURE_2D_ARRAY, Some(second_texture));
+                if let Some(location) = self.gl.get_uniform_location(self.program, "u_second") {
+                    self.gl.uniform_1_i32(Some(&location), 1);
+                }
+            }
             for (name, matrix) in [
                 ("u_view", &frame.camera.view),
                 ("u_projection", &frame.camera.projection),
@@ -317,6 +390,7 @@ impl MomentGridRenderer {
             }
             self.gl
                 .draw_arrays_instanced(glow::TRIANGLES, 0, 6, self.instances.len() as i32);
+            self.gl.active_texture(glow::TEXTURE0);
         }
         timer.end();
         FrameMetrics {
@@ -356,6 +430,9 @@ impl Drop for MomentGridRenderer {
             self.gl.delete_vertex_array(self.vao);
             self.gl.delete_buffer(self.instance_buffer);
             self.gl.delete_texture(self.texture);
+            if let Some(second_texture) = self.second_texture {
+                self.gl.delete_texture(second_texture);
+            }
         }
     }
 }
@@ -472,6 +549,62 @@ impl Renderer for SecondMomentGridRenderer {
     }
 }
 
+/// Reconstructs a general quadratic density from the full symmetric moment tensor.
+pub struct FullMomentGridRenderer(MomentGridRenderer);
+
+impl FullMomentGridRenderer {
+    pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Ok(Self(MomentGridRenderer::new_with_reconstruction(
+            gl,
+            font,
+            layout,
+            Reconstruction::FullQuadratic,
+        )?))
+    }
+
+    pub fn info() -> RendererInfo {
+        RendererInfo {
+            name: "Full-moment grid",
+            description: "Anisotropic quadratic density fitted to the exact second-moment tensor",
+            resolution_independent: false,
+        }
+    }
+
+    pub fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        self.0.prepare(font, layout)
+    }
+
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        self.0.update_scene(scene);
+    }
+
+    pub fn render(&self, viewport: [f32; 2]) -> FrameMetrics {
+        self.0.render(viewport)
+    }
+
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
+        self.0.render_frame(frame)
+    }
+}
+
+impl Renderer for FullMomentGridRenderer {
+    fn info(&self) -> RendererInfo {
+        Self::info()
+    }
+
+    fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        Self::prepare(self, font, layout)
+    }
+
+    fn update_scene(&mut self, scene: &GlyphScene) {
+        Self::update_scene(self, scene);
+    }
+
+    fn render(&mut self, frame: RenderFrame) -> FrameMetrics {
+        self.render_frame(frame)
+    }
+}
+
 fn build_chain(area: &GlyphArea, rect: [f64; 4], include_second: bool) -> Vec<Vec<Cell>> {
     let width = rect[2] - rect[0];
     let height = rect[3] - rect[1];
@@ -506,13 +639,17 @@ fn build_chain(area: &GlyphArea, rect: [f64; 4], include_second: bool) -> Vec<Ve
                 moments.xx - 2.0 * center[0] * moments.x + center[0].powi(2) * moments.area;
             let centered_yy =
                 moments.yy - 2.0 * center[1] * moments.y + center[1].powi(2) * moments.area;
-            let radial = (centered_xx / (bounds[2] - bounds[0]).powi(2)
-                + centered_yy / (bounds[3] - bounds[1]).powi(2))
-                / cell_area;
+            let centered_xy = moments.xy - center[0] * moments.y - center[1] * moments.x
+                + center[0] * center[1] * moments.area;
             base.push(Cell {
                 coverage,
                 centroid,
-                radial: radial.clamp(0.0, 0.5),
+                second: [
+                    (centered_xx / (bounds[2] - bounds[0]).powi(2) / cell_area).clamp(0.0, 0.25),
+                    (centered_yy / (bounds[3] - bounds[1]).powi(2) / cell_area).clamp(0.0, 0.25),
+                    (centered_xy / ((bounds[2] - bounds[0]) * (bounds[3] - bounds[1])) / cell_area)
+                        .clamp(-0.25, 0.25),
+                ],
             });
         }
     }
@@ -526,7 +663,7 @@ fn build_chain(area: &GlyphArea, rect: [f64; 4], include_second: bool) -> Vec<Ve
             for x in 0..size {
                 let mut energy = 0.0;
                 let mut first = [0.0; 2];
-                let mut radial = 0.0;
+                let mut second = [0.0; 3];
                 for quadrant in 0..4 {
                     let right = quadrant & 1;
                     let top = (quadrant >> 1) & 1;
@@ -536,10 +673,16 @@ fn build_chain(area: &GlyphArea, rect: [f64; 4], include_second: bool) -> Vec<Ve
                     first[1] += value.coverage * (0.5 * top as f64 + 0.5 * value.centroid[1]);
                     let sign_x = if right == 0 { -1.0 } else { 1.0 };
                     let sign_y = if top == 0 { -1.0 } else { 1.0 };
-                    radial += 0.25 * value.radial
+                    second[0] += 0.25 * value.second[0]
                         + 0.25 * sign_x * value.coverage * (value.centroid[0] - 0.5)
+                        + 0.0625 * value.coverage;
+                    second[1] += 0.25 * value.second[1]
                         + 0.25 * sign_y * value.coverage * (value.centroid[1] - 0.5)
-                        + 0.125 * value.coverage;
+                        + 0.0625 * value.coverage;
+                    second[2] += 0.25 * value.second[2]
+                        + 0.125 * sign_y * value.coverage * (value.centroid[0] - 0.5)
+                        + 0.125 * sign_x * value.coverage * (value.centroid[1] - 0.5)
+                        + 0.0625 * sign_x * sign_y * value.coverage;
                 }
                 parent[y * size + x] = Cell {
                     coverage: 0.25 * energy,
@@ -548,7 +691,7 @@ fn build_chain(area: &GlyphArea, rect: [f64; 4], include_second: bool) -> Vec<Ve
                     } else {
                         [0.5, 0.5]
                     },
-                    radial: 0.25 * radial,
+                    second: [0.25 * second[0], 0.25 * second[1], 0.25 * second[2]],
                 };
             }
         }
@@ -584,6 +727,9 @@ void main(){
 
 const FRAGMENT: &str = r#"#version 330 core
 uniform sampler2DArray u_grid;
+#ifdef FULL_SECOND_MOMENT
+uniform sampler2DArray u_second;
+#endif
 in vec2 v_uv;
 in vec4 v_color;
 flat in int v_layer;
@@ -639,6 +785,16 @@ float intersectionMoment(vec4 query,ivec2 cell,int dimension,int level){
     float curvature=90.0*(0.5*moments.w-moments.x/6.0);
     estimate+=curvature*radialIntegral;
 #endif
+#ifdef FULL_SECOND_MOMENT
+    vec3 encodedSecond=texelFetch(u_second,ivec3(cell,v_layer),level).rgb;
+    vec3 second=vec3(0.25*encodedSecond.xy,0.5*encodedSecond.z-0.25);
+    vec2 centeredLo=lo-vec2(0.5),centeredHi=hi-vec2(0.5);
+    vec2 secondIntegral=(centeredHi*centeredHi*centeredHi-centeredLo*centeredLo*centeredLo)/3.0;
+    vec2 quadraticIntegral=vec2(secondIntegral.x*span.y,secondIntegral.y*span.x)-area/12.0;
+    vec2 curvature=180.0*(second.xy-vec2(moments.x/12.0));
+    float crossCurvature=144.0*second.z;
+    estimate+=dot(curvature,quadraticIntegral)+crossCurvature*centeredIntegral.x*centeredIntegral.y;
+#endif
     return clamp(estimate,0.0,area)*extent.x*extent.y;
 #endif
 }
@@ -662,6 +818,7 @@ unsafe fn create_program(
             Reconstruction::Linear => "",
             Reconstruction::Edge => "\n#define EDGE_RECONSTRUCTION",
             Reconstruction::Quadratic => "\n#define SECOND_MOMENT",
+            Reconstruction::FullQuadratic => "\n#define FULL_SECOND_MOMENT",
         };
         let fragment = FRAGMENT.replacen(
             "#version 330 core",
@@ -713,6 +870,8 @@ mod tests {
         assert!((root.coverage - 0.25).abs() < 1.0e-9);
         assert!((root.centroid[0] - 0.5).abs() < 1.0e-9);
         assert!((root.centroid[1] - 0.5).abs() < 1.0e-9);
-        assert!((root.radial - 1.0 / 96.0).abs() < 1.0e-8);
+        assert!((root.second[0] - 1.0 / 192.0).abs() < 1.0e-8);
+        assert!((root.second[1] - 1.0 / 192.0).abs() < 1.0e-8);
+        assert!(root.second[2].abs() < 1.0e-8);
     }
 }

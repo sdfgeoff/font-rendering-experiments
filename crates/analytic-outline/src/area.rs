@@ -37,6 +37,7 @@ pub struct AreaMoments {
     pub y: f64,
     pub xx: f64,
     pub yy: f64,
+    pub xy: f64,
 }
 
 impl std::ops::AddAssign for AreaMoments {
@@ -46,6 +47,7 @@ impl std::ops::AddAssign for AreaMoments {
         self.y += rhs.y;
         self.xx += rhs.xx;
         self.yy += rhs.yy;
+        self.xy += rhs.xy;
     }
 }
 
@@ -59,6 +61,7 @@ impl std::ops::Sub for AreaMoments {
             y: self.y - rhs.y,
             xx: self.xx - rhs.xx,
             yy: self.yy - rhs.yy,
+            xy: self.xy - rhs.xy,
         }
     }
 }
@@ -116,7 +119,7 @@ impl GlyphArea {
         result
     }
 
-    /// Returns area, first moments, and exact axis-aligned second moments.
+    /// Returns area, first moments, and the exact symmetric second-moment tensor.
     pub fn covered_second_moments(&self, rect: [f64; 4]) -> AreaMoments {
         self.covered_moments_impl(rect, true)
     }
@@ -379,15 +382,17 @@ fn curve_moments_at(segment: Segment, t: f64, include_second: bool) -> AreaMomen
     let x_dy = multiply(&x, &dy);
     let x2_dy = multiply(&multiply(&x, &x), &dy);
     let yx_dy = multiply(&multiply(&y, &x), &dy);
-    let (xx, yy) = if include_second {
+    let (xx, yy, xy) = if include_second {
         let x3_dy = multiply(&multiply(&multiply(&x, &x), &x), &dy);
         let y2x_dy = multiply(&multiply(&multiply(&y, &y), &x), &dy);
+        let x2y_dy = multiply(&multiply(&multiply(&x, &x), &y), &dy);
         (
             integrate_polynomial(&x3_dy, t) / 3.0,
             integrate_polynomial(&y2x_dy, t),
+            0.5 * integrate_polynomial(&x2y_dy, t),
         )
     } else {
-        (0.0, 0.0)
+        (0.0, 0.0, 0.0)
     };
     AreaMoments {
         area: integrate_polynomial(&x_dy, t),
@@ -395,6 +400,7 @@ fn curve_moments_at(segment: Segment, t: f64, include_second: bool) -> AreaMomen
         y: integrate_polynomial(&yx_dy, t),
         xx,
         yy,
+        xy,
     }
 }
 
@@ -454,6 +460,11 @@ fn constant_boundary_moments(x: f64, y0: f64, y1: f64, include_second: bool) -> 
         },
         yy: if include_second {
             x * (y1.powi(3) - y0.powi(3)) / 3.0
+        } else {
+            0.0
+        },
+        xy: if include_second {
+            0.25 * x * x * (y1 * y1 - y0 * y0)
         } else {
             0.0
         },
@@ -538,6 +549,7 @@ mod tests {
         assert!((moments.y - 25.0 * 3.5).abs() < 1.0e-9);
         assert!((moments.xx - 25.0 * 67.0 / 3.0).abs() < 1.0e-9);
         assert!((moments.yy - 25.0 * 43.0 / 3.0).abs() < 1.0e-9);
+        assert!((moments.xy - 25.0 * 4.5 * 3.5).abs() < 1.0e-9);
     }
 
     #[test]
@@ -547,8 +559,12 @@ mod tests {
             Segment::line([10.0, 0.0], [0.0, 0.0]),
         ]);
         assert!((area.covered_area([-1.0, -1.0, 11.0, 6.0]) - 100.0 / 3.0).abs() < 1.0e-6);
-        let moments = area.covered_moments([-1.0, -1.0, 11.0, 6.0]);
+        let moments = area.covered_second_moments([-1.0, -1.0, 11.0, 6.0]);
         assert!((moments.x / moments.area - 5.0).abs() < 1.0e-6);
+        assert!((moments.y - 200.0 / 3.0).abs() < 1.0e-6);
+        assert!((moments.xx - 1000.0).abs() < 1.0e-6);
+        assert!((moments.yy - 4000.0 / 21.0).abs() < 1.0e-6);
+        assert!((moments.xy - 1000.0 / 3.0).abs() < 1.0e-6);
     }
 
     #[test]

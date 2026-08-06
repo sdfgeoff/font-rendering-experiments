@@ -17,6 +17,7 @@ use cubic_sdf_renderer::CubicSdfRenderer;
 use curvature_sdf_renderer::CurvatureSdfRenderer;
 use direct_outline_renderer::DirectOutlineRenderer;
 use exact_strip_renderer::ExactAreaStripRenderer;
+use full_moment_grid_renderer::FullMomentGridRenderer;
 use glow::{HasContext as _, PixelPackData};
 use glutin::{
     config::{ConfigTemplateBuilder, GlConfig as _},
@@ -120,6 +121,9 @@ fn main() -> Result<()> {
     let second_moment_grid = SecondMomentGridRenderer::new(gl.clone(), &font, &layout)?;
     let second_moment_grid_build = started.elapsed();
     let started = Instant::now();
+    let full_moment_grid = FullMomentGridRenderer::new(gl.clone(), &font, &layout)?;
+    let full_moment_grid_build = started.elapsed();
+    let started = Instant::now();
     let summed_area_table = SummedAreaTableRenderer::new(gl.clone(), &font, &layout)?;
     let sat_build = started.elapsed();
     let started = Instant::now();
@@ -210,6 +214,9 @@ fn main() -> Result<()> {
         }),
         benchmark(&gl, "Second-moment grid", || {
             second_moment_grid.render([WIDTH as f32, HEIGHT as f32])
+        }),
+        benchmark(&gl, "Full-moment grid", || {
+            full_moment_grid.render([WIDTH as f32, HEIGHT as f32])
         }),
         benchmark(&gl, "Summed Area Table", || {
             summed_area_table.render([WIDTH as f32, HEIGHT as f32])
@@ -352,6 +359,7 @@ fn main() -> Result<()> {
         ("Moment grid", moment_grid_build),
         ("Moment edge grid", moment_edge_grid_build),
         ("Second-moment grid", second_moment_grid_build),
+        ("Full-moment grid", full_moment_grid_build),
         ("Summed Area Table", sat_build),
         ("Tessellated mesh", mesh_build),
         ("Implicit quadratics", implicit_build),

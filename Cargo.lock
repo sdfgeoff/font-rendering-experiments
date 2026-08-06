@@ -892,6 +892,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "full-moment-grid-renderer"
+version = "0.1.0"
+dependencies = [
+ "moment-grid-renderer",
+]
+
+[[package]]
 name = "futures-core"
 version = "0.3.33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2700,6 +2707,7 @@ dependencies = [
  "egui_glow",
  "exact-strip-renderer",
  "fontdue",
+ "full-moment-grid-renderer",
  "glow",
  "glutin",
  "glutin-winit",
