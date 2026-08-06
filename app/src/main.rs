@@ -817,7 +817,7 @@ fn approach_summary(id: &str) -> &'static str {
             "Stores the original line and quadratic segments and searches them directly in each glyph-quad fragment. It is accurate and simple to prepare, but dense text makes the brute-force fragment loop expensive."
         }
         "exact-strips" => {
-            "Integrates the exact box-filtered area between quadratic scanline-strip boundaries for axis-aligned pixels. It splits at curve/pixel-edge intersections and uses closed-form contour integrals, with a screen-space sampled fallback for rotation and perspective."
+            "Integrates the box-filtered area between quadratic scanline-strip boundaries for arbitrary affine pixel footprints. It splits at curve/footprint-edge intersections and uses closed-form contour integrals, with a screen-space sampled fallback only for perspective."
         }
         "reference" => {
             "Evaluates the original line and quadratic outlines at an 8×8 subpixel grid, producing 64 exact non-zero-winding tests per output pixel. It is deliberately too expensive for production and serves as the visual and numerical ground truth for the other techniques."

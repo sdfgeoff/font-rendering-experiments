@@ -610,30 +610,16 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     validate_tiny_lod(&gl, &font);
     validate_tiny_quality_corpus(&gl);
     validate_reference_renderer(&gl);
+    validate_matched_reference_32x(&gl, &font);
+    validate_exact_strip_area(&gl);
+    validate_rotated_exact_strip_area(&gl);
     validate_direct_outline(&gl);
     validate_complex_cjk_ttf(&gl);
     validate_rough_decorative_ttf(&gl);
     validate_styled_font_lod(&gl);
 }
 
-#[test]
-fn gpu_reference_matches_cpu_at_32x() {
-    let (gl, _current_context, _surface) = create_offscreen_context();
-    unsafe {
-        gl.viewport(0, 0, WIDTH as i32, HEIGHT as i32);
-        gl.clear_color(0.0, 0.0, 0.0, 0.0);
-    }
-    let font = FontData::load(corpus_font("DejaVuSans.ttf"), 0).unwrap();
-    validate_matched_reference_32x(&gl, &font);
-}
-
-#[test]
-fn exact_strip_area_improves_on_sampled_strips() {
-    let (gl, _current_context, _surface) = create_offscreen_context();
-    unsafe {
-        gl.viewport(0, 0, WIDTH as i32, HEIGHT as i32);
-        gl.clear_color(0.0, 0.0, 0.0, 0.0);
-    }
+fn validate_exact_strip_area(gl: &Arc<glow::Context>) {
     for (font_name, sample, glyph_px) in [
         ("DejaVuSans.ttf", 'S', 8.0),
         ("DejaVuSans.ttf", 'S', 48.0),
@@ -656,11 +642,11 @@ fn exact_strip_area_improves_on_sampled_strips() {
         let cpu_grid = if font_name == "ipag.ttf" { 64 } else { 32 };
         let cpu = cpu_outline_sampled_glyph(&font, &glyph, cpu_grid);
         let exact = ExactAreaStripRenderer::new(gl.clone(), &font, &layout).unwrap();
-        let exact_pixels = render_and_read(&gl, || {
+        let exact_pixels = render_and_read(gl, || {
             exact.render([WIDTH as f32, HEIGHT as f32]);
         });
         let sampled = ScanlineStripRenderer::new(gl.clone(), &font, &layout).unwrap();
-        let sampled_pixels = render_and_read(&gl, || {
+        let sampled_pixels = render_and_read(gl, || {
             sampled.render([WIDTH as f32, HEIGHT as f32]);
         });
         let bounds = font
@@ -686,6 +672,72 @@ fn exact_strip_area_improves_on_sampled_strips() {
             "exact integration did not improve {font_name} {sample} at {glyph_px}px: exact {exact_mae:.6}, sampled {sampled_mae:.6}"
         );
     }
+}
+
+fn validate_rotated_exact_strip_area(gl: &Arc<glow::Context>) {
+    let font = FontData::load(corpus_font("DejaVuSans.ttf"), 0).unwrap();
+    let glyph_id = font.face().glyph_index('S').unwrap().0;
+    let glyph_px = 48.0;
+    let units = f32::from(font.summary().units_per_em);
+    let scale = glyph_px / units;
+    let (sin, cos) = 0.37_f32.sin_cos();
+    let scene_glyph = SceneGlyph {
+        glyph_id,
+        model: [
+            cos * scale,
+            sin * scale,
+            0.0,
+            0.0,
+            sin * scale,
+            -cos * scale,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            scale,
+            0.0,
+            180.25,
+            220.375,
+            0.0,
+            1.0,
+        ],
+        color: [1.0; 4],
+        order: 0,
+    };
+    let scene = GlyphScene {
+        glyphs: vec![scene_glyph],
+    };
+    let layout = Layout {
+        glyphs: vec![GlyphInstance {
+            glyph_id,
+            x: 180.25,
+            baseline_y: 220.375,
+            px: glyph_px,
+        }],
+        ..Layout::default()
+    };
+    let cpu = cpu_outline_sampled_scene_glyph(&font, &scene_glyph, 32);
+    let mut exact = ExactAreaStripRenderer::new(gl.clone(), &font, &layout).unwrap();
+    Renderer::update_scene(&mut exact, &scene);
+    let exact_pixels = render_and_read(gl, || {
+        exact.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    let mut sampled = ScanlineStripRenderer::new(gl.clone(), &font, &layout).unwrap();
+    Renderer::update_scene(&mut sampled, &scene);
+    let sampled_pixels = render_and_read(gl, || {
+        sampled.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    let exact_mae = alpha_edge_mean_absolute_difference(&exact_pixels, &cpu);
+    let sampled_mae = alpha_edge_mean_absolute_difference(&sampled_pixels, &cpu);
+    let exact_max = alpha_maximum_difference(&exact_pixels, &cpu);
+    let sampled_max = alpha_maximum_difference(&sampled_pixels, &cpu);
+    eprintln!(
+        "rotated exact/sample CPU32 edge MAE/max: {exact_mae:.6}/{exact_max}, {sampled_mae:.6}/{sampled_max}"
+    );
+    assert!(
+        exact_mae < sampled_mae && exact_mae < 0.3 && exact_max <= 3,
+        "rotated exact integration did not improve sampled strips: exact {exact_mae:.6}/{exact_max}, sampled {sampled_mae:.6}/{sampled_max}"
+    );
 }
 
 fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
@@ -2006,6 +2058,66 @@ fn cpu_outline_sampled_glyph(
             let alpha = (covered as f32 / sample_count as f32 * 255.0).round() as u8;
             let output_y = HEIGHT - 1 - screen_y;
             pixels[(output_y * WIDTH + screen_x) * 4 + 3] = alpha;
+        }
+    }
+    pixels
+}
+
+fn cpu_outline_sampled_scene_glyph(
+    font: &FontData,
+    glyph: &SceneGlyph,
+    sample_grid: usize,
+) -> Vec<u8> {
+    let outlines = OutlineStore::build(font, [glyph.glyph_id]);
+    let outline = outlines.glyphs[&glyph.glyph_id];
+    let segments =
+        &outlines.segments[outline.segment_start..outline.segment_start + outline.segment_count];
+    let a = glyph.model[0];
+    let b = glyph.model[1];
+    let c = glyph.model[4];
+    let d = glyph.model[5];
+    let tx = glyph.model[12];
+    let ty = glyph.model[13];
+    let determinant = a * d - b * c;
+    let bounds = outline.bounds;
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for point in [
+        [bounds[0], bounds[1]],
+        [bounds[0] + bounds[2], bounds[1]],
+        [bounds[0] + bounds[2], bounds[1] + bounds[3]],
+        [bounds[0], bounds[1] + bounds[3]],
+    ] {
+        let x = a * point[0] + c * point[1] + tx;
+        let y = b * point[0] + d * point[1] + ty;
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x);
+        max_y = max_y.max(y);
+    }
+    let first_x = (min_x - 2.0).floor().max(0.0) as usize;
+    let first_y = (min_y - 2.0).floor().max(0.0) as usize;
+    let last_x = (max_x + 2.0).ceil().min(WIDTH as f32) as usize;
+    let last_y = (max_y + 2.0).ceil().min(HEIGHT as f32) as usize;
+    let mut pixels = vec![0_u8; WIDTH * HEIGHT * 4];
+    for screen_y in first_y..last_y {
+        for screen_x in first_x..last_x {
+            let mut covered = 0_usize;
+            for sample_y in 0..sample_grid {
+                for sample_x in 0..sample_grid {
+                    let x = screen_x as f32 + (sample_x as f32 + 0.5) / sample_grid as f32 - tx;
+                    let y = screen_y as f32 + (sample_y as f32 + 0.5) / sample_grid as f32 - ty;
+                    let point = [
+                        (d * x - c * y) / determinant,
+                        (-b * x + a * y) / determinant,
+                    ];
+                    covered += usize::from(cpu_inside_outline(point, segments));
+                }
+            }
+            let alpha = (covered as f32 / (sample_grid * sample_grid) as f32 * 255.0).round() as u8;
+            pixels[((HEIGHT - 1 - screen_y) * WIDTH + screen_x) * 4 + 3] = alpha;
         }
     }
     pixels

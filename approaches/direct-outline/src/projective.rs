@@ -38,6 +38,7 @@ struct Instance {
 pub struct ProjectiveStripRenderer {
     gl: Arc<glow::Context>,
     program: glow::Program,
+    transformed_program: Option<glow::Program>,
     vao: glow::VertexArray,
     instance_buffer: glow::Buffer,
     strip_texture: glow::Texture,
@@ -49,12 +50,13 @@ pub struct ProjectiveStripRenderer {
     units_per_em: f32,
     ledger: ResourceLedger,
     prepare_micros: u128,
+    scene_axis_aligned: bool,
     timer: Mutex<GpuTimer>,
 }
 
 impl ProjectiveStripRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
-        Self::new_with_shaders(gl, font, layout, VERTEX, FRAGMENT, "projective-strip")
+        Self::new_with_shaders(gl, font, layout, VERTEX, FRAGMENT, None, "projective-strip")
     }
 
     fn new_with_shaders(
@@ -63,10 +65,16 @@ impl ProjectiveStripRenderer {
         layout: &Layout,
         vertex: &str,
         fragment: &str,
+        transformed_fragment: Option<&str>,
         shader_name: &str,
     ) -> Result<Self> {
-        let (program, vao, instance_buffer, strip_texture) = unsafe {
+        let (program, transformed_program, vao, instance_buffer, strip_texture) = unsafe {
             let program = create_program(&gl, vertex, fragment, shader_name)?;
+            let transformed_program = transformed_fragment
+                .map(|fragment| {
+                    create_program(&gl, vertex, fragment, &format!("{shader_name}-transformed"))
+                })
+                .transpose()?;
             let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
             let buffer = gl.create_buffer().map_err(anyhow::Error::msg)?;
             let texture = gl.create_texture().map_err(anyhow::Error::msg)?;
@@ -85,12 +93,13 @@ impl ProjectiveStripRenderer {
                 );
                 gl.vertex_attrib_divisor(location, 1);
             }
-            (program, vao, buffer, texture)
+            (program, transformed_program, vao, buffer, texture)
         };
         let mut result = Self {
             timer: Mutex::new(GpuTimer::new(gl.clone())),
             gl,
             program,
+            transformed_program,
             vao,
             instance_buffer,
             strip_texture,
@@ -102,6 +111,7 @@ impl ProjectiveStripRenderer {
             units_per_em: f32::from(font.summary().units_per_em),
             ledger: ResourceLedger::default(),
             prepare_micros: 0,
+            scene_axis_aligned: true,
         };
         result.prepare(font, layout)?;
         Ok(result)
@@ -153,6 +163,7 @@ impl ProjectiveStripRenderer {
     pub fn update_scene(&mut self, scene: &GlyphScene) {
         let started = Instant::now();
         self.instances.clear();
+        self.scene_axis_aligned = true;
         for glyph in &scene.glyphs {
             let Some(range) = self.ranges.get(&glyph.glyph_id).copied() else {
                 continue;
@@ -164,6 +175,7 @@ impl ProjectiveStripRenderer {
                 continue;
             };
             let expansion = self.units_per_em * 0.02;
+            self.scene_axis_aligned &= model_preserves_screen_axes(&glyph.model);
             self.instances.push(Instance {
                 bounds: [
                     bounds[0] - expansion,
@@ -290,25 +302,30 @@ impl ProjectiveStripRenderer {
         let started = Instant::now();
         let mut timer = self.timer.lock().expect("GPU timer lock poisoned");
         timer.begin();
+        let program = if self.scene_axis_aligned && camera_preserves_screen_axes(&frame.camera) {
+            self.program
+        } else {
+            self.transformed_program.unwrap_or(self.program)
+        };
         unsafe {
-            self.gl.use_program(Some(self.program));
+            self.gl.use_program(Some(program));
             self.gl.bind_vertex_array(Some(self.vao));
             self.gl.active_texture(glow::TEXTURE0);
             self.gl
                 .bind_texture(glow::TEXTURE_2D, Some(self.strip_texture));
-            if let Some(location) = self.gl.get_uniform_location(self.program, "u_strips") {
+            if let Some(location) = self.gl.get_uniform_location(program, "u_strips") {
                 self.gl.uniform_1_i32(Some(&location), 0);
             }
             for (name, matrix) in [
                 ("u_view", &frame.camera.view),
                 ("u_projection", &frame.camera.projection),
             ] {
-                if let Some(location) = self.gl.get_uniform_location(self.program, name) {
+                if let Some(location) = self.gl.get_uniform_location(program, name) {
                     self.gl
                         .uniform_matrix_4_f32_slice(Some(&location), false, matrix);
                 }
             }
-            if let Some(location) = self.gl.get_uniform_location(self.program, "u_viewport") {
+            if let Some(location) = self.gl.get_uniform_location(program, "u_viewport") {
                 self.gl.uniform_2_f32(
                     Some(&location),
                     frame.viewport_px[0].max(1) as f32,
@@ -339,6 +356,9 @@ impl Drop for ProjectiveStripRenderer {
     fn drop(&mut self) {
         unsafe {
             self.gl.delete_program(self.program);
+            if let Some(program) = self.transformed_program {
+                self.gl.delete_program(program);
+            }
             self.gl.delete_vertex_array(self.vao);
             self.gl.delete_buffer(self.instance_buffer);
             self.gl.delete_texture(self.strip_texture);
@@ -361,16 +381,54 @@ impl Renderer for ProjectiveStripRenderer {
     }
 }
 
+fn model_preserves_screen_axes(model: &[f32; 16]) -> bool {
+    const EPSILON: f32 = 1.0e-7;
+    [model[1], model[2], model[3], model[4], model[6], model[7]]
+        .iter()
+        .all(|value| value.abs() < EPSILON)
+}
+
+fn camera_preserves_screen_axes(camera: &text_render_core::Camera) -> bool {
+    const EPSILON: f32 = 1.0e-7;
+    let view_projection = multiply_matrices(camera.projection, camera.view);
+    [
+        view_projection[1],
+        view_projection[3],
+        view_projection[4],
+        view_projection[7],
+    ]
+    .iter()
+    .all(|value| value.abs() < EPSILON)
+}
+
+fn multiply_matrices(a: [f32; 16], b: [f32; 16]) -> [f32; 16] {
+    let mut result = [0.0; 16];
+    for column in 0..4 {
+        for row in 0..4 {
+            for k in 0..4 {
+                result[column * 4 + row] += a[k * 4 + row] * b[column * 4 + k];
+            }
+        }
+    }
+    result
+}
+
 pub struct ExactAreaStripRenderer(ProjectiveStripRenderer);
 
 impl ExactAreaStripRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        let box_fragment = EXACT_AREA_FRAGMENT.replacen(
+            "#version 330 core",
+            "#version 330 core\n#define BOX_ONLY",
+            1,
+        );
         Ok(Self(ProjectiveStripRenderer::new_with_shaders(
             gl,
             font,
             layout,
             EXACT_AREA_VERTEX,
-            EXACT_AREA_FRAGMENT,
+            &box_fragment,
+            Some(EXACT_AREA_FRAGMENT),
             "exact-area-strip",
         )?))
     }
@@ -378,7 +436,7 @@ impl ExactAreaStripRenderer {
     pub fn info() -> RendererInfo {
         RendererInfo {
             name: "Exact strip area",
-            description: "Closed-form box coverage for axis-aligned curve strips; transformed fallback",
+            description: "Closed-form coverage for affine curve strips; perspective fallback",
             resolution_independent: true,
         }
     }
@@ -412,15 +470,7 @@ fn identity() -> [f32; 16] {
 
 #[cfg(test)]
 fn multiply(a: [f32; 16], b: [f32; 16]) -> [f32; 16] {
-    let mut result = [0.0; 16];
-    for column in 0..4 {
-        for row in 0..4 {
-            for k in 0..4 {
-                result[column * 4 + row] += a[k * 4 + row] * b[column * 4 + k];
-            }
-        }
-    }
-    result
+    multiply_matrices(a, b)
 }
 
 #[cfg(test)]
@@ -544,6 +594,7 @@ out vec2 v_font_pos;
 out vec4 v_color;
 flat out int v_strip_start;
 flat out int v_strip_count;
+flat out float v_affine;
 void main(){
     const vec2 corners[6]=vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
     vec2 corner=corners[gl_VertexID];
@@ -552,6 +603,7 @@ void main(){
     v_strip_count=int(i_strip_range.y+0.5);
     mat4 model=mat4(i_model0,i_model1,i_model2,i_model3);
     mat4 mvp=u_projection*u_view*model;
+    v_affine=float(length(vec2(mvp[0].w,mvp[1].w))<1e-7);
     vec4 clip=mvp*vec4(base,0.0,1.0);
     vec4 clipX=mvp*vec4(base+vec2(1.0,0.0),0.0,1.0);
     vec4 clipY=mvp*vec4(base+vec2(0.0,1.0),0.0,1.0);
@@ -610,6 +662,7 @@ in vec2 v_font_pos;
 in vec4 v_color;
 flat in int v_strip_start;
 flat in int v_strip_count;
+flat in float v_affine;
 out vec4 color;
 vec4 loadTexel(int n){int width=textureSize(u_strips,0).x;return texelFetch(u_strips,ivec2(n%width,n/width),0);}
 vec2 curvePoint(vec4 q0,vec4 q1,float t){
@@ -684,6 +737,54 @@ float stripArea(vec4 l0,vec4 l1,vec4 r0,vec4 r1,float y0,float y1,float x0,float
     }
     return area;
 }
+#ifndef BOX_ONLY
+vec2 edgeLine(vec2 a,vec2 b){float m=(b.x-a.x)/(b.y-a.y);return vec2(m,a.x-m*a.y);}
+float lineX(vec2 line,float y){return line.x*y+line.y;}
+float lineIntegral(vec2 line,float y0,float y1){return 0.5*line.x*(y1*y1-y0*y0)+line.y*(y1-y0);}
+void pixelLines(vec2 c0,vec2 c1,vec2 c2,vec2 c3,float y,out vec2 left,out vec2 right){
+    vec2 corners[4]=vec2[4](c0,c1,c2,c3);float leftX=1e30,rightX=-1e30;left=vec2(0);right=vec2(0);
+    for(int i=0;i<4;i++){vec2 a=corners[i],b=corners[(i+1)%4];if((a.y>y)==(b.y>y))continue;vec2 line=edgeLine(a,b);float x=lineX(line,y);
+        if(x<leftX){leftX=x;left=line;}if(x>rightX){rightX=x;right=line;}
+    }
+}
+void addLineRoots(vec4 q0,vec4 q1,vec2 line,float y0,float y1,inout float cuts[10],inout int count){
+    vec2 p0=q0.xy,p1=q0.zw,p2=q1.xy;
+    float z0=p0.x-line.x*p0.y-line.y,z2=p2.x-line.x*p2.y-line.y;
+    if(q1.z<0.5){float denominator=z2-z0;if(abs(denominator)>1e-7){float t=-z0/denominator;if(t>0.0&&t<1.0)addCut(curvePoint(q0,q1,t).y,y0,y1,cuts,count);}return;}
+    float z1=p1.x-line.x*p1.y-line.y,a=z0-2.0*z1+z2,b=2.0*(z1-z0),c=z0;
+    if(abs(a)<1e-7){if(abs(b)>1e-7){float t=-c/b;if(t>0.0&&t<1.0)addCut(curvePoint(q0,q1,t).y,y0,y1,cuts,count);}return;}
+    float discriminant=b*b-4.0*a*c;if(discriminant<0.0)return;float root=sqrt(discriminant),t0=(-b-root)/(2.0*a),t1=(-b+root)/(2.0*a);
+    if(t0>0.0&&t0<1.0)addCut(curvePoint(q0,q1,t0).y,y0,y1,cuts,count);if(t1>0.0&&t1<1.0)addCut(curvePoint(q0,q1,t1).y,y0,y1,cuts,count);
+}
+float clampedSlantedIntegral(vec4 q0,vec4 q1,float y0,float y1,vec2 left,vec2 right){
+    float y=0.5*(y0+y1),x=curveX(q0,q1,y);if(x<=lineX(left,y))return lineIntegral(left,y0,y1);if(x>=lineX(right,y))return lineIntegral(right,y0,y1);return integralXdy(q0,q1,y0,y1);
+}
+float slantedStripArea(vec4 l0,vec4 l1,vec4 r0,vec4 r1,float y0,float y1,vec2 leftEdge,vec2 rightEdge){
+    float cuts[10];int count=2;cuts[0]=y0;cuts[1]=y1;
+    addLineRoots(l0,l1,leftEdge,y0,y1,cuts,count);addLineRoots(l0,l1,rightEdge,y0,y1,cuts,count);
+    addLineRoots(r0,r1,leftEdge,y0,y1,cuts,count);addLineRoots(r0,r1,rightEdge,y0,y1,cuts,count);
+    for(int i=1;i<10;i++){if(i>=count)break;float value=cuts[i];int j=i-1;for(;j>=0;j--){if(cuts[j]<=value)break;cuts[j+1]=cuts[j];}cuts[j+1]=value;}
+    float area=0.0;for(int i=0;i<9;i++){if(i+1>=count)break;float ya=cuts[i],yb=cuts[i+1],ym=0.5*(ya+yb);vec4 left0=l0,left1=l1,right0=r0,right1=r1;
+        if(curveX(left0,left1,ym)>curveX(right0,right1,ym)){left0=r0;left1=r1;right0=l0;right1=l1;}
+        area+=max(clampedSlantedIntegral(right0,right1,ya,yb,leftEdge,rightEdge)-clampedSlantedIntegral(left0,left1,ya,yb,leftEdge,rightEdge),0.0);
+    }return area;
+}
+float affineCoverage(vec2 center,vec2 dx,vec2 dy){
+    vec2 c0=center-0.5*dx-0.5*dy,c1=center+0.5*dx-0.5*dy,c2=center+0.5*dx+0.5*dy,c3=center-0.5*dx+0.5*dy;
+    float pixelArea=abs(dx.x*dy.y-dx.y*dy.x),area=0.0;
+    float pixelMinY=min(min(c0.y,c1.y),min(c2.y,c3.y)),pixelMaxY=max(max(c0.y,c1.y),max(c2.y,c3.y));
+    float pixelMinX=min(min(c0.x,c1.x),min(c2.x,c3.x)),pixelMaxX=max(max(c0.x,c1.x),max(c2.x,c3.x));
+    for(int i=0;i<v_strip_count;i++){int base=(v_strip_start+i)*5;vec4 bounds=loadTexel(base+4);float y0=max(pixelMinY,bounds.x),y1=min(pixelMaxY,bounds.y);
+        if(y0>=y1||pixelMaxX<=bounds.z||pixelMinX>=bounds.w)continue;float bands[10];int bandCount=2;bands[0]=y0;bands[1]=y1;
+        addCut(c0.y,y0,y1,bands,bandCount);addCut(c1.y,y0,y1,bands,bandCount);addCut(c2.y,y0,y1,bands,bandCount);addCut(c3.y,y0,y1,bands,bandCount);
+        for(int k=1;k<10;k++){if(k>=bandCount)break;float value=bands[k];int j=k-1;for(;j>=0;j--){if(bands[j]<=value)break;bands[j+1]=bands[j];}bands[j+1]=value;}
+        vec4 l0=loadTexel(base),l1=loadTexel(base+1),r0=loadTexel(base+2),r1=loadTexel(base+3);
+        for(int k=0;k<5;k++){if(k+1>=bandCount)break;float ya=bands[k],yb=bands[k+1];vec2 leftEdge,rightEdge;pixelLines(c0,c1,c2,c3,0.5*(ya+yb),leftEdge,rightEdge);
+            area+=slantedStripArea(l0,l1,r0,r1,ya,yb,leftEdge,rightEdge);
+        }
+    }return clamp(area/max(pixelArea,1e-12),0.0,1.0);
+}
+#endif
 float exactCoverage(vec2 center,vec2 dx,vec2 dy){
     float xRadius=0.5*abs(dx.x),yRadius=0.5*abs(dy.y);
     float x0=center.x-xRadius,x1=center.x+xRadius,y0=center.y-yRadius,y1=center.y+yRadius;
@@ -696,6 +797,7 @@ float exactCoverage(vec2 center,vec2 dx,vec2 dy){
     }
     return clamp(area/max(abs(dx.x*dy.y),1e-12),0.0,1.0);
 }
+#ifndef BOX_ONLY
 float sampledInside(vec2 p){
     float inside=0.0;
     for(int i=0;i<v_strip_count;i++){
@@ -707,11 +809,17 @@ float sampledInside(vec2 p){
     }
     return inside;
 }
+#endif
 void main(){
     vec2 dx=dFdx(v_font_pos),dy=dFdy(v_font_pos);float alpha=0.0;
+#ifdef BOX_ONLY
+    alpha=exactCoverage(v_font_pos,dx,dy);
+#else
     bool axisAligned=abs(dx.y)<=max(abs(dx.x),1e-6)*1e-4&&abs(dy.x)<=max(abs(dy.y),1e-6)*1e-4;
     if(axisAligned)alpha=exactCoverage(v_font_pos,dx,dy);
+    else if(v_affine>0.5)alpha=affineCoverage(v_font_pos,dx,dy);
     else for(int y=0;y<4;y++)for(int x=0;x<4;x++){vec2 offset=(vec2(x,y)+vec2(0.5))/4.0-vec2(0.5);alpha+=sampledInside(v_font_pos+dx*offset.x+dy*offset.y)/16.0;}
+#endif
     alpha*=v_color.a;color=vec4(v_color.rgb*alpha,alpha);
 }"#;
 
@@ -766,5 +874,30 @@ mod tests {
         assert_eq!(view[14], -4.0);
         assert_eq!(projection[11], -1.0);
         assert_eq!(projection[15], 0.0);
+    }
+
+    #[test]
+    fn shader_variant_selection_distinguishes_rotated_footprints() {
+        assert!(model_preserves_screen_axes(&identity()));
+        assert!(!model_preserves_screen_axes(&rotation_z(0.37)));
+        assert!(camera_preserves_screen_axes(&orthographic_camera([
+            800, 600
+        ])));
+
+        let (model, _, _) = scene_matrices(
+            LayoutTransform::Perspective3D {
+                pitch_radians: -0.3,
+                yaw_radians: 0.5,
+            },
+            [400.0, 200.0],
+            [800.0, 600.0],
+        );
+        assert!(!model_preserves_screen_axes(&model));
+
+        let orthographic = orthographic_camera([800, 600]);
+        assert!(!camera_preserves_screen_axes(&text_render_core::Camera {
+            view: rotation_z(0.2),
+            projection: orthographic.projection,
+        }));
     }
 }
