@@ -47,6 +47,7 @@ See [test-fonts/](test-fonts/) for the redistributable font corpus, including ro
 33. `approaches/packed-moment-grid`: packs all six full-moment channels into one `RGB16UI` texel. It preserves the anisotropic quadratic reconstruction while replacing two texture fetches with one fetch and integer unpacking.
 34. `approaches/cubic-moment-grid`: stores all ten exact area moments through degree three. A complete cubic Legendre density remains closed-form integrable over the pixel footprint while retaining fixed 5×5 work.
 35. `approaches/spectral-glyph`: stores a compact half-plane of complex Fourier area coefficients per glyph. Derivative-aware sinc filtering reconstructs average pixel energy directly for affine pixel footprints without a spatial atlas.
+36. `approaches/low-rank-integral`: factorizes exact 64×64 coverage into eight separable components whose one-dimensional prefixes integrate pixel boxes with eight packed texture reads.
 
 The comparison shell loads one TTF face, lays out realistic text, initializes a `glow` OpenGL context, and submits the same scene to every renderer through `GlyphScene`. Each glyph carries its ID, full 4×4 model transform, premultiplied-compatible RGBA colour, and ordering. A shared `RenderFrame` supplies the camera view/projection matrices and viewport. Techniques own font resources, geometry, shaders, and draw submission; the bench owns layout, scene animation, the framebuffer, depth testing, and common blending.
 

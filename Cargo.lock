@@ -1519,6 +1519,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0ceec5bc11778974d1bcb055b18002eba7f4b3518b6a0081b3af5f21666da9ad"
 
 [[package]]
+name = "low-rank-integral-renderer"
+version = "0.1.0"
+dependencies = [
+ "analytic-outline",
+ "anyhow",
+ "bytemuck",
+ "gl-timer",
+ "glow",
+ "text-render-core",
+]
+
+[[package]]
 name = "lyon_geom"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2751,6 +2763,7 @@ dependencies = [
  "implicit-quadrature-renderer",
  "interval-strip-renderer",
  "lod-renderer",
+ "low-rank-integral-renderer",
  "mesh-renderer",
  "moment-area-tree-renderer",
  "moment-edge-grid-renderer",

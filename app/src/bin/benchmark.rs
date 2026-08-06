@@ -33,6 +33,7 @@ use implicit_quadratic_renderer::ImplicitQuadraticRenderer;
 use implicit_quadrature_renderer::QuadratureImplicitRenderer;
 use interval_strip_renderer::IntervalStripRenderer;
 use lod_renderer::LodRenderer;
+use low_rank_integral_renderer::LowRankIntegralRenderer;
 use mesh_renderer::MeshRenderer;
 use moment_area_tree_renderer::MomentAreaTreeRenderer;
 use moment_edge_grid_renderer::MomentEdgeGridRenderer;
@@ -141,6 +142,9 @@ fn main() -> Result<()> {
     let spectral_glyph = SpectralGlyphRenderer::new(gl.clone(), &font, &layout)?;
     let spectral_glyph_build = started.elapsed();
     let started = Instant::now();
+    let low_rank_integral = LowRankIntegralRenderer::new(gl.clone(), &font, &layout)?;
+    let low_rank_integral_build = started.elapsed();
+    let started = Instant::now();
     let summed_area_table = SummedAreaTableRenderer::new(gl.clone(), &font, &layout)?;
     let sat_build = started.elapsed();
     let started = Instant::now();
@@ -246,6 +250,9 @@ fn main() -> Result<()> {
         }),
         benchmark(&gl, "Spectral glyph", || {
             spectral_glyph.render([WIDTH as f32, HEIGHT as f32])
+        }),
+        benchmark(&gl, "Low-rank integral", || {
+            low_rank_integral.render([WIDTH as f32, HEIGHT as f32])
         }),
         benchmark(&gl, "Summed Area Table", || {
             summed_area_table.render([WIDTH as f32, HEIGHT as f32])
@@ -395,6 +402,7 @@ fn main() -> Result<()> {
         ("Packed full-moment grid", packed_moment_grid_build),
         ("Cubic-moment grid", cubic_moment_grid_build),
         ("Spectral glyph", spectral_glyph_build),
+        ("Low-rank integral", low_rank_integral_build),
         ("Summed Area Table", sat_build),
         ("Tessellated mesh", mesh_build),
         ("Implicit quadratics", implicit_build),
@@ -528,9 +536,16 @@ fn benchmark_focused(
     let run_full_moment = focused.split(',').any(|name| name == "full-moment-grid");
     let run_cubic_moment = focused.split(',').any(|name| name == "cubic-moment-grid");
     let run_spectral = focused.split(',').any(|name| name == "spectral-glyph");
-    if !run_exact && !run_interval && !run_full_moment && !run_cubic_moment && !run_spectral {
+    let run_low_rank = focused.split(',').any(|name| name == "low-rank-integral");
+    if !run_exact
+        && !run_interval
+        && !run_full_moment
+        && !run_cubic_moment
+        && !run_spectral
+        && !run_low_rank
+    {
         bail!(
-            "focused benchmark supports exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, and spectral-glyph"
+            "focused benchmark supports exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, spectral-glyph, and low-rank-integral"
         );
     }
     println!("Font: {} ({})", font.summary().family, font_path.display());
@@ -606,6 +621,22 @@ fn benchmark_focused(
         let renderer = SpectralGlyphRenderer::new(gl.clone(), font, layout)?;
         let build = started.elapsed();
         let result = benchmark(gl, "Spectral glyph", || {
+            renderer.render([WIDTH as f32, HEIGHT as f32])
+        });
+        println!(
+            "| {} | {:.3} ms | {:.3} ms | {:.1} KiB | {:.3} ms |",
+            result.name,
+            millis(result.gpu_p50),
+            millis(result.gpu_p95),
+            result.metrics.gpu_bytes as f64 / 1024.0,
+            millis(build)
+        );
+    }
+    if run_low_rank {
+        let started = Instant::now();
+        let renderer = LowRankIntegralRenderer::new(gl.clone(), font, layout)?;
+        let build = started.elapsed();
+        let result = benchmark(gl, "Low-rank integral", || {
             renderer.render([WIDTH as f32, HEIGHT as f32])
         });
         println!(

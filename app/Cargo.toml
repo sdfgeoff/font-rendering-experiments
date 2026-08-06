@@ -33,6 +33,7 @@ interval-strip-renderer = { path = "../approaches/interval-strips" }
 outline-bvh-renderer = { path = "../approaches/outline-bvh" }
 summed-area-table-renderer = { path = "../approaches/summed-area-table" }
 lod-renderer = { path = "../approaches/lod" }
+low-rank-integral-renderer = { path = "../approaches/low-rank-integral" }
 mesh-renderer = { path = "../approaches/mesh" }
 moment-area-tree-renderer = { path = "../approaches/moment-area-tree" }
 moment-edge-grid-renderer = { path = "../approaches/moment-edge-grid" }
