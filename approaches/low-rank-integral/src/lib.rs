@@ -8,7 +8,7 @@ use std::{
 };
 
 use analytic_outline::{GlyphArea, OutlineStore};
-use anyhow::{Result, bail};
+use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use gl_timer::GpuTimer;
 use glow::{HasContext as _, PixelUnpackData};
@@ -470,61 +470,30 @@ fn build_factors(area: &GlyphArea, rect: [f64; 4]) -> Factors {
     result
 }
 
-const VERTEX: &str = r#"#version 330 core
-layout(location=0) in vec4 i_bounds;layout(location=1) in vec4 i_metadata;
-layout(location=2) in vec4 i_model0;layout(location=3) in vec4 i_model1;
-layout(location=4) in vec4 i_model2;layout(location=5) in vec4 i_model3;
-layout(location=6) in vec4 i_color;uniform mat4 u_view;uniform mat4 u_projection;
-out vec2 v_uv;out vec4 v_color;flat out int v_layer;
-const vec2 C[6]=vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
-void main(){vec2 c=C[gl_VertexID];vec2 p=i_bounds.xy+c*i_bounds.zw;
-mat4 m=mat4(i_model0,i_model1,i_model2,i_model3);gl_Position=u_projection*u_view*m*vec4(p,0,1);
-v_uv=c;v_color=i_color;v_layer=int(i_metadata.x+0.5);}"#;
+const VERTEX: &str = include_str!("../shaders/low-rank.vert");
 
-const FRAGMENT: &str = r#"#version 330 core
-uniform sampler2DArray u_low;uniform sampler2DArray u_high;
-in vec2 v_uv;in vec4 v_color;flat in int v_layer;out vec4 color;
-vec4 prefix(sampler2DArray source,float coordinate,float axis){
-    float s=(clamp(coordinate,0.0,1.0)*64.0+0.5)/65.0;
-    return texture(source,vec3(s,axis,v_layer));
-}
-void main(){
-    vec2 extent=abs(dFdx(v_uv))+abs(dFdy(v_uv));
-    vec2 lo=v_uv-0.5*extent,hi=v_uv+0.5*extent;
-    vec4 lx=prefix(u_low,hi.x,0.25)-prefix(u_low,lo.x,0.25);
-    vec4 ly=prefix(u_low,hi.y,0.75)-prefix(u_low,lo.y,0.75);
-    vec4 hx=prefix(u_high,hi.x,0.25)-prefix(u_high,lo.x,0.25);
-    vec4 hy=prefix(u_high,hi.y,0.75)-prefix(u_high,lo.y,0.75);
-    float alpha=clamp((dot(lx,ly)+dot(hx,hy))/max(extent.x*extent.y,1e-12),0.0,1.0)*v_color.a;
-    color=vec4(v_color.rgb*alpha,alpha);
-}"#;
+const FRAGMENT: &str = include_str!("../shaders/low-rank.frag");
 
 unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
     unsafe {
-        let program = gl.create_program().map_err(anyhow::Error::msg)?;
-        for (kind, source) in [
-            (glow::VERTEX_SHADER, VERTEX),
-            (glow::FRAGMENT_SHADER, FRAGMENT),
-        ] {
-            let shader = gl.create_shader(kind).map_err(anyhow::Error::msg)?;
-            gl.shader_source(shader, source);
-            gl.compile_shader(shader);
-            if !gl.get_shader_compile_status(shader) {
-                let log = gl.get_shader_info_log(shader);
-                gl.delete_shader(shader);
-                gl.delete_program(program);
-                bail!("low-rank integral shader compilation failed: {log}");
-            }
-            gl.attach_shader(program, shader);
-            gl.delete_shader(shader);
-        }
-        gl.link_program(program);
-        if !gl.get_program_link_status(program) {
-            let log = gl.get_program_info_log(program);
-            gl.delete_program(program);
-            bail!("low-rank integral shader link failed: {log}");
-        }
-        Ok(program)
+        gl_shader::create_program(
+            gl,
+            "low-rank integral",
+            &[
+                gl_shader::ShaderSource::new(
+                    glow::VERTEX_SHADER,
+                    "vertex",
+                    "approaches/low-rank-integral/shaders/low-rank.vert",
+                    VERTEX,
+                ),
+                gl_shader::ShaderSource::new(
+                    glow::FRAGMENT_SHADER,
+                    "fragment",
+                    "approaches/low-rank-integral/shaders/low-rank.frag",
+                    FRAGMENT,
+                ),
+            ],
+        )
     }
 }
 

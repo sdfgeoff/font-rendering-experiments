@@ -11,4 +11,5 @@ anyhow.workspace = true
 bytemuck.workspace = true
 gl-timer = { path = "../../crates/gl-timer" }
 glow.workspace = true
+gl-shader.workspace = true
 text-render-core = { path = "../../crates/text-render-core" }

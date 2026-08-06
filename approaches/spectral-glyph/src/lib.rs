@@ -9,7 +9,7 @@ use std::{
 };
 
 use analytic_outline::{GlyphArea, OutlineStore};
-use anyhow::{Result, bail};
+use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use gl_timer::GpuTimer;
 use glow::{HasContext as _, PixelUnpackData};
@@ -582,123 +582,45 @@ fn frequency_roots(frequency: i32) -> Vec<[f64; 2]> {
         .collect()
 }
 
-const VERTEX: &str = r#"#version 330 core
-layout(location=0) in vec4 i_bounds;
-layout(location=1) in vec4 i_metadata;
-layout(location=2) in vec4 i_model0;
-layout(location=3) in vec4 i_model1;
-layout(location=4) in vec4 i_model2;
-layout(location=5) in vec4 i_model3;
-layout(location=6) in vec4 i_color;
-uniform mat4 u_view;
-uniform mat4 u_projection;
-out vec2 v_uv;
-out vec4 v_color;
-flat out int v_row;
-const vec2 CORNERS[6]=vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
-void main(){
-    vec2 corner=CORNERS[gl_VertexID];
-    vec2 point=i_bounds.xy+corner*i_bounds.zw;
-    mat4 model=mat4(i_model0,i_model1,i_model2,i_model3);
-    gl_Position=u_projection*u_view*model*vec4(point,0.0,1.0);
-    v_uv=corner;v_color=i_color;v_row=int(i_metadata.x+0.5);
-}"#;
+const VERTEX: &str = include_str!("../shaders/spectral.vert");
 
-const FRAGMENT: &str = r#"#version 330 core
-uniform sampler2D u_coefficients;
-in vec2 v_uv;
-in vec4 v_color;
-flat in int v_row;
-out vec4 color;
-const int MAX_FREQUENCY=6;
-const int MODE_COUNT=84;
-const float PI=3.14159265358979323846;
-float sincPi(float x){
-    float a=PI*x;
-    return abs(a)<1e-5?1.0:sin(a)/a;
-}
-ivec2 frequency(int index){
-    if(index<MAX_FREQUENCY)return ivec2(index+1,0);
-    int value=index-MAX_FREQUENCY;
-    return ivec2(value%(2*MAX_FREQUENCY+1)-MAX_FREQUENCY,value/(2*MAX_FREQUENCY+1)+1);
-}
-void main(){
-    vec2 dx=dFdx(v_uv),dy=dFdy(v_uv);
-    float alpha=texelFetch(u_coefficients,ivec2(0,v_row),0).x;
-    for(int index=0;index<MODE_COUNT;index++){
-        vec2 wave=vec2(frequency(index));
-        vec2 coefficient=texelFetch(u_coefficients,ivec2(index+1,v_row),0).xy;
-        float footprint=sincPi(dot(wave,dx))*sincPi(dot(wave,dy));
-        float phase=2.0*PI*dot(wave,v_uv);
-        alpha+=2.0*footprint*(coefficient.x*cos(phase)-coefficient.y*sin(phase));
-    }
-    alpha=clamp(alpha,0.0,1.0)*v_color.a;
-    color=vec4(v_color.rgb*alpha,alpha);
-}"#;
+const FRAGMENT: &str = include_str!("../shaders/fourier.frag");
 
-const LEGENDRE_FRAGMENT: &str = r#"#version 330 core
-uniform sampler2D u_coefficients;
-in vec2 v_uv;
-in vec4 v_color;
-flat in int v_row;
-out vec4 color;
-const int DEGREE=17;
-void legendre(float x,out float values[19]){
-    float t=2.0*x-1.0;values[0]=1.0;values[1]=t;
-    for(int n=1;n<=DEGREE;n++)values[n+1]=(float(2*n+1)*t*values[n]-float(n)*values[n-1])/float(n+1);
-}
-void averagedBasis(float lo,float hi,float fullExtent,out float values[18]){
-    float atLo[19],atHi[19];legendre(lo,atLo);legendre(hi,atHi);
-    float denominator=max(fullExtent,1e-9);values[0]=(hi-lo)/denominator;
-    for(int n=1;n<=DEGREE;n++)values[n]=(atHi[n+1]-atHi[n-1]-atLo[n+1]+atLo[n-1])/(2.0*float(2*n+1)*denominator);
-}
-void main(){
-    vec2 footprint=abs(dFdx(v_uv))+abs(dFdy(v_uv));
-    vec2 lo=max(v_uv-0.5*footprint,vec2(0.0)),hi=min(v_uv+0.5*footprint,vec2(1.0));
-    float bx[18],by[18];averagedBasis(lo.x,hi.x,footprint.x,bx);averagedBasis(lo.y,hi.y,footprint.y,by);
-    float alpha=0.0;int offset=0;
-    for(int y=0;y<=DEGREE;y++){
-        int count=DEGREE+1-y,groups=(count+3)/4;float horizontal=0.0;
-        for(int group=0;group<5;group++){if(group>=groups)break;int base=group*4;
-            vec4 weights=vec4(bx[base],base+1<count?bx[base+1]:0.0,base+2<count?bx[base+2]:0.0,base+3<count?bx[base+3]:0.0);
-            horizontal+=dot(texelFetch(u_coefficients,ivec2(offset+group,v_row),0),weights);
-        }
-        alpha+=horizontal*by[y];offset+=groups;
-    }
-    alpha=clamp(alpha,0.0,1.0)*v_color.a;color=vec4(v_color.rgb*alpha,alpha);
-}"#;
+const LEGENDRE_FRAGMENT: &str = include_str!("../shaders/legendre.frag");
 
 unsafe fn create_program(gl: &glow::Context, basis: Basis) -> Result<glow::Program> {
     unsafe {
-        let fragment = if basis == Basis::Fourier {
-            FRAGMENT
+        let (name, fragment_path, fragment) = if basis == Basis::Fourier {
+            (
+                "spectral glyph",
+                "approaches/spectral-glyph/shaders/fourier.frag",
+                FRAGMENT,
+            )
         } else {
-            LEGENDRE_FRAGMENT
+            (
+                "Legendre glyph",
+                "approaches/spectral-glyph/shaders/legendre.frag",
+                LEGENDRE_FRAGMENT,
+            )
         };
-        let program = gl.create_program().map_err(anyhow::Error::msg)?;
-        for (kind, source) in [
-            (glow::VERTEX_SHADER, VERTEX),
-            (glow::FRAGMENT_SHADER, fragment),
-        ] {
-            let shader = gl.create_shader(kind).map_err(anyhow::Error::msg)?;
-            gl.shader_source(shader, source);
-            gl.compile_shader(shader);
-            if !gl.get_shader_compile_status(shader) {
-                let log = gl.get_shader_info_log(shader);
-                gl.delete_shader(shader);
-                gl.delete_program(program);
-                bail!("global-basis glyph shader compilation failed: {log}");
-            }
-            gl.attach_shader(program, shader);
-            gl.delete_shader(shader);
-        }
-        gl.link_program(program);
-        if !gl.get_program_link_status(program) {
-            let log = gl.get_program_info_log(program);
-            gl.delete_program(program);
-            bail!("global-basis glyph shader link failed: {log}");
-        }
-        Ok(program)
+        gl_shader::create_program(
+            gl,
+            name,
+            &[
+                gl_shader::ShaderSource::new(
+                    glow::VERTEX_SHADER,
+                    "vertex",
+                    "approaches/spectral-glyph/shaders/spectral.vert",
+                    VERTEX,
+                ),
+                gl_shader::ShaderSource::new(
+                    glow::FRAGMENT_SHADER,
+                    "fragment",
+                    fragment_path,
+                    fragment,
+                ),
+            ],
+        )
     }
 }
 
