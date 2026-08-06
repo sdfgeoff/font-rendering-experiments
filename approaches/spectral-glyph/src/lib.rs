@@ -25,6 +25,7 @@ const MODE_COUNT: usize =
 const COEFFICIENT_COUNT: usize = MODE_COUNT + 1;
 const LEGENDRE_DEGREE: usize = 12;
 const LEGENDRE_COEFFICIENT_COUNT: usize = (LEGENDRE_DEGREE + 1) * (LEGENDRE_DEGREE + 1);
+const LEGENDRE_PACKED_WIDTH: usize = (LEGENDRE_DEGREE + 4) / 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Basis {
@@ -195,10 +196,15 @@ impl SpectralGlyphRenderer {
     fn upload(&mut self) {
         let rows = self.coefficients.len().max(1);
         if self.basis == Basis::Legendre {
-            let mut texels = vec![0.0_f32; self.coefficient_count * rows];
+            let mut texels =
+                vec![0.0_f32; LEGENDRE_PACKED_WIDTH * (LEGENDRE_DEGREE + 1) * rows * 4];
             for (row, coefficients) in self.coefficients.iter().enumerate() {
                 for (column, coefficient) in coefficients.iter().enumerate() {
-                    texels[row * self.coefficient_count + column] = coefficient[0];
+                    let degree_y = column / (LEGENDRE_DEGREE + 1);
+                    let degree_x = column % (LEGENDRE_DEGREE + 1);
+                    let texel = (row * (LEGENDRE_DEGREE + 1) + degree_y) * LEGENDRE_PACKED_WIDTH
+                        + degree_x / 4;
+                    texels[texel * 4 + degree_x % 4] = coefficient[0];
                 }
             }
             unsafe {
@@ -208,11 +214,11 @@ impl SpectralGlyphRenderer {
                 self.gl.tex_image_2d(
                     glow::TEXTURE_2D,
                     0,
-                    glow::R32F as i32,
-                    self.coefficient_count as i32,
-                    rows as i32,
+                    glow::RGBA32F as i32,
+                    LEGENDRE_PACKED_WIDTH as i32,
+                    (rows * (LEGENDRE_DEGREE + 1)) as i32,
                     0,
-                    glow::RED,
+                    glow::RGBA,
                     glow::FLOAT,
                     PixelUnpackData::Slice(Some(bytemuck::cast_slice(&texels))),
                 );
@@ -638,7 +644,13 @@ void main(){
     vec2 lo=max(v_uv-0.5*footprint,vec2(0.0)),hi=min(v_uv+0.5*footprint,vec2(1.0));
     float bx[13],by[13];averagedBasis(lo.x,hi.x,footprint.x,bx);averagedBasis(lo.y,hi.y,footprint.y,by);
     float alpha=0.0;
-    for(int y=0;y<=DEGREE;y++)for(int x=0;x<=DEGREE;x++)alpha+=texelFetch(u_coefficients,ivec2(y*13+x,v_row),0).x*bx[x]*by[y];
+    for(int y=0;y<=DEGREE;y++){
+        int row=v_row*13+y;float horizontal=0.0;
+        horizontal+=dot(texelFetch(u_coefficients,ivec2(0,row),0),vec4(bx[0],bx[1],bx[2],bx[3]));
+        horizontal+=dot(texelFetch(u_coefficients,ivec2(1,row),0),vec4(bx[4],bx[5],bx[6],bx[7]));
+        horizontal+=dot(texelFetch(u_coefficients,ivec2(2,row),0),vec4(bx[8],bx[9],bx[10],bx[11]));
+        horizontal+=texelFetch(u_coefficients,ivec2(3,row),0).x*bx[12];alpha+=horizontal*by[y];
+    }
     alpha=clamp(alpha,0.0,1.0)*v_color.a;color=vec4(v_color.rgb*alpha,alpha);
 }"#;
 
