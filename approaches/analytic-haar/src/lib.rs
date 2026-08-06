@@ -746,6 +746,7 @@ fn decode_coverage(code: u32) -> f32 {
     ((code >> COVERAGE_SHIFT) & COVERAGE_MASK) as f32 / COVERAGE_MASK as f32
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_node(
     area: &GlyphArea,
     rect: [f64; 4],

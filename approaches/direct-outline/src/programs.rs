@@ -285,7 +285,7 @@ impl StripCellRenderer {
         self.ledger.set(
             ResourceKind::Texture,
             "strip-cell programs",
-            cells.len() * size_of::<[f32; 4]>() + packed.len() * size_of::<f32>(),
+            size_of_val(cells) + size_of_val(&packed),
         );
         Ok(())
     }

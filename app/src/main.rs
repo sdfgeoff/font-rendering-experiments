@@ -1029,6 +1029,7 @@ fn build_preparation_layout(font: &FontData) -> Layout {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_scene(
     font: &FontData,
     layout: &Layout,

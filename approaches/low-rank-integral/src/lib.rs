@@ -195,8 +195,8 @@ impl LowRankIntegralRenderer {
         let mut low = vec![0.0_f32; PREFIX * 2 * layers * 4];
         let mut high = vec![0.0_f32; PREFIX * 2 * layers * 4];
         for (layer, factors) in self.factors.iter().enumerate() {
-            for axis in 0..2 {
-                for position in 0..PREFIX {
+            for (axis, positions) in factors[0].iter().enumerate() {
+                for (position, _) in positions.iter().enumerate() {
                     let base = ((layer * 2 + axis) * PREFIX + position) * 4;
                     for rank in 0..4 {
                         low[base + rank] = factors[rank][axis][position];
@@ -422,7 +422,7 @@ fn build_factors(area: &GlyphArea, rect: [f64; 4]) -> Factors {
         }
     }
     let mut result = [[[0.0_f32; PREFIX]; 2]; RANKS];
-    for rank in 0..RANKS {
+    for (rank, rank_result) in result.iter_mut().enumerate() {
         let mut right: Vec<f64> = (0..GRID)
             .map(|x| ((x + 1 + rank * 7) as f64 * 1.618_033_988_75).sin())
             .collect();
@@ -456,10 +456,10 @@ fn build_factors(area: &GlyphArea, rect: [f64; 4]) -> Factors {
         }
         let scale = sigma.sqrt();
         for position in 0..GRID {
-            result[rank][0][position + 1] =
-                result[rank][0][position] + (scale * right[position] / GRID as f64) as f32;
-            result[rank][1][position + 1] =
-                result[rank][1][position] + (scale * left[position] / GRID as f64) as f32;
+            rank_result[0][position + 1] =
+                rank_result[0][position] + (scale * right[position] / GRID as f64) as f32;
+            rank_result[1][position + 1] =
+                rank_result[1][position] + (scale * left[position] / GRID as f64) as f32;
         }
         for y in 0..GRID {
             for x in 0..GRID {

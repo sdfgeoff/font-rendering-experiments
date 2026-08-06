@@ -73,6 +73,7 @@ impl ProjectiveStripRenderer {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn new_with_shaders(
         gl: Arc<glow::Context>,
         font: &FontData,

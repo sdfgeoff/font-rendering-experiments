@@ -27,6 +27,7 @@ const LEGENDRE_DEGREE: usize = 17;
 const LEGENDRE_COEFFICIENT_COUNT: usize = (LEGENDRE_DEGREE + 1) * (LEGENDRE_DEGREE + 2) / 2;
 const LEGENDRE_PACKED_TEXELS: usize = 50;
 const LEGENDRE_SOURCE_GRID: usize = 48;
+const _: () = assert!(LEGENDRE_SOURCE_GRID >= 2 * (LEGENDRE_DEGREE + 1));
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Basis {
@@ -553,7 +554,11 @@ fn build_legendre_coefficients(area: &GlyphArea, rect: [f64; 4]) -> Vec<[f32; 2]
     let mut coefficients = vec![[0.0_f32; 2]; LEGENDRE_COEFFICIENT_COUNT];
     let mut coefficient_index = 0;
     for degree_y in 0..=LEGENDRE_DEGREE {
-        for degree_x in 0..=LEGENDRE_DEGREE - degree_y {
+        for (degree_x, _) in cell_integrals
+            .iter()
+            .enumerate()
+            .take(LEGENDRE_DEGREE + 1 - degree_y)
+        {
             let projection: f64 = (0..LEGENDRE_SOURCE_GRID)
                 .map(|x| {
                     vertical[degree_y * LEGENDRE_SOURCE_GRID + x] * cell_integrals[x][degree_x]
@@ -759,7 +764,6 @@ mod tests {
             .sum();
         assert_eq!(coefficients, LEGENDRE_COEFFICIENT_COUNT);
         assert_eq!(texels, LEGENDRE_PACKED_TEXELS);
-        assert!(LEGENDRE_SOURCE_GRID >= 2 * (LEGENDRE_DEGREE + 1));
     }
 
     #[test]
