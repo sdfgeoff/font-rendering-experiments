@@ -1,0 +1,596 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A measured survey of every text-rendering technique in the GPU Text Rendering Lab.">
+  <title>Text Rendering Atlas — 39 approaches compared</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --ink: #f4f0e6;
+      --muted: #a9adad;
+      --dim: #747c7b;
+      --paper: #101716;
+      --panel: #17201e;
+      --panel-2: #1c2825;
+      --line: #30403b;
+      --mint: #77e6ba;
+      --amber: #ffc66d;
+      --coral: #ff846f;
+      --blue: #8dbdff;
+      --violet: #c7a7ff;
+      --max: 1440px;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at 85% -5%, rgba(119, 230, 186, .13), transparent 32rem),
+        radial-gradient(circle at 8% 15%, rgba(141, 189, 255, .08), transparent 27rem),
+        var(--paper);
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 15px;
+      line-height: 1.55;
+    }
+
+    a { color: var(--mint); }
+    button, input, select { font: inherit; }
+    .shell { width: min(var(--max), calc(100% - 40px)); margin-inline: auto; }
+
+    header {
+      min-height: 72vh;
+      display: grid;
+      align-items: end;
+      padding: 7rem 0 4rem;
+      border-bottom: 1px solid var(--line);
+    }
+    .eyebrow {
+      color: var(--mint);
+      font: 700 .76rem/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+      letter-spacing: .16em;
+      text-transform: uppercase;
+    }
+    h1 {
+      max-width: 1050px;
+      margin: .7rem 0 1.2rem;
+      font-size: clamp(3.4rem, 9vw, 8.2rem);
+      font-weight: 650;
+      line-height: .88;
+      letter-spacing: -.065em;
+    }
+    h1 span { color: var(--mint); }
+    .lede { max-width: 790px; margin: 0; color: #c9cecb; font-size: clamp(1.05rem, 2vw, 1.35rem); }
+    .hero-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; margin-top: 3.5rem; background: var(--line); border: 1px solid var(--line); }
+    .hero-stat { padding: 1.25rem; background: rgba(16, 23, 22, .88); }
+    .hero-stat strong { display: block; font-size: clamp(1.5rem, 3vw, 2.5rem); font-weight: 600; line-height: 1; }
+    .hero-stat span { color: var(--muted); font-size: .78rem; text-transform: uppercase; letter-spacing: .08em; }
+
+    main { padding: 5rem 0 8rem; }
+    section + section { margin-top: 7rem; }
+    .section-head { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(260px, .65fr); gap: 3rem; margin-bottom: 2rem; align-items: end; }
+    h2 { margin: 0; font-size: clamp(2rem, 5vw, 4rem); line-height: 1; letter-spacing: -.045em; }
+    .section-head p { margin: 0; color: var(--muted); }
+
+    .method-note { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; margin: 2rem 0; background: var(--line); border: 1px solid var(--line); }
+    .method-note div { padding: 1rem 1.15rem; background: var(--panel); }
+    .method-note strong { display: block; margin-bottom: .25rem; color: var(--amber); font-size: .75rem; text-transform: uppercase; letter-spacing: .08em; }
+    .method-note span { color: #c4c9c6; font-size: .88rem; }
+
+    .controls { position: sticky; top: 0; z-index: 8; display: flex; flex-wrap: wrap; gap: .7rem; align-items: end; padding: .85rem 0; background: rgba(16, 23, 22, .94); backdrop-filter: blur(16px); border-bottom: 1px solid var(--line); }
+    .control { display: grid; gap: .3rem; }
+    .control label { color: var(--dim); font: 700 .65rem/1 ui-monospace, monospace; letter-spacing: .08em; text-transform: uppercase; }
+    select, input {
+      min-height: 2.55rem;
+      padding: .55rem .75rem;
+      color: var(--ink);
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 4px;
+      outline: none;
+    }
+    input { width: min(280px, 48vw); }
+    select:focus, input:focus { border-color: var(--mint); box-shadow: 0 0 0 2px rgba(119, 230, 186, .12); }
+    .result-count { margin-left: auto; align-self: center; color: var(--muted); font: .8rem ui-monospace, monospace; }
+
+    .table-wrap { overflow: auto; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); }
+    table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+    th, td { padding: .72rem .8rem; text-align: right; border-bottom: 1px solid rgba(48, 64, 59, .68); white-space: nowrap; }
+    th { position: sticky; top: 0; z-index: 2; color: var(--muted); background: #1c2724; font: 700 .67rem/1.2 ui-monospace, monospace; letter-spacing: .055em; text-transform: uppercase; }
+    th:first-child, td:first-child { position: sticky; left: 0; z-index: 1; text-align: left; background: var(--panel); }
+    th:first-child { z-index: 3; background: #1c2724; }
+    tr:last-child td { border-bottom: 0; }
+    tbody tr:hover td { background: var(--panel-2); }
+    tbody tr:hover td:first-child { background: var(--panel-2); }
+    .technique-name { font-weight: 650; }
+    .family { display: block; margin-top: .14rem; color: var(--dim); font: .68rem ui-monospace, monospace; text-transform: uppercase; }
+    .metric { position: relative; min-width: 105px; }
+    .bar { position: absolute; inset: 6px auto 6px 0; z-index: 0; width: var(--bar); border-radius: 0 2px 2px 0; background: rgba(119, 230, 186, .11); }
+    .metric.error .bar { background: rgba(255, 132, 111, .12); }
+    .metric span { position: relative; z-index: 1; }
+    .best { color: var(--mint); font-weight: 700; }
+    .reference-row td { color: var(--blue); }
+
+    .matrix th, .matrix td { min-width: 115px; font-size: .78rem; }
+    .matrix th:first-child, .matrix td:first-child { min-width: 225px; }
+    .matrix .sub { display: block; color: var(--dim); font-size: .66rem; }
+
+    .legend { display: flex; flex-wrap: wrap; gap: .55rem 1.2rem; margin: 1rem 0 0; color: var(--muted); font-size: .8rem; }
+    .legend span::before { content: ""; display: inline-block; width: .55rem; height: .55rem; margin-right: .4rem; border-radius: 50%; background: var(--dot); }
+
+    .catalog-toolbar { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: 1.2rem; }
+    .chip { padding: .45rem .7rem; color: var(--muted); background: transparent; border: 1px solid var(--line); border-radius: 999px; cursor: pointer; }
+    .chip:hover, .chip.active { color: var(--paper); background: var(--mint); border-color: var(--mint); }
+    .cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); }
+    article { min-height: 260px; padding: 1.35rem; background: var(--panel); }
+    article:hover { background: var(--panel-2); }
+    .card-top { display: flex; justify-content: space-between; gap: 1rem; align-items: start; }
+    h3 { margin: 0; font-size: 1.18rem; line-height: 1.2; }
+    .tag { flex: none; padding: .24rem .42rem; color: var(--tag, var(--mint)); border: 1px solid color-mix(in srgb, var(--tag, var(--mint)) 40%, transparent); border-radius: 3px; font: 700 .61rem/1 ui-monospace, monospace; letter-spacing: .04em; text-transform: uppercase; }
+    article p { margin: 1rem 0; color: #b9bfbc; font-size: .9rem; }
+    .card-metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: .55rem; margin-top: auto; }
+    .card-metrics div { padding-top: .55rem; border-top: 1px solid var(--line); }
+    .card-metrics strong { display: block; font: 700 .9rem ui-monospace, monospace; }
+    .card-metrics span { color: var(--dim); font-size: .65rem; text-transform: uppercase; letter-spacing: .05em; }
+
+    .caveat { padding: 1.25rem 1.4rem; border-left: 3px solid var(--amber); background: rgba(255, 198, 109, .07); color: #d7d2c5; }
+    footer { padding: 2rem 0; color: var(--dim); border-top: 1px solid var(--line); font: .74rem ui-monospace, monospace; }
+
+    @media (max-width: 900px) {
+      .hero-stats, .method-note { grid-template-columns: repeat(2, 1fr); }
+      .section-head { grid-template-columns: 1fr; gap: 1rem; }
+      .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 580px) {
+      .shell { width: min(100% - 24px, var(--max)); }
+      header { min-height: 60vh; padding-top: 5rem; }
+      .hero-stats, .method-note, .cards { grid-template-columns: 1fr; }
+      .result-count { width: 100%; margin-left: 0; }
+      article { min-height: 0; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="shell">
+      <div class="eyebrow">GPU Text Rendering Lab / measured survey / 06 August 2026</div>
+      <h1>Thirty-nine ways to draw <span>one glyph.</span></h1>
+      <p class="lede">Every renderer currently available in the lab, from a fixed bitmap to exact curve integration, measured across six deliberately different fonts and explained in plain language.</p>
+      <div class="hero-stats">
+        <div class="hero-stat"><strong>39</strong><span>rendering approaches</span></div>
+        <div class="hero-stat"><strong>6</strong><span>test font faces</span></div>
+        <div class="hero-stat"><strong>40</strong><span>timed frames each</span></div>
+        <div class="hero-stat"><strong>64×</strong><span>reference samples / pixel</span></div>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section id="results">
+      <div class="section-head">
+        <h2>Measured results</h2>
+        <p>Choose one font for its exact measurements or “all fonts” for arithmetic means. Lower MAE and GPU time are better.</p>
+      </div>
+
+      <div class="method-note">
+        <div><strong>Workload</strong><span>One representative glyph at 8 px: S, S, g, W, R, and 語.</span></div>
+        <div><strong>Timing</strong><span>8 warm-ups, then GPU p50/p95 over 40 frames in a 1440×900 pbuffer.</span></div>
+        <div><strong>Error</strong><span>Mean absolute alpha error, 0–255, over the union of non-empty reference and result pixels.</span></div>
+        <div><strong>Reference</strong><span>Original outlines tested at an 8×8 screen-space grid; no MSAA.</span></div>
+      </div>
+
+      <div class="controls">
+        <div class="control"><label for="font">Font</label><select id="font"></select></div>
+        <div class="control"><label for="sort">Order by</label><select id="sort"><option value="mae">Reference error</option><option value="p50">GPU p50</option><option value="p95">GPU p95</option><option value="vram">GPU memory</option><option value="name">Technique name</option></select></div>
+        <div class="control"><label for="search">Find technique</label><input id="search" type="search" placeholder="SDF, moment, strips…"></div>
+        <div class="result-count" id="count"></div>
+      </div>
+
+      <div class="table-wrap">
+        <table id="leaderboard">
+          <thead><tr><th>Technique</th><th>Alpha MAE ↓</th><th>GPU p50 ↓</th><th>GPU p95</th><th>GPU memory</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="legend" id="legend"></div>
+    </section>
+
+    <section id="matrix-section">
+      <div class="section-head">
+        <h2>All-font matrix</h2>
+        <p>Each cell shows alpha MAE, with GPU p50 beneath it in microseconds. This is the compact view of all 936 recorded measurements.</p>
+      </div>
+      <div class="table-wrap matrix">
+        <table id="matrix"><thead></thead><tbody></tbody></table>
+      </div>
+      <p class="caveat"><strong>Read the timings as fixed-cost and complexity probes, not dense-text throughput.</strong> A single 8 px glyph makes atlas techniques approach timer overhead, while still exposing outline-complexity costs: Rubik Dirt takes the reference renderer from roughly 1–2 ms to 77 ms. Use the lab GUI or dense benchmark for scene-scale performance.</p>
+    </section>
+
+    <section id="catalog">
+      <div class="section-head">
+        <h2>Technique atlas</h2>
+        <p>A short account of the representation, filtering strategy, and central trade-off behind every selectable approach.</p>
+      </div>
+      <div class="catalog-toolbar" id="category-chips"></div>
+      <div class="cards" id="cards"></div>
+    </section>
+  </main>
+
+  <footer><div class="shell">GPU Text Rendering Lab · AMD Radeon Graphics (Renoir, radeonsi/ACO) · OpenGL 4.6 · Mesa 26.1.5 · release build · headless single-sample pbuffer</div></footer>
+
+  <script>
+    const fonts = [
+      { id: "DejaVuSans.ttf", label: "DejaVu Sans", sample: "S", kind: "General sans" },
+      { id: "DejaVuSerif-Italic.ttf", label: "DejaVu Serif Italic", sample: "S", kind: "Serif italic" },
+      { id: "DancingScript[wght].ttf", label: "Dancing Script", sample: "g", kind: "Flowing script" },
+      { id: "UnifrakturCook-Bold.ttf", label: "UnifrakturCook", sample: "W", kind: "Blackletter" },
+      { id: "RubikDirt-Regular.ttf", label: "Rubik Dirt", sample: "R", kind: "Rough decorative" },
+      { id: "ipag.ttf", label: "IPA Gothic", sample: "語", kind: "CJK Gothic" }
+    ];
+
+    const techniques = [
+      ["Bitmap atlas", "Raster & integral", "Rasterizes glyphs once at 48 px into an R8 coverage atlas. One filtered lookup is extremely cheap, but enlargement exposes the fixed source resolution and strong reduction discards pixel energy."],
+      ["Scale-keyed raster cache", "Raster & integral", "Rasterizes glyphs near each requested display size with 4× box prefiltering, quantizes sizes to quarter-pixel keys, and caches the results. It buys crisp scale-specific output with potentially large and changing cache memory."],
+      ["Coverage pyramid", "Raster & integral", "Rasterizes coverage at 192 px with transparent guards and builds a full mip chain. Hardware trilinear sampling chooses prefiltered levels efficiently, though discrete levels approximate the exact screen-pixel footprint."],
+      ["Analytic Haar tree", "Area hierarchies", "Computes exact glyph area in a sparse Haar quadtree refined along outline boundaries. The shader blends adjacent derivative-selected depths to reconstruct multiresolution coverage without storing a dense bitmap."],
+      ["Integrated area tree", "Area hierarchies", "Traverses a sparse analytic area quadtree against the pixel footprint. Fully contained nodes contribute immediately; only partial boundary nodes descend, making work depend on the locally intersected hierarchy."],
+      ["Curve-residual area tree", "Area hierarchies", "Uses exact stored area for coarse nodes but retains original curves in boundary leaves. Large footprints consume whole nodes; small edge footprints fall through to analytic curve integration instead of revealing the finest grid."],
+      ["Moment area tree", "Area hierarchies", "Adds exact covered centroids to area-tree nodes. Partial cutoff cells reconstruct a linear density matching area and first moments, preserving where energy lies without evaluating every original curve."],
+      ["Moment grid", "Moment fields", "Stores exact area and centroid in a 64×64 grid with analytically aggregated mip levels. A bounded neighbourhood reconstructs and integrates linear density over the pixel footprint."],
+      ["Moment edge grid", "Moment fields", "Treats each area-and-centroid cell as an oriented binary half-plane. A closed-form square CDF places an area-matched edge, then integrates that edge over the pixel footprint."],
+      ["Second-moment grid", "Moment fields", "Adds radial spread to area and centroid, fitting a quadratic density in each cell. It distinguishes centre-heavy from perimeter-heavy coverage while retaining fixed bounded shader work."],
+      ["Full-moment grid", "Moment fields", "Stores the complete second-moment tensor and fits an anisotropic quadratic density. Six moments capture oriented spread and remain closed-form integrable over axis-aligned source footprints."],
+      ["Packed full-moment grid", "Moment fields", "Bit-packs the full moment grid's six 8-bit channels into one RGB16UI texel. It reconstructs the same anisotropic quadratic field with one integer fetch instead of two normalized fetches."],
+      ["Cubic-moment grid", "Moment fields", "Stores ten exact Cartesian moments through degree three and fits a complete cubic density. The higher-order field is still integrated in closed form, trading storage and arithmetic for a richer local volume."],
+      ["Spectral glyph", "Global bases", "Projects glyph occupancy into a compact 2D Fourier series. Each mode receives the exact sinc response of the local derivative axes, directly filtering scale, rotation, and locally affine perspective but risking boundary ringing."],
+      ["Legendre glyph", "Global bases", "Projects occupancy onto a triangular basis of shifted Legendre polynomials. Polynomial antiderivatives give closed-form box averages without trigonometry, while a compact global basis can ring at sharp detail."],
+      ["Low-rank integral", "Global bases", "Factorizes a 64×64 coverage matrix into eight separable components and prefix-integrates both axes. Eight packed reads recover rectangular averages with work independent of outline complexity."],
+      ["Half low-rank integral", "Global bases", "Uses the same rank-eight separable prefix representation in half-float textures. It halves factor storage and bandwidth while testing cancellation error when nearby quantized prefixes are subtracted."],
+      ["Summed Area Table", "Raster & integral", "Stores a 192 px coverage image as a two-dimensional R32F prefix sum. Four bilinear corner reads integrate any axis-aligned rectangular footprint, with explicit per-glyph bounds and transparent filter support."],
+      ["SDF atlas", "Distance fields", "Samples analytic signed distance to the original outline into a 96 px R16F atlas. A derivative-scaled threshold reconstructs edges cheaply; strong reduction and fine details remain lossy."],
+      ["SDF + SAT atlas", "Distance fields", "Spatially packs a full-float SDF beside its coverage prefix table in one R32F texture. It makes a hard cutover at one source texel per screen pixel: SDF for enlargement, four-read SAT for reduction."],
+      ["Packed SDF + SAT", "Distance fields", "Co-locates half-float SDF with high and low components of a normalized prefix value in RGB16F. The split protects SAT subtraction precision while reducing nominal storage relative to the spatial full-float form."],
+      ["Cubic SDF", "Distance fields", "Prefilters the scalar distance field into cubic B-spline coefficients. Four hardware-bilinear reads reconstruct a smoother 4×4 neighbourhood during enlargement without adding atlas channels."],
+      ["Gradient SDF", "Distance fields", "Adds closest-outline gradient direction beside each distance sample. The shader reconstructs a local tangent plane, improving the first-order model at magnified curves while feature discontinuities remain difficult."],
+      ["Curvature SDF", "Distance fields", "Estimates second-order distance variation from neighbouring gradient directions. It explores curvature-aware reconstruction, but finite differences can amplify discontinuities where the nearest outline feature changes."],
+      ["Slug bands", "Analytic outlines", "Partitions original curves into horizontal and vertical bands, then analytically combines two axial coverage estimates. It is atlas-free and scale-independent, with fragment cost tied to curves in the selected bands."],
+      ["Cell-seeded analytic", "Analytic outlines", "Stores winding seeds and nearby curve lists in a compact object-space grid. Interior cells resolve quickly; boundary fragments evaluate only local original curves for winding and distance-based antialiasing."],
+      ["Cell-axial coverage", "Analytic outlines", "Uses the cell grid to seed horizontal and vertical analytic coverage integrals. It preserves original curves but performs more local boundary work than the simpler cell-seeded reconstruction."],
+      ["Adaptive bands", "Analytic outlines", "Uses Slug-style axial coverage with per-glyph band counts selected from outline complexity. Dense glyphs receive finer partitions to reduce candidates, bounded by a configured maximum."],
+      ["Scale-aware LOD", "Hybrids", "Routes glyphs at 10 px or below and above 192 px through adaptive analytic coverage, using a fast SDF in the middle. It chooses representations by projected size rather than forcing one technique across all scales."],
+      ["Tessellated mesh", "Geometry", "Converts outlines to cached fill triangles plus analytic fringe geometry and instances them per unique glyph. It is atlas-free and transform-friendly, but detailed glyphs expand vertex and triangle counts."],
+      ["Implicit quadratics", "Geometry", "Fills straight-chord outline meshes and applies sparse implicit Bézier correction triangles around curves. Analytic line fringes antialias boundaries without an atlas or MSAA."],
+      ["Implicit quadrature", "Geometry", "Keeps the implicit quadratic correction geometry but evaluates boundary coverage on a 4×4 subpixel pattern. It spends additional work only around curves to improve the base implicit reconstruction."],
+      ["Direct outline", "Analytic outlines", "Stores original line and quadratic segments and searches them directly in each glyph-quad fragment. Preparation is simple and resolution-independent; dense scenes make the brute-force winding and distance loops expensive."],
+      ["8×8 outline reference", "Reference", "Tests the original line and quadratic outlines at an 8×8 screen-space grid and applies non-zero winding at all 64 sample points. It is intentionally expensive and supplies this page's comparison image."],
+      ["Outline BVH", "Analytic outlines", "Organizes direct-outline segments in a stackless bounding-volume hierarchy. Nodes reject curves that cannot affect winding or closest distance, although divergent traversal and texture fetches carry overhead."],
+      ["Scanline strips", "Curve-area strips", "Decomposes non-zero-winding interiors into horizontal strips bounded by original curves. A glyph quad evaluates those strips with screen-space samples, supporting rotation and perspective without a raster atlas."],
+      ["Exact strip area", "Curve-area strips", "Integrates the area between quadratic scanline-strip boundaries in closed form for axis-aligned and affine footprints. It splits at curve and footprint intersections; perspective currently uses a sampled fallback."],
+      ["Interval-indexed strips", "Curve-area strips", "Adds a conservative multilevel y-interval index to exact strips. The shader selects a derivative-sized bin and evaluates only locally overlapping strips without changing their exact representation."],
+      ["Strip cells", "Curve-area strips", "Maps each glyph through an 8×8 object-space cell program referencing local analytic strips. One glyph quad emits complete alpha, avoiding per-strip geometry while bounding lookup to a cell's list."]
+    ].map(([name, category, description]) => ({ name, category, description }));
+
+    const raw = `
+DejaVuSans.ttf|Bitmap atlas|50.125|0.002|0.009|64.1
+DejaVuSans.ttf|Scale-keyed raster cache|4.444|0.002|0.004|16.1
+DejaVuSans.ttf|Coverage pyramid|12.966|0.002|0.003|682.8
+DejaVuSans.ttf|Analytic Haar tree|14.536|0.011|0.014|26.9
+DejaVuSans.ttf|Integrated area tree|5.963|0.029|0.032|26.9
+DejaVuSans.ttf|Curve-residual area tree|5.963|0.035|0.038|12.6
+DejaVuSans.ttf|Moment area tree|3.600|0.031|0.034|53.7
+DejaVuSans.ttf|Moment grid|3.680|0.010|0.013|16.1
+DejaVuSans.ttf|Moment edge grid|3.250|0.020|0.023|16.1
+DejaVuSans.ttf|Second-moment grid|3.583|0.011|0.014|21.4
+DejaVuSans.ttf|Full-moment grid|3.400|0.012|0.015|32.1
+DejaVuSans.ttf|Packed full-moment grid|3.400|0.013|0.016|32.1
+DejaVuSans.ttf|Cubic-moment grid|3.385|0.012|0.016|53.4
+DejaVuSans.ttf|Spectral glyph|3.885|0.014|0.016|0.8
+DejaVuSans.ttf|Legendre glyph|4.462|0.006|0.009|0.5
+DejaVuSans.ttf|Low-rank integral|3.630|0.003|0.006|4.2
+DejaVuSans.ttf|Half low-rank integral|3.704|0.003|0.010|2.1
+DejaVuSans.ttf|Summed Area Table|4.370|0.003|0.006|2057.1
+DejaVuSans.ttf|SDF atlas|21.333|0.003|0.006|256.1
+DejaVuSans.ttf|SDF + SAT atlas|4.481|0.003|0.006|1032.6
+DejaVuSans.ttf|Packed SDF + SAT|4.519|0.003|0.006|774.9
+DejaVuSans.ttf|Cubic SDF|37.333|0.003|0.006|256.1
+DejaVuSans.ttf|Gradient SDF|21.160|0.003|0.006|384.1
+DejaVuSans.ttf|Curvature SDF|21.120|0.003|0.006|384.1
+DejaVuSans.ttf|Slug bands|9.625|0.018|0.018|2.4
+DejaVuSans.ttf|Cell-seeded analytic|28.933|0.023|0.023|2.4
+DejaVuSans.ttf|Cell-axial coverage|44.111|0.024|0.025|2.4
+DejaVuSans.ttf|Adaptive bands|9.625|0.017|0.018|1.9
+DejaVuSans.ttf|Scale-aware LOD|9.625|0.017|0.018|258.0
+DejaVuSans.ttf|Tessellated mesh|48.188|0.003|0.006|22.0
+DejaVuSans.ttf|Implicit quadratics|17.704|0.005|0.007|10.8
+DejaVuSans.ttf|Implicit quadrature|17.704|0.005|0.007|10.8
+DejaVuSans.ttf|Direct outline|28.933|0.032|0.035|1.1
+DejaVuSans.ttf|8×8 outline reference|0.000|1.110|1.131|1.1
+DejaVuSans.ttf|Outline BVH|28.933|0.056|0.059|4.1
+DejaVuSans.ttf|Scanline strips|7.458|0.211|0.214|4.1
+DejaVuSans.ttf|Exact strip area|4.556|0.101|0.104|4.1
+DejaVuSans.ttf|Interval-indexed strips|4.556|0.072|0.075|6.1
+DejaVuSans.ttf|Strip cells|7.458|0.127|0.131|3.2
+DejaVuSerif-Italic.ttf|Bitmap atlas|50.261|0.002|0.009|64.1
+DejaVuSerif-Italic.ttf|Scale-keyed raster cache|4.538|0.002|0.003|16.1
+DejaVuSerif-Italic.ttf|Coverage pyramid|13.654|0.002|0.003|682.8
+DejaVuSerif-Italic.ttf|Analytic Haar tree|9.444|0.011|0.014|26.7
+DejaVuSerif-Italic.ttf|Integrated area tree|6.538|0.029|0.031|26.7
+DejaVuSerif-Italic.ttf|Curve-residual area tree|6.538|0.035|0.038|12.5
+DejaVuSerif-Italic.ttf|Moment area tree|3.435|0.030|0.033|53.4
+DejaVuSerif-Italic.ttf|Moment grid|3.435|0.010|0.013|16.1
+DejaVuSerif-Italic.ttf|Moment edge grid|3.000|0.020|0.023|16.1
+DejaVuSerif-Italic.ttf|Second-moment grid|3.391|0.011|0.014|21.4
+DejaVuSerif-Italic.ttf|Full-moment grid|3.304|0.013|0.016|32.1
+DejaVuSerif-Italic.ttf|Packed full-moment grid|3.304|0.013|0.016|32.1
+DejaVuSerif-Italic.ttf|Cubic-moment grid|3.217|0.012|0.016|53.4
+DejaVuSerif-Italic.ttf|Spectral glyph|4.208|0.012|0.016|0.8
+DejaVuSerif-Italic.ttf|Legendre glyph|5.280|0.006|0.009|0.5
+DejaVuSerif-Italic.ttf|Low-rank integral|3.423|0.003|0.006|4.2
+DejaVuSerif-Italic.ttf|Half low-rank integral|3.346|0.003|0.006|2.1
+DejaVuSerif-Italic.ttf|Summed Area Table|4.538|0.003|0.006|2057.1
+DejaVuSerif-Italic.ttf|SDF atlas|26.458|0.003|0.006|256.1
+DejaVuSerif-Italic.ttf|SDF + SAT atlas|4.407|0.003|0.006|1032.6
+DejaVuSerif-Italic.ttf|Packed SDF + SAT|4.370|0.003|0.006|774.9
+DejaVuSerif-Italic.ttf|Cubic SDF|32.542|0.003|0.006|256.1
+DejaVuSerif-Italic.ttf|Gradient SDF|25.960|0.003|0.006|384.1
+DejaVuSerif-Italic.ttf|Curvature SDF|25.560|0.003|0.006|384.1
+DejaVuSerif-Italic.ttf|Slug bands|18.391|0.018|0.018|2.4
+DejaVuSerif-Italic.ttf|Cell-seeded analytic|30.552|0.024|0.024|2.4
+DejaVuSerif-Italic.ttf|Cell-axial coverage|40.179|0.025|0.025|2.4
+DejaVuSerif-Italic.ttf|Adaptive bands|18.391|0.017|0.018|1.9
+DejaVuSerif-Italic.ttf|Scale-aware LOD|18.391|0.017|0.018|258.0
+DejaVuSerif-Italic.ttf|Tessellated mesh|69.147|0.003|0.006|24.5
+DejaVuSerif-Italic.ttf|Implicit quadratics|19.966|0.005|0.007|11.4
+DejaVuSerif-Italic.ttf|Implicit quadrature|19.862|0.004|0.007|11.4
+DejaVuSerif-Italic.ttf|Direct outline|30.552|0.033|0.037|1.1
+DejaVuSerif-Italic.ttf|8×8 outline reference|0.000|1.213|1.214|1.1
+DejaVuSerif-Italic.ttf|Outline BVH|30.552|0.060|0.063|4.1
+DejaVuSerif-Italic.ttf|Scanline strips|8.870|0.237|0.240|4.1
+DejaVuSerif-Italic.ttf|Exact strip area|4.407|0.112|0.115|4.1
+DejaVuSerif-Italic.ttf|Interval-indexed strips|4.407|0.075|0.080|6.1
+DejaVuSerif-Italic.ttf|Strip cells|8.870|0.140|0.144|3.3
+DancingScript[wght].ttf|Bitmap atlas|50.312|0.002|0.003|64.1
+DancingScript[wght].ttf|Scale-keyed raster cache|5.238|0.002|0.003|8.1
+DancingScript[wght].ttf|Coverage pyramid|11.625|0.002|0.003|682.8
+DancingScript[wght].ttf|Analytic Haar tree|12.250|0.009|0.012|64.1
+DancingScript[wght].ttf|Integrated area tree|5.000|0.033|0.036|64.1
+DancingScript[wght].ttf|Curve-residual area tree|5.000|0.039|0.042|17.2
+DancingScript[wght].ttf|Moment area tree|2.688|0.036|0.040|128.1
+DancingScript[wght].ttf|Moment grid|4.500|0.009|0.012|16.1
+DancingScript[wght].ttf|Moment edge grid|6.188|0.014|0.017|16.1
+DancingScript[wght].ttf|Second-moment grid|4.250|0.009|0.012|21.4
+DancingScript[wght].ttf|Full-moment grid|3.250|0.010|0.013|32.1
+DancingScript[wght].ttf|Packed full-moment grid|3.250|0.010|0.013|32.1
+DancingScript[wght].ttf|Cubic-moment grid|2.579|0.009|0.012|53.4
+DancingScript[wght].ttf|Spectral glyph|5.455|0.013|0.016|0.8
+DancingScript[wght].ttf|Legendre glyph|6.167|0.006|0.009|0.5
+DancingScript[wght].ttf|Low-rank integral|3.000|0.003|0.006|4.2
+DancingScript[wght].ttf|Half low-rank integral|3.000|0.003|0.010|2.1
+DancingScript[wght].ttf|Summed Area Table|5.333|0.003|0.006|2057.1
+DancingScript[wght].ttf|SDF atlas|38.765|0.002|0.005|256.1
+DancingScript[wght].ttf|SDF + SAT atlas|5.714|0.003|0.006|1032.6
+DancingScript[wght].ttf|Packed SDF + SAT|5.762|0.003|0.006|774.9
+DancingScript[wght].ttf|Cubic SDF|39.812|0.003|0.006|256.1
+DancingScript[wght].ttf|Gradient SDF|41.176|0.003|0.006|384.1
+DancingScript[wght].ttf|Curvature SDF|41.353|0.003|0.006|384.1
+DancingScript[wght].ttf|Slug bands|21.938|0.025|0.026|4.4
+DancingScript[wght].ttf|Cell-seeded analytic|39.375|0.045|0.045|4.4
+DancingScript[wght].ttf|Cell-axial coverage|36.824|0.048|0.048|4.4
+DancingScript[wght].ttf|Adaptive bands|21.938|0.025|0.025|3.4
+DancingScript[wght].ttf|Scale-aware LOD|21.938|0.025|0.025|259.5
+DancingScript[wght].ttf|Tessellated mesh|135.857|0.003|0.006|22.8
+DancingScript[wght].ttf|Implicit quadratics|35.400|0.005|0.007|22.3
+DancingScript[wght].ttf|Implicit quadrature|35.400|0.005|0.007|22.3
+DancingScript[wght].ttf|Direct outline|39.375|0.064|0.067|2.1
+DancingScript[wght].ttf|8×8 outline reference|0.000|2.144|2.149|2.1
+DancingScript[wght].ttf|Outline BVH|39.375|0.118|0.121|8.1
+DancingScript[wght].ttf|Scanline strips|7.875|0.430|0.443|8.1
+DancingScript[wght].ttf|Exact strip area|5.714|0.245|0.248|8.1
+DancingScript[wght].ttf|Interval-indexed strips|5.714|0.155|0.158|12.1
+DancingScript[wght].ttf|Strip cells|7.875|0.254|0.261|5.5
+UnifrakturCook-Bold.ttf|Bitmap atlas|48.195|0.002|0.003|64.1
+UnifrakturCook-Bold.ttf|Scale-keyed raster cache|3.200|0.002|0.004|16.1
+UnifrakturCook-Bold.ttf|Coverage pyramid|12.122|0.002|0.002|682.8
+UnifrakturCook-Bold.ttf|Analytic Haar tree|10.561|0.011|0.014|64.1
+UnifrakturCook-Bold.ttf|Integrated area tree|5.951|0.024|0.027|64.1
+UnifrakturCook-Bold.ttf|Curve-residual area tree|5.951|0.029|0.031|15.4
+UnifrakturCook-Bold.ttf|Moment area tree|2.390|0.025|0.028|128.1
+UnifrakturCook-Bold.ttf|Moment grid|2.439|0.010|0.013|16.1
+UnifrakturCook-Bold.ttf|Moment edge grid|2.390|0.018|0.021|16.1
+UnifrakturCook-Bold.ttf|Second-moment grid|2.439|0.011|0.014|21.4
+UnifrakturCook-Bold.ttf|Full-moment grid|2.415|0.012|0.015|32.1
+UnifrakturCook-Bold.ttf|Packed full-moment grid|2.415|0.012|0.015|32.1
+UnifrakturCook-Bold.ttf|Cubic-moment grid|2.405|0.011|0.014|53.4
+UnifrakturCook-Bold.ttf|Spectral glyph|4.457|0.013|0.016|0.8
+UnifrakturCook-Bold.ttf|Legendre glyph|6.250|0.006|0.009|0.5
+UnifrakturCook-Bold.ttf|Low-rank integral|3.762|0.003|0.007|4.2
+UnifrakturCook-Bold.ttf|Half low-rank integral|3.714|0.003|0.005|2.1
+UnifrakturCook-Bold.ttf|Summed Area Table|3.178|0.003|0.006|2057.1
+UnifrakturCook-Bold.ttf|SDF atlas|29.195|0.002|0.006|256.1
+UnifrakturCook-Bold.ttf|SDF + SAT atlas|3.022|0.003|0.006|1032.6
+UnifrakturCook-Bold.ttf|Packed SDF + SAT|3.022|0.003|0.006|774.9
+UnifrakturCook-Bold.ttf|Cubic SDF|36.610|0.003|0.006|256.1
+UnifrakturCook-Bold.ttf|Gradient SDF|29.927|0.003|0.006|384.1
+UnifrakturCook-Bold.ttf|Curvature SDF|29.780|0.003|0.006|384.1
+UnifrakturCook-Bold.ttf|Slug bands|11.732|0.020|0.020|3.4
+UnifrakturCook-Bold.ttf|Cell-seeded analytic|34.000|0.029|0.030|3.4
+UnifrakturCook-Bold.ttf|Cell-axial coverage|38.024|0.031|0.032|3.4
+UnifrakturCook-Bold.ttf|Adaptive bands|11.732|0.020|0.020|2.9
+UnifrakturCook-Bold.ttf|Scale-aware LOD|11.732|0.020|0.020|259.0
+UnifrakturCook-Bold.ttf|Tessellated mesh|43.447|0.003|0.006|25.5
+UnifrakturCook-Bold.ttf|Implicit quadratics|20.902|0.006|0.007|14.5
+UnifrakturCook-Bold.ttf|Implicit quadrature|20.732|0.005|0.007|14.5
+UnifrakturCook-Bold.ttf|Direct outline|34.000|0.042|0.045|2.1
+UnifrakturCook-Bold.ttf|8×8 outline reference|0.000|1.599|2.469|2.1
+UnifrakturCook-Bold.ttf|Outline BVH|34.000|0.074|0.078|4.1
+UnifrakturCook-Bold.ttf|Scanline strips|7.683|0.340|0.343|4.1
+UnifrakturCook-Bold.ttf|Exact strip area|3.044|0.125|0.127|4.1
+UnifrakturCook-Bold.ttf|Interval-indexed strips|3.044|0.099|0.102|8.1
+UnifrakturCook-Bold.ttf|Strip cells|7.854|0.248|0.257|4.2
+RubikDirt-Regular.ttf|Bitmap atlas|33.086|0.002|0.003|64.1
+RubikDirt-Regular.ttf|Scale-keyed raster cache|4.378|0.002|0.003|16.1
+RubikDirt-Regular.ttf|Coverage pyramid|16.571|0.002|0.003|682.8
+RubikDirt-Regular.ttf|Analytic Haar tree|11.171|0.012|0.015|160.1
+RubikDirt-Regular.ttf|Integrated area tree|6.722|0.031|0.034|160.1
+RubikDirt-Regular.ttf|Curve-residual area tree|6.722|0.036|0.039|264.5
+RubikDirt-Regular.ttf|Moment area tree|5.200|0.033|0.036|320.1
+RubikDirt-Regular.ttf|Moment grid|5.143|0.010|0.013|16.1
+RubikDirt-Regular.ttf|Moment edge grid|5.714|0.018|0.027|16.1
+RubikDirt-Regular.ttf|Second-moment grid|4.800|0.011|0.014|21.4
+RubikDirt-Regular.ttf|Full-moment grid|4.657|0.011|0.014|32.1
+RubikDirt-Regular.ttf|Packed full-moment grid|4.657|0.012|0.015|32.1
+RubikDirt-Regular.ttf|Cubic-moment grid|4.543|0.011|0.014|53.4
+RubikDirt-Regular.ttf|Spectral glyph|6.657|0.013|0.016|0.8
+RubikDirt-Regular.ttf|Legendre glyph|6.222|0.006|0.009|0.5
+RubikDirt-Regular.ttf|Low-rank integral|6.857|0.003|0.006|4.2
+RubikDirt-Regular.ttf|Half low-rank integral|6.800|0.003|0.006|2.1
+RubikDirt-Regular.ttf|Summed Area Table|4.432|0.003|0.006|2057.1
+RubikDirt-Regular.ttf|SDF atlas|60.457|0.003|0.010|256.1
+RubikDirt-Regular.ttf|SDF + SAT atlas|5.211|0.003|0.006|1032.6
+RubikDirt-Regular.ttf|Packed SDF + SAT|5.263|0.003|0.006|774.9
+RubikDirt-Regular.ttf|Cubic SDF|63.829|0.003|0.006|256.1
+RubikDirt-Regular.ttf|Gradient SDF|72.114|0.003|0.006|384.1
+RubikDirt-Regular.ttf|Curvature SDF|71.743|0.003|0.006|384.1
+RubikDirt-Regular.ttf|Slug bands|23.400|0.365|0.487|104.4
+RubikDirt-Regular.ttf|Cell-seeded analytic|34.861|0.895|0.915|128.4
+RubikDirt-Regular.ttf|Cell-axial coverage|55.029|1.227|1.273|128.4
+RubikDirt-Regular.ttf|Adaptive bands|23.400|0.147|0.148|99.2
+RubikDirt-Regular.ttf|Scale-aware LOD|23.400|0.146|0.147|355.3
+RubikDirt-Regular.ttf|Tessellated mesh|110.463|0.009|0.013|230.0
+RubikDirt-Regular.ttf|Implicit quadratics|75.111|0.025|0.028|695.8
+RubikDirt-Regular.ttf|Implicit quadrature|75.111|0.025|0.028|695.8
+RubikDirt-Regular.ttf|Direct outline|34.833|1.459|2.600|96.1
+RubikDirt-Regular.ttf|8×8 outline reference|0.000|77.486|77.499|96.1
+RubikDirt-Regular.ttf|Outline BVH|34.833|0.791|0.977|224.1
+RubikDirt-Regular.ttf|Scanline strips|19.257|18.683|21.193|192.1
+RubikDirt-Regular.ttf|Exact strip area|4.432|3.421|3.611|192.1
+RubikDirt-Regular.ttf|Interval-indexed strips|4.432|2.594|2.680|288.1
+RubikDirt-Regular.ttf|Strip cells|19.257|4.697|5.239|173.6
+ipag.ttf|Bitmap atlas|59.731|0.002|0.003|64.1
+ipag.ttf|Scale-keyed raster cache|14.222|0.002|0.003|16.1
+ipag.ttf|Coverage pyramid|23.192|0.002|0.003|682.8
+ipag.ttf|Analytic Haar tree|20.291|0.011|0.018|64.1
+ipag.ttf|Integrated area tree|12.782|0.029|0.035|64.1
+ipag.ttf|Curve-residual area tree|12.782|0.034|0.037|18.0
+ipag.ttf|Moment area tree|8.055|0.030|0.033|128.1
+ipag.ttf|Moment grid|7.982|0.010|0.013|16.1
+ipag.ttf|Moment edge grid|8.018|0.017|0.022|16.1
+ipag.ttf|Second-moment grid|8.018|0.010|0.014|21.4
+ipag.ttf|Full-moment grid|8.000|0.012|0.015|32.1
+ipag.ttf|Packed full-moment grid|8.000|0.012|0.015|32.1
+ipag.ttf|Cubic-moment grid|7.891|0.011|0.014|53.4
+ipag.ttf|Spectral glyph|14.203|0.013|0.016|0.8
+ipag.ttf|Legendre glyph|18.508|0.006|0.009|0.5
+ipag.ttf|Low-rank integral|8.291|0.003|0.006|4.2
+ipag.ttf|Half low-rank integral|8.164|0.003|0.006|2.1
+ipag.ttf|Summed Area Table|14.270|0.003|0.006|2057.1
+ipag.ttf|SDF atlas|54.917|0.005|0.010|256.1
+ipag.ttf|SDF + SAT atlas|14.286|0.003|0.006|1032.6
+ipag.ttf|Packed SDF + SAT|14.286|0.003|0.006|774.9
+ipag.ttf|Cubic SDF|58.458|0.003|0.006|256.1
+ipag.ttf|Gradient SDF|55.283|0.003|0.006|384.1
+ipag.ttf|Curvature SDF|54.983|0.003|0.006|384.1
+ipag.ttf|Slug bands|20.364|0.022|0.023|4.4
+ipag.ttf|Cell-seeded analytic|33.661|0.040|0.044|3.4
+ipag.ttf|Cell-axial coverage|43.411|0.042|0.045|3.4
+ipag.ttf|Adaptive bands|20.364|0.022|0.022|3.4
+ipag.ttf|Scale-aware LOD|20.364|0.022|0.023|259.5
+ipag.ttf|Tessellated mesh|54.238|0.002|0.006|10.2
+ipag.ttf|Implicit quadratics|22.393|0.005|0.007|19.3
+ipag.ttf|Implicit quadrature|22.393|0.006|0.007|19.3
+ipag.ttf|Direct outline|33.643|0.042|0.045|2.1
+ipag.ttf|8×8 outline reference|0.000|2.121|2.491|2.1
+ipag.ttf|Outline BVH|33.643|0.074|0.076|8.1
+ipag.ttf|Scanline strips|15.212|0.193|0.196|2.1
+ipag.ttf|Exact strip area|14.254|0.051|0.054|2.1
+ipag.ttf|Interval-indexed strips|14.254|0.038|0.042|4.1
+ipag.ttf|Strip cells|15.212|0.116|0.119|2.9
+`;
+
+    const rows = raw.trim().split("\n").map(line => {
+      const [font, name, mae, p50, p95, vram] = line.split("|");
+      return { font, name, mae: +mae, p50: +p50, p95: +p95, vram: +vram };
+    });
+    const techniqueByName = new Map(techniques.map(item => [item.name, item]));
+    const categoryColors = {
+      "Raster & integral": "#77e6ba", "Area hierarchies": "#8dbdff", "Moment fields": "#c7a7ff",
+      "Global bases": "#ffb38f", "Distance fields": "#ffc66d", "Analytic outlines": "#ff846f",
+      "Hybrids": "#e5ea82", "Geometry": "#74d5e8", "Reference": "#ffffff", "Curve-area strips": "#eb91bd"
+    };
+    let selectedCategory = "All";
+
+    const mean = values => values.reduce((sum, value) => sum + value, 0) / values.length;
+    function valuesFor(fontId) {
+      if (fontId !== "all") return rows.filter(row => row.font === fontId);
+      return techniques.map(({ name }) => {
+        const samples = rows.filter(row => row.name === name);
+        return { name, font: "all", mae: mean(samples.map(x => x.mae)), p50: mean(samples.map(x => x.p50)), p95: mean(samples.map(x => x.p95)), vram: mean(samples.map(x => x.vram)) };
+      });
+    }
+    const fmtTime = ms => ms < .1 ? `${(ms * 1000).toFixed(ms < .01 ? 1 : 0)} µs` : `${ms.toFixed(ms < 10 ? 3 : 1)} ms`;
+    const fmtMemory = kib => kib >= 1024 ? `${(kib / 1024).toFixed(2)} MiB` : `${kib.toFixed(1)} KiB`;
+    const escapeHtml = value => value.replace(/[&<>"']/g, character => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#039;"})[character]);
+
+    const fontSelect = document.querySelector("#font");
+    fontSelect.innerHTML = `<option value="all">All fonts — mean</option>` + fonts.map(font => `<option value="${font.id}">${font.label} · “${font.sample}”</option>`).join("");
+
+    function renderLeaderboard() {
+      const fontId = fontSelect.value;
+      const query = document.querySelector("#search").value.trim().toLowerCase();
+      const sort = document.querySelector("#sort").value;
+      let data = valuesFor(fontId).filter(row => {
+        const technique = techniqueByName.get(row.name);
+        return !query || `${row.name} ${technique.category} ${technique.description}`.toLowerCase().includes(query);
+      });
+      data.sort(sort === "name" ? (a, b) => a.name.localeCompare(b.name) : (a, b) => a[sort] - b[sort]);
+      const maxima = Object.fromEntries(["mae", "p50", "p95", "vram"].map(key => [key, Math.max(...data.map(row => row[key]))]));
+      const minima = Object.fromEntries(["mae", "p50", "p95", "vram"].map(key => [key, Math.min(...data.filter(row => row.name !== "8×8 outline reference").map(row => row[key]))]));
+      const metric = (row, key, value) => `<td class="metric ${key === "mae" ? "error" : ""}"><i class="bar" style="--bar:${Math.max(1, row[key] / maxima[key] * 100)}%"></i><span class="${row.name !== "8×8 outline reference" && row[key] === minima[key] ? "best" : ""}">${value}</span></td>`;
+      document.querySelector("#leaderboard tbody").innerHTML = data.map(row => {
+        const technique = techniqueByName.get(row.name);
+        return `<tr class="${technique.category === "Reference" ? "reference-row" : ""}"><td><span class="technique-name">${escapeHtml(row.name)}</span><span class="family">${technique.category}</span></td>${metric(row, "mae", row.mae.toFixed(3))}${metric(row, "p50", fmtTime(row.p50))}${metric(row, "p95", fmtTime(row.p95))}${metric(row, "vram", fmtMemory(row.vram))}</tr>`;
+      }).join("");
+      document.querySelector("#count").textContent = `${data.length} / ${techniques.length} techniques · ${fontId === "all" ? "six-font mean" : fonts.find(font => font.id === fontId).kind}`;
+    }
+
+    function renderMatrix() {
+      document.querySelector("#matrix thead").innerHTML = `<tr><th>Technique</th>${fonts.map(font => `<th>${font.label}<span class="sub">“${font.sample}” · MAE / GPU p50</span></th>`).join("")}</tr>`;
+      document.querySelector("#matrix tbody").innerHTML = techniques.map(technique => `<tr><td><span class="technique-name">${technique.name}</span><span class="family">${technique.category}</span></td>${fonts.map(font => {
+        const row = rows.find(item => item.font === font.id && item.name === technique.name);
+        return `<td>${row.mae.toFixed(3)}<span class="sub">${fmtTime(row.p50)}</span></td>`;
+      }).join("")}</tr>`).join("");
+    }
+
+    function renderLegend() {
+      document.querySelector("#legend").innerHTML = Object.entries(categoryColors).map(([name, color]) => `<span style="--dot:${color}">${name}</span>`).join("");
+    }
+
+    function renderChips() {
+      const categories = ["All", ...Object.keys(categoryColors)];
+      document.querySelector("#category-chips").innerHTML = categories.map(category => `<button class="chip ${category === selectedCategory ? "active" : ""}" data-category="${category}">${category}</button>`).join("");
+      document.querySelectorAll(".chip").forEach(button => button.addEventListener("click", () => { selectedCategory = button.dataset.category; renderChips(); renderCards(); }));
+    }
+
+    function renderCards() {
+      const fontId = fontSelect.value;
+      const data = new Map(valuesFor(fontId).map(row => [row.name, row]));
+      document.querySelector("#cards").innerHTML = techniques.filter(item => selectedCategory === "All" || item.category === selectedCategory).map(item => {
+        const row = data.get(item.name);
+        const color = categoryColors[item.category];
+        return `<article><div class="card-top"><h3>${item.name}</h3><span class="tag" style="--tag:${color}">${item.category}</span></div><p>${item.description}</p><div class="card-metrics"><div><strong>${row.mae.toFixed(3)}</strong><span>alpha MAE</span></div><div><strong>${fmtTime(row.p50)}</strong><span>GPU p50</span></div><div><strong>${fmtMemory(row.vram)}</strong><span>GPU memory</span></div></div></article>`;
+      }).join("");
+    }
+
+    [fontSelect, document.querySelector("#sort")].forEach(control => control.addEventListener("change", () => { renderLeaderboard(); renderCards(); }));
+    document.querySelector("#search").addEventListener("input", renderLeaderboard);
+    renderLegend();
+    renderMatrix();
+    renderChips();
+    renderLeaderboard();
+    renderCards();
+  </script>
+</body>
+</html>

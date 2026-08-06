@@ -54,7 +54,9 @@ use slug_renderer::SlugRenderer;
 use spectral_glyph_renderer::SpectralGlyphRenderer;
 use strip_cell_renderer::StripCellRenderer;
 use summed_area_table_renderer::SummedAreaTableRenderer;
-use text_render_core::{FontData, FrameMetrics, LayoutEngine, LayoutOptions, Workload};
+use text_render_core::{
+    FontData, FrameMetrics, LayoutEngine, LayoutOptions, TextRun, Workload, WorkloadKind,
+};
 use winit::event_loop::EventLoop;
 #[cfg(target_os = "linux")]
 use winit::platform::x11::EventLoopBuilderExtX11 as _;
@@ -75,6 +77,14 @@ fn main() -> Result<()> {
             workload.name = "Tiny 8 px Lorem ipsum";
             workload
         }
+        BenchmarkWorkload::Glyph(character) => Workload {
+            name: "Representative 8 px glyph",
+            kind: WorkloadKind::LoremIpsum,
+            runs: vec![TextRun {
+                text: character.to_string(),
+                px: 8.0,
+            }],
+        },
     };
     let layout = LayoutEngine.layout(
         &font,
@@ -121,6 +131,9 @@ fn main() -> Result<()> {
     let area_quadtree = IntegratedAreaTreeRenderer::new(gl.clone(), &font, &layout)?;
     let area_quadtree_build = started.elapsed();
     let started = Instant::now();
+    let curve_residual = CurveResidualTreeRenderer::new(gl.clone(), &font, &layout)?;
+    let curve_residual_build = started.elapsed();
+    let started = Instant::now();
     let moment_area_tree = MomentAreaTreeRenderer::new(gl.clone(), &font, &layout)?;
     let moment_area_tree_build = started.elapsed();
     let started = Instant::now();
@@ -144,6 +157,9 @@ fn main() -> Result<()> {
     let started = Instant::now();
     let spectral_glyph = SpectralGlyphRenderer::new(gl.clone(), &font, &layout)?;
     let spectral_glyph_build = started.elapsed();
+    let started = Instant::now();
+    let legendre_glyph = LegendreGlyphRenderer::new(gl.clone(), &font, &layout)?;
+    let legendre_glyph_build = started.elapsed();
     let started = Instant::now();
     let low_rank_integral = LowRankIntegralRenderer::new(gl.clone(), &font, &layout)?;
     let low_rank_integral_build = started.elapsed();
@@ -233,6 +249,9 @@ fn main() -> Result<()> {
         benchmark(&gl, "Integrated area tree", || {
             area_quadtree.render([WIDTH as f32, HEIGHT as f32])
         }),
+        benchmark(&gl, "Curve-residual area tree", || {
+            curve_residual.render([WIDTH as f32, HEIGHT as f32])
+        }),
         benchmark(&gl, "Moment area tree", || {
             moment_area_tree.render([WIDTH as f32, HEIGHT as f32])
         }),
@@ -256,6 +275,9 @@ fn main() -> Result<()> {
         }),
         benchmark(&gl, "Spectral glyph", || {
             spectral_glyph.render([WIDTH as f32, HEIGHT as f32])
+        }),
+        benchmark(&gl, "Legendre glyph", || {
+            legendre_glyph.render([WIDTH as f32, HEIGHT as f32])
         }),
         benchmark(&gl, "Low-rank integral", || {
             low_rank_integral.render([WIDTH as f32, HEIGHT as f32])
@@ -403,6 +425,7 @@ fn main() -> Result<()> {
         ("Coverage pyramid", pyramid_build),
         ("Analytic Haar tree", analytic_haar_build),
         ("Integrated area tree", area_quadtree_build),
+        ("Curve-residual area tree", curve_residual_build),
         ("Moment area tree", moment_area_tree_build),
         ("Moment grid", moment_grid_build),
         ("Moment edge grid", moment_edge_grid_build),
@@ -411,6 +434,7 @@ fn main() -> Result<()> {
         ("Packed full-moment grid", packed_moment_grid_build),
         ("Cubic-moment grid", cubic_moment_grid_build),
         ("Spectral glyph", spectral_glyph_build),
+        ("Legendre glyph", legendre_glyph_build),
         ("Low-rank integral", low_rank_integral_build),
         ("Half low-rank integral", half_low_rank_integral_build),
         ("Summed Area Table", sat_build),
@@ -776,6 +800,7 @@ enum BenchmarkWorkload {
     Normal,
     SizeLadder,
     Tiny,
+    Glyph(char),
 }
 
 fn benchmark_args() -> Result<(PathBuf, BenchmarkWorkload, Option<String>)> {
@@ -794,6 +819,23 @@ fn benchmark_args() -> Result<(PathBuf, BenchmarkWorkload, Option<String>)> {
                 bail!("choose only one benchmark workload");
             }
             workload = BenchmarkWorkload::Tiny;
+        } else if argument == "--glyph" {
+            if workload != BenchmarkWorkload::Normal {
+                bail!("choose only one benchmark workload");
+            }
+            let value = arguments
+                .next()
+                .context("--glyph requires one UTF-8 character")?
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("--glyph value must be valid UTF-8"))?;
+            let mut characters = value.chars();
+            let character = characters
+                .next()
+                .context("--glyph requires one UTF-8 character")?;
+            if characters.next().is_some() {
+                bail!("--glyph requires exactly one character");
+            }
+            workload = BenchmarkWorkload::Glyph(character);
         } else if argument == "--only" {
             focused = Some(
                 arguments
@@ -806,7 +848,7 @@ fn benchmark_args() -> Result<(PathBuf, BenchmarkWorkload, Option<String>)> {
             font_path = Some(PathBuf::from(argument));
         } else {
             bail!(
-                "usage: benchmark [FONT.ttf] [--size-ladder|--tiny] [--only exact-strips,interval-strips]"
+                "usage: benchmark [FONT.ttf] [--size-ladder|--tiny|--glyph CHARACTER] [--only exact-strips,interval-strips]"
             );
         }
     }
