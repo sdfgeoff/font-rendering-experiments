@@ -26,6 +26,9 @@ struct Range {
     count: usize,
 }
 
+const INTERVAL_LEVELS: usize = 6;
+const INTERVAL_NODES: usize = (1 << INTERVAL_LEVELS) - 1;
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Instance {
@@ -42,9 +45,11 @@ pub struct ProjectiveStripRenderer {
     vao: glow::VertexArray,
     instance_buffer: glow::Buffer,
     strip_texture: glow::Texture,
+    interval_texture: Option<glow::Texture>,
     strips_by_glyph: HashMap<u16, Vec<Strip>>,
     bounds_by_glyph: HashMap<u16, [f32; 4]>,
     ranges: HashMap<u16, Range>,
+    interval_bases: HashMap<u16, usize>,
     strips: Vec<Strip>,
     instances: Vec<Instance>,
     units_per_em: f32,
@@ -56,7 +61,16 @@ pub struct ProjectiveStripRenderer {
 
 impl ProjectiveStripRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
-        Self::new_with_shaders(gl, font, layout, VERTEX, FRAGMENT, None, "projective-strip")
+        Self::new_with_shaders(
+            gl,
+            font,
+            layout,
+            VERTEX,
+            FRAGMENT,
+            None,
+            "projective-strip",
+            false,
+        )
     }
 
     fn new_with_shaders(
@@ -67,8 +81,9 @@ impl ProjectiveStripRenderer {
         fragment: &str,
         transformed_fragment: Option<&str>,
         shader_name: &str,
+        interval_index: bool,
     ) -> Result<Self> {
-        let (program, transformed_program, vao, instance_buffer, strip_texture) = unsafe {
+        let (program, transformed_program, vao, instance_buffer, strip_texture, interval_texture) = unsafe {
             let program = create_program(&gl, vertex, fragment, shader_name)?;
             let transformed_program = transformed_fragment
                 .map(|fragment| {
@@ -78,6 +93,11 @@ impl ProjectiveStripRenderer {
             let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
             let buffer = gl.create_buffer().map_err(anyhow::Error::msg)?;
             let texture = gl.create_texture().map_err(anyhow::Error::msg)?;
+            let interval_texture = if interval_index {
+                Some(gl.create_texture().map_err(anyhow::Error::msg)?)
+            } else {
+                None
+            };
             gl.bind_vertex_array(Some(vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
             let stride = size_of::<Instance>() as i32;
@@ -93,7 +113,14 @@ impl ProjectiveStripRenderer {
                 );
                 gl.vertex_attrib_divisor(location, 1);
             }
-            (program, transformed_program, vao, buffer, texture)
+            (
+                program,
+                transformed_program,
+                vao,
+                buffer,
+                texture,
+                interval_texture,
+            )
         };
         let mut result = Self {
             timer: Mutex::new(GpuTimer::new(gl.clone())),
@@ -103,9 +130,11 @@ impl ProjectiveStripRenderer {
             vao,
             instance_buffer,
             strip_texture,
+            interval_texture,
             strips_by_glyph: HashMap::new(),
             bounds_by_glyph: HashMap::new(),
             ranges: HashMap::new(),
+            interval_bases: HashMap::new(),
             strips: Vec::new(),
             instances: Vec::new(),
             units_per_em: f32::from(font.summary().units_per_em),
@@ -183,7 +212,15 @@ impl ProjectiveStripRenderer {
                     bounds[2] + expansion,
                     bounds[3] + expansion,
                 ],
-                strip_range: [range.start as f32, range.count as f32, 0.0, 0.0],
+                strip_range: [
+                    range.start as f32,
+                    range.count as f32,
+                    self.interval_bases
+                        .get(&glyph.glyph_id)
+                        .copied()
+                        .unwrap_or(0) as f32,
+                    0.0,
+                ],
                 model: glyph.model,
                 color: glyph.color,
             });
@@ -288,6 +325,86 @@ impl ProjectiveStripRenderer {
             "projective analytic strips",
             data.len() * size_of::<f32>(),
         );
+        if self.interval_texture.is_some() {
+            self.rebuild_interval_texture()?;
+        }
+        Ok(())
+    }
+
+    fn rebuild_interval_texture(&mut self) -> Result<()> {
+        let Some(texture) = self.interval_texture else {
+            return Ok(());
+        };
+        self.interval_bases.clear();
+        let mut data = Vec::<f32>::new();
+        let mut ids: Vec<_> = self.ranges.keys().copied().collect();
+        ids.sort_unstable();
+        for id in ids {
+            let range = self.ranges[&id];
+            let Some(bounds) = self.bounds_by_glyph.get(&id).copied() else {
+                continue;
+            };
+            let expansion = self.units_per_em * 0.02;
+            let y_min = bounds[1] - expansion;
+            let y_max = bounds[3] + expansion;
+            let y_extent = (y_max - y_min).max(1.0e-6);
+            let base = data.len();
+            self.interval_bases.insert(id, base);
+            data.resize(base + INTERVAL_NODES * 2, 0.0);
+            let strips = &self.strips_by_glyph[&id];
+            for level in 0..INTERVAL_LEVELS {
+                let bins = 1 << level;
+                let width = y_extent / bins as f32;
+                for bin in 0..bins {
+                    let node = bins - 1 + bin;
+                    let query_min = y_min + (bin as f32 - 0.5) * width;
+                    let query_max = y_min + (bin as f32 + 1.5) * width;
+                    let start = data.len();
+                    for (local_index, strip) in strips.iter().enumerate() {
+                        if strip.y_max >= query_min && strip.y_min <= query_max {
+                            data.push((range.start + local_index) as f32);
+                        }
+                    }
+                    data[base + node * 2] = start as f32;
+                    data[base + node * 2 + 1] = (data.len() - start) as f32;
+                }
+            }
+        }
+        if data.is_empty() {
+            data.push(0.0);
+        }
+        let width = data.len().next_power_of_two().min(2048);
+        let height = data.len().div_ceil(width);
+        data.resize(width * height, 0.0);
+        unsafe {
+            self.gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+            self.gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_MIN_FILTER,
+                glow::NEAREST as i32,
+            );
+            self.gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_MAG_FILTER,
+                glow::NEAREST as i32,
+            );
+            self.gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::R32F as i32,
+                width as i32,
+                height as i32,
+                0,
+                glow::RED,
+                glow::FLOAT,
+                glow::PixelUnpackData::Slice(Some(bytemuck::cast_slice(&data))),
+            );
+        }
+        self.ledger.set(
+            ResourceKind::Texture,
+            "strip interval index",
+            data.len() * size_of::<f32>(),
+        );
         Ok(())
     }
 
@@ -316,6 +433,14 @@ impl ProjectiveStripRenderer {
             if let Some(location) = self.gl.get_uniform_location(program, "u_strips") {
                 self.gl.uniform_1_i32(Some(&location), 0);
             }
+            if let Some(interval_texture) = self.interval_texture {
+                self.gl.active_texture(glow::TEXTURE1);
+                self.gl
+                    .bind_texture(glow::TEXTURE_2D, Some(interval_texture));
+                if let Some(location) = self.gl.get_uniform_location(program, "u_intervals") {
+                    self.gl.uniform_1_i32(Some(&location), 1);
+                }
+            }
             for (name, matrix) in [
                 ("u_view", &frame.camera.view),
                 ("u_projection", &frame.camera.projection),
@@ -338,6 +463,7 @@ impl ProjectiveStripRenderer {
                 6,
                 i32::try_from(self.instances.len()).unwrap_or(i32::MAX),
             );
+            self.gl.active_texture(glow::TEXTURE0);
         }
         timer.end();
         FrameMetrics {
@@ -362,6 +488,9 @@ impl Drop for ProjectiveStripRenderer {
             self.gl.delete_vertex_array(self.vao);
             self.gl.delete_buffer(self.instance_buffer);
             self.gl.delete_texture(self.strip_texture);
+            if let Some(texture) = self.interval_texture {
+                self.gl.delete_texture(texture);
+            }
         }
     }
 }
@@ -430,6 +559,7 @@ impl ExactAreaStripRenderer {
             &box_fragment,
             Some(EXACT_AREA_FRAGMENT),
             "exact-area-strip",
+            false,
         )?))
     }
 
@@ -447,6 +577,61 @@ impl ExactAreaStripRenderer {
 }
 
 impl Renderer for ExactAreaStripRenderer {
+    fn info(&self) -> RendererInfo {
+        Self::info()
+    }
+    fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        self.0.prepare(font, layout)
+    }
+    fn update_scene(&mut self, scene: &GlyphScene) {
+        self.0.update_scene(scene);
+    }
+    fn render(&mut self, frame: RenderFrame) -> FrameMetrics {
+        self.0.render_frame(frame)
+    }
+}
+
+/// Exact strip integration accelerated by a conservative multilevel y-interval index.
+pub struct IntervalStripRenderer(ProjectiveStripRenderer);
+
+impl IntervalStripRenderer {
+    pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        let box_fragment = EXACT_AREA_FRAGMENT.replacen(
+            "#version 330 core",
+            "#version 330 core\n#define BOX_ONLY\n#define INTERVAL_INDEX",
+            1,
+        );
+        let transformed_fragment = EXACT_AREA_FRAGMENT.replacen(
+            "#version 330 core",
+            "#version 330 core\n#define INTERVAL_INDEX",
+            1,
+        );
+        Ok(Self(ProjectiveStripRenderer::new_with_shaders(
+            gl,
+            font,
+            layout,
+            EXACT_AREA_VERTEX,
+            &box_fragment,
+            Some(&transformed_fragment),
+            "interval-strip",
+            true,
+        )?))
+    }
+
+    pub fn info() -> RendererInfo {
+        RendererInfo {
+            name: "Interval-indexed strips",
+            description: "Exact curve-strip area with conservative derivative-selected interval bins",
+            resolution_independent: true,
+        }
+    }
+
+    pub fn render(&self, viewport: [f32; 2]) -> FrameMetrics {
+        self.0.render(viewport)
+    }
+}
+
+impl Renderer for IntervalStripRenderer {
     fn info(&self) -> RendererInfo {
         Self::info()
     }
@@ -594,6 +779,8 @@ out vec2 v_font_pos;
 out vec4 v_color;
 flat out int v_strip_start;
 flat out int v_strip_count;
+flat out int v_interval_base;
+flat out vec2 v_y_bounds;
 flat out float v_affine;
 void main(){
     const vec2 corners[6]=vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
@@ -601,6 +788,8 @@ void main(){
     vec2 base=mix(i_bounds.xy,i_bounds.zw,corner);
     v_strip_start=int(i_strip_range.x+0.5);
     v_strip_count=int(i_strip_range.y+0.5);
+    v_interval_base=int(i_strip_range.z+0.5);
+    v_y_bounds=i_bounds.yw;
     mat4 model=mat4(i_model0,i_model1,i_model2,i_model3);
     mat4 mvp=u_projection*u_view*model;
     v_affine=float(length(vec2(mvp[0].w,mvp[1].w))<1e-7);
@@ -658,13 +847,30 @@ void main(){
 
 const EXACT_AREA_FRAGMENT: &str = r#"#version 330 core
 uniform sampler2D u_strips;
+#ifdef INTERVAL_INDEX
+uniform sampler2D u_intervals;
+#endif
 in vec2 v_font_pos;
 in vec4 v_color;
 flat in int v_strip_start;
 flat in int v_strip_count;
+flat in int v_interval_base;
+flat in vec2 v_y_bounds;
 flat in float v_affine;
 out vec4 color;
 vec4 loadTexel(int n){int width=textureSize(u_strips,0).x;return texelFetch(u_strips,ivec2(n%width,n/width),0);}
+#ifdef INTERVAL_INDEX
+float loadInterval(int n){int width=textureSize(u_intervals,0).x;return texelFetch(u_intervals,ivec2(n%width,n/width),0).r;}
+ivec2 intervalRange(float centerY,float footprintHeight){
+    float extent=max(v_y_bounds.y-v_y_bounds.x,1e-6);
+    float span=max(footprintHeight/extent,1e-9);
+    int level=int(clamp(floor(log2(1.0/span)),0.0,5.0));
+    int bins=1<<level;
+    int bin=int(clamp(floor((centerY-v_y_bounds.x)/extent*float(bins)),0.0,float(bins-1)));
+    int node=bins-1+bin;
+    return ivec2(loadInterval(v_interval_base+node*2)+0.5,loadInterval(v_interval_base+node*2+1)+0.5);
+}
+#endif
 vec2 curvePoint(vec4 q0,vec4 q1,float t){
     vec2 a=q0.xy,c=q1.xy;
     if(q1.z<0.5)return mix(a,c,t);
@@ -774,7 +980,17 @@ float affineCoverage(vec2 center,vec2 dx,vec2 dy){
     float pixelArea=abs(dx.x*dy.y-dx.y*dy.x),area=0.0;
     float pixelMinY=min(min(c0.y,c1.y),min(c2.y,c3.y)),pixelMaxY=max(max(c0.y,c1.y),max(c2.y,c3.y));
     float pixelMinX=min(min(c0.x,c1.x),min(c2.x,c3.x)),pixelMaxX=max(max(c0.x,c1.x),max(c2.x,c3.x));
-    for(int i=0;i<v_strip_count;i++){int base=(v_strip_start+i)*5;vec4 bounds=loadTexel(base+4);float y0=max(pixelMinY,bounds.x),y1=min(pixelMaxY,bounds.y);
+    int candidateStart=v_strip_start,candidateCount=v_strip_count;
+#ifdef INTERVAL_INDEX
+    ivec2 candidates=intervalRange(center.y,pixelMaxY-pixelMinY);candidateStart=candidates.x;candidateCount=candidates.y;
+#endif
+    for(int i=0;i<candidateCount;i++){
+#ifdef INTERVAL_INDEX
+        int stripIndex=int(loadInterval(candidateStart+i)+0.5);
+#else
+        int stripIndex=candidateStart+i;
+#endif
+        int base=stripIndex*5;vec4 bounds=loadTexel(base+4);float y0=max(pixelMinY,bounds.x),y1=min(pixelMaxY,bounds.y);
         if(y0>=y1||pixelMaxX<=bounds.z||pixelMinX>=bounds.w)continue;float bands[10];int bandCount=2;bands[0]=y0;bands[1]=y1;
         addCut(c0.y,y0,y1,bands,bandCount);addCut(c1.y,y0,y1,bands,bandCount);addCut(c2.y,y0,y1,bands,bandCount);addCut(c3.y,y0,y1,bands,bandCount);
         for(int k=1;k<10;k++){if(k>=bandCount)break;float value=bands[k];int j=k-1;for(;j>=0;j--){if(bands[j]<=value)break;bands[j+1]=bands[j];}bands[j+1]=value;}
@@ -789,8 +1005,17 @@ float exactCoverage(vec2 center,vec2 dx,vec2 dy){
     float xRadius=0.5*abs(dx.x),yRadius=0.5*abs(dy.y);
     float x0=center.x-xRadius,x1=center.x+xRadius,y0=center.y-yRadius,y1=center.y+yRadius;
     float area=0.0;
-    for(int i=0;i<v_strip_count;i++){
-        int base=(v_strip_start+i)*5;vec4 bounds=loadTexel(base+4);
+    int candidateStart=v_strip_start,candidateCount=v_strip_count;
+#ifdef INTERVAL_INDEX
+    ivec2 candidates=intervalRange(center.y,2.0*yRadius);candidateStart=candidates.x;candidateCount=candidates.y;
+#endif
+    for(int i=0;i<candidateCount;i++){
+#ifdef INTERVAL_INDEX
+        int stripIndex=int(loadInterval(candidateStart+i)+0.5);
+#else
+        int stripIndex=candidateStart+i;
+#endif
+        int base=stripIndex*5;vec4 bounds=loadTexel(base+4);
         float ya=max(y0,bounds.x),yb=min(y1,bounds.y);
         if(ya>=yb||x1<=bounds.z||x0>=bounds.w)continue;
         area+=stripArea(loadTexel(base),loadTexel(base+1),loadTexel(base+2),loadTexel(base+3),ya,yb,x0,x1);
@@ -800,8 +1025,17 @@ float exactCoverage(vec2 center,vec2 dx,vec2 dy){
 #ifndef BOX_ONLY
 float sampledInside(vec2 p){
     float inside=0.0;
-    for(int i=0;i<v_strip_count;i++){
-        int base=(v_strip_start+i)*5;vec4 bounds=loadTexel(base+4);
+    int candidateStart=v_strip_start,candidateCount=v_strip_count;
+#ifdef INTERVAL_INDEX
+    ivec2 candidates=intervalRange(p.y,0.0);candidateStart=candidates.x;candidateCount=candidates.y;
+#endif
+    for(int i=0;i<candidateCount;i++){
+#ifdef INTERVAL_INDEX
+        int stripIndex=int(loadInterval(candidateStart+i)+0.5);
+#else
+        int stripIndex=candidateStart+i;
+#endif
+        int base=stripIndex*5;vec4 bounds=loadTexel(base+4);
         if(p.y<bounds.x||p.y>bounds.y||p.x<bounds.z||p.x>bounds.w)continue;
         vec4 l0=loadTexel(base),l1=loadTexel(base+1),r0=loadTexel(base+2),r1=loadTexel(base+3);
         float xl=curveX(l0,l1,p.y),xr=curveX(r0,r1,p.y);if(xl>xr){float swap=xl;xl=xr;xr=swap;}

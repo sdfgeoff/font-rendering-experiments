@@ -66,6 +66,14 @@ MAE, versus 8.983–16.902 for the linear grid and 7.519–15.433 for the radial
 variant. A second `RGB8` texture raises normal GPU time only 8% over radial
 moments in this paired run. This is the strongest fixed-cost, single-representation
 result in the moment family.
+For exact original-curve strips, a six-level conservative y-interval index
+reduces the ordinary workload from 8.689 to 6.617 ms and the 8 px workload from
+7.621 to 5.976 ms without changing a pixel in axis-aligned, rotated, or
+perspective regression scenes. Ordinary storage rises from 889.5 to 921.5 KiB.
+On Rubik Dirt it reduces 225.252 ms to 134.482 ms, but duplicated interval
+references raise storage from 2,585.5 to 3,521.5 KiB. Local rejection helps
+substantially, yet dense horizontal detail still leaves hundreds of candidates
+per pixel; indexing alone does not make pathological exact integration viable.
 
 ## Methods compared
 
@@ -98,6 +106,7 @@ result in the moment family.
 27. **Moment edge grid:** derives a local edge normal from each moment cell's centroid direction. A closed-form projected-square CDF and inverse place a half-plane with exactly the stored area, then integrate its overlap with the pixel footprint.
 28. **Second-moment grid:** stores exact radial spread in a fourth 8-bit channel. A quadratic density fitted to area, centroid, and radial second moment remains analytically integrable over the pixel rectangle with the same bounded 5×5 query.
 29. **Full-moment grid:** stores exact `xx`, `yy`, and `xy` moments in a second `RGB8` grid. A general anisotropic quadratic density matches the complete symmetric tensor and remains closed-form integrable with fixed bounded work.
+30. **Interval-indexed strips:** builds six conservative y-bin levels over exact curve strips. A derivative-selected bin contains every strip that can overlap the footprint, reducing exact integrations without changing the representation or coverage result.
 
 ## Large-text benchmark
 
@@ -196,6 +205,7 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 23. Surface and volume interpretations of the same moments have different failure modes. Area-matched half-planes improve default tiny and normal MAE and remain close to SAT across six fonts, but are twice the cost of linear density and degrade sharply when one cell contains a corner or multiple edges at extreme magnification. First moments identify an edge direction well; they do not prove that the cell contains only one edge.
 24. A radial second moment is a safer refinement than forcing a surface model. It consistently improves the linear grid in the default, six-font, and extreme-zoom comparisons, and costs 24% more GPU time plus 10% more total storage on the normal workload. The modest quality gain suggests that the next useful test needs the full anisotropic second-moment tensor rather than higher isotropic polynomial order.
 25. The full tensor confirms that hypothesis. Cross-covariance and separate axial spread barely change already-good minification, but reduce focused magnification error by roughly 2–3× because a quadratic cell can preserve edge orientation and distinguish line-like from corner-like energy. At 1.283 ms it is still about 6.8× faster than exact strips on ordinary text. It beats strips in five of six focused zoom cases; strips retain the only representation without a finite grid ceiling and win the 768 px `A` case.
+26. Conservative interval bins prove that exact strip cost is partly avoidable search. They save 24% on ordinary DejaVu and 40% on Rubik Dirt with identical pixels, but the rough font remains two orders of magnitude slower than fixed-grid methods. One-dimensional locality cannot reject the many horizontally distinct features sharing the same y range.
 
 ## Practical selection
 
@@ -211,6 +221,7 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 | Balanced fixed-cost moment reconstruction | Second-moment grid | Modest gain for one extra channel and more arithmetic |
 | Best fixed-cost analytic grid | Full-moment grid | Two texture fetches per cell and finite 64×64 base detail |
 | Maximum tiny/extreme accuracy | Analytic scanline strips | Detailed outlines can create many strips |
+| Faster exact original-curve integration | Interval-indexed strips | Extra index memory; rough outlines remain expensive |
 | One sampled representation across minification and zoom | Combined SDF + SAT | Roughly 3× scalar-SDF VRAM |
 | Best exact box-filtered sampled result on sans/CJK | Summed Area Table | Four fetches and 4.25 MiB ordinary allocation |
 | Previous robust vector baseline | Tessellated mesh | Many triangles and per-glyph draws |

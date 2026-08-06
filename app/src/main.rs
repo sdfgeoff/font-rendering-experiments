@@ -22,6 +22,7 @@ use gradient_sdf_renderer::GradientSdfRenderer;
 use hybrid_renderer::HybridRenderer;
 use implicit_quadratic_renderer::ImplicitQuadraticRenderer;
 use implicit_quadrature_renderer::QuadratureImplicitRenderer;
+use interval_strip_renderer::IntervalStripRenderer;
 use lod_renderer::LodRenderer;
 use mesh_renderer::MeshRenderer;
 use moment_area_tree_renderer::MomentAreaTreeRenderer;
@@ -802,6 +803,9 @@ fn approach_summary(id: &str) -> &'static str {
         "full-moment-grid" => {
             "Stores the complete analytic second-moment tensor alongside each grid cell's area and centroid. A general anisotropic quadratic density matches all six moments and remains closed-form integrable over the pixel footprint, testing whether oriented spread resolves details lost by the radial model."
         }
+        "interval-strips" => {
+            "Integrates the original curve-bounded scanline strips exactly, but uses a conservative multilevel y-interval index to reject strips outside each pixel footprint. The index preserves axis-aligned, affine, and perspective paths while making fragment work depend on local rather than whole-glyph complexity."
+        }
         "summed-area-table" => {
             "Stores a two-dimensional prefix sum of glyph coverage. Four texture reads integrate an axis-aligned source rectangle, giving accurate reduction across arbitrary minification ratios."
         }
@@ -892,6 +896,7 @@ fn technique_registry() -> Vec<TechniqueEntry> {
     add!("moment-edge-grid", MomentEdgeGridRenderer);
     add!("second-moment-grid", SecondMomentGridRenderer);
     add!("full-moment-grid", FullMomentGridRenderer);
+    add!("interval-strips", IntervalStripRenderer);
     add!("summed-area-table", SummedAreaTableRenderer);
     add!("sdf", SdfRenderer);
     add!("sdf-sat", SdfSatRenderer);
@@ -1231,7 +1236,7 @@ mod tests {
     #[test]
     fn technique_registry_is_lazy() {
         let registry = technique_registry();
-        assert_eq!(registry.len(), 31);
+        assert_eq!(registry.len(), 32);
         assert_eq!(registry.iter().filter(|entry| entry.visible).count(), 2);
         assert!(registry.iter().all(|entry| entry.renderer.is_none()));
     }

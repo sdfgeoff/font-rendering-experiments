@@ -1309,6 +1309,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "interval-strip-renderer"
+version = "0.1.0"
+dependencies = [
+ "direct-outline-renderer",
+]
+
+[[package]]
 name = "itertools"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2715,6 +2722,7 @@ dependencies = [
  "hybrid-renderer",
  "implicit-quadratic-renderer",
  "implicit-quadrature-renderer",
+ "interval-strip-renderer",
  "lod-renderer",
  "mesh-renderer",
  "moment-area-tree-renderer",

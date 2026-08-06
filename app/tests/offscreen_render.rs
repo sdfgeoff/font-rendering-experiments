@@ -30,6 +30,7 @@ use gradient_sdf_renderer::GradientSdfRenderer;
 use hybrid_renderer::HybridRenderer;
 use implicit_quadratic_renderer::ImplicitQuadraticRenderer;
 use implicit_quadrature_renderer::QuadratureImplicitRenderer;
+use interval_strip_renderer::IntervalStripRenderer;
 use lod_renderer::LodRenderer;
 use mesh_renderer::MeshRenderer;
 use moment_area_tree_renderer::MomentAreaTreeRenderer;
@@ -381,6 +382,20 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert_visible_output("exact strip area", &exact_strip_pixels);
     assert_gpu_timer(&gl, || exact_strips.render([WIDTH as f32, HEIGHT as f32]));
 
+    let interval_strips = IntervalStripRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let interval_strip_pixels = render_and_read(&gl, || {
+        interval_strips.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("interval-indexed strips", &interval_strip_pixels);
+    assert_eq!(
+        alpha_maximum_difference(&exact_strip_pixels, &interval_strip_pixels),
+        0,
+        "interval index must preserve exact strip coverage"
+    );
+    assert_gpu_timer(&gl, || {
+        interval_strips.render([WIDTH as f32, HEIGHT as f32])
+    });
+
     let scanline_strips = ScanlineStripRenderer::new(gl.clone(), &font, &layout).unwrap();
     let scanline_pixels = render_and_read(&gl, || {
         scanline_strips.render([WIDTH as f32, HEIGHT as f32]);
@@ -429,6 +444,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         Box::new(outline_bvh),
         Box::new(reference),
         Box::new(exact_strips),
+        Box::new(interval_strips),
         Box::new(scanline_strips),
         Box::new(strip_cells),
     ] {
@@ -794,6 +810,15 @@ fn validate_exact_strip_area(gl: &Arc<glow::Context>) {
         let exact_pixels = render_and_read(gl, || {
             exact.render([WIDTH as f32, HEIGHT as f32]);
         });
+        let interval = IntervalStripRenderer::new(gl.clone(), &font, &layout).unwrap();
+        let interval_pixels = render_and_read(gl, || {
+            interval.render([WIDTH as f32, HEIGHT as f32]);
+        });
+        assert_eq!(
+            alpha_maximum_difference(&exact_pixels, &interval_pixels),
+            0,
+            "interval index changed exact coverage for {font_name} {sample} at {glyph_px}px"
+        );
         let sampled = ScanlineStripRenderer::new(gl.clone(), &font, &layout).unwrap();
         let sampled_pixels = render_and_read(gl, || {
             sampled.render([WIDTH as f32, HEIGHT as f32]);
@@ -871,6 +896,16 @@ fn validate_rotated_exact_strip_area(gl: &Arc<glow::Context>) {
     let exact_pixels = render_and_read(gl, || {
         exact.render([WIDTH as f32, HEIGHT as f32]);
     });
+    let mut interval = IntervalStripRenderer::new(gl.clone(), &font, &layout).unwrap();
+    Renderer::update_scene(&mut interval, &scene);
+    let interval_pixels = render_and_read(gl, || {
+        interval.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_eq!(
+        alpha_maximum_difference(&exact_pixels, &interval_pixels),
+        0,
+        "interval index changed rotated exact-strip coverage"
+    );
     let mut sampled = ScanlineStripRenderer::new(gl.clone(), &font, &layout).unwrap();
     Renderer::update_scene(&mut sampled, &scene);
     let sampled_pixels = render_and_read(gl, || {

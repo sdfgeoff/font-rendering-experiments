@@ -30,6 +30,7 @@ use gradient_sdf_renderer::GradientSdfRenderer;
 use hybrid_renderer::HybridRenderer;
 use implicit_quadratic_renderer::ImplicitQuadraticRenderer;
 use implicit_quadrature_renderer::QuadratureImplicitRenderer;
+use interval_strip_renderer::IntervalStripRenderer;
 use lod_renderer::LodRenderer;
 use mesh_renderer::MeshRenderer;
 use moment_area_tree_renderer::MomentAreaTreeRenderer;
@@ -57,7 +58,7 @@ const WARMUP_FRAMES: usize = 8;
 const SAMPLES: usize = 40;
 
 fn main() -> Result<()> {
-    let (font_path, workload_kind) = benchmark_args()?;
+    let (font_path, workload_kind, focused) = benchmark_args()?;
     let font = FontData::load(&font_path, 0)?;
     let workload = match workload_kind {
         BenchmarkWorkload::Normal => Workload::lorem(40, 16.0),
@@ -92,6 +93,17 @@ fn main() -> Result<()> {
             gl.get_parameter_string(glow::VERSION)
         )
     };
+
+    if let Some(focused) = focused {
+        return benchmark_focused_strips(
+            &gl,
+            &font,
+            &layout,
+            &font_path,
+            &gl_description,
+            &focused,
+        );
+    }
 
     let started = Instant::now();
     let bitmap = BitmapRenderer::new(gl.clone(), &font, &layout)?;
@@ -150,6 +162,9 @@ fn main() -> Result<()> {
     let started = Instant::now();
     let exact_strips = ExactAreaStripRenderer::new(gl.clone(), &font, &layout)?;
     let exact_strips_build = started.elapsed();
+    let started = Instant::now();
+    let interval_strips = IntervalStripRenderer::new(gl.clone(), &font, &layout)?;
+    let interval_strips_build = started.elapsed();
     let started = Instant::now();
     let strip_cells = StripCellRenderer::new(gl.clone(), &font, &layout)?;
     let strip_cells_build = started.elapsed();
@@ -278,6 +293,9 @@ fn main() -> Result<()> {
         benchmark(&gl, "Exact strip area", || {
             exact_strips.render([WIDTH as f32, HEIGHT as f32])
         }),
+        benchmark(&gl, "Interval-indexed strips", || {
+            interval_strips.render([WIDTH as f32, HEIGHT as f32])
+        }),
         benchmark(&gl, "Strip cells", || {
             strip_cells.render([WIDTH as f32, HEIGHT as f32])
         }),
@@ -369,6 +387,7 @@ fn main() -> Result<()> {
         ("Outline BVH", outline_bvh_build),
         ("Scanline strips", scanline_strips_build),
         ("Exact strip area", exact_strips_build),
+        ("Interval-indexed strips", interval_strips_build),
         ("Strip cells", strip_cells_build),
         ("SDF atlas", sdf_build),
         ("SDF + SAT atlas", sdf_sat_build),
@@ -479,6 +498,58 @@ fn millis(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
 }
 
+fn benchmark_focused_strips(
+    gl: &Arc<glow::Context>,
+    font: &FontData,
+    layout: &text_render_core::Layout,
+    font_path: &Path,
+    gl_description: &str,
+    focused: &str,
+) -> Result<()> {
+    let run_exact = focused.split(',').any(|name| name == "exact-strips");
+    let run_interval = focused.split(',').any(|name| name == "interval-strips");
+    if !run_exact && !run_interval {
+        bail!("focused benchmark supports exact-strips and interval-strips");
+    }
+    println!("Font: {} ({})", font.summary().family, font_path.display());
+    println!("GPU: {gl_description}");
+    println!("| Renderer | GPU p50 | GPU p95 | VRAM | Build |");
+    println!("|---|---:|---:|---:|---:|");
+    if run_exact {
+        let started = Instant::now();
+        let renderer = ExactAreaStripRenderer::new(gl.clone(), font, layout)?;
+        let build = started.elapsed();
+        let result = benchmark(gl, "Exact strip area", || {
+            renderer.render([WIDTH as f32, HEIGHT as f32])
+        });
+        println!(
+            "| {} | {:.3} ms | {:.3} ms | {:.1} KiB | {:.3} ms |",
+            result.name,
+            millis(result.gpu_p50),
+            millis(result.gpu_p95),
+            result.metrics.gpu_bytes as f64 / 1024.0,
+            millis(build)
+        );
+    }
+    if run_interval {
+        let started = Instant::now();
+        let renderer = IntervalStripRenderer::new(gl.clone(), font, layout)?;
+        let build = started.elapsed();
+        let result = benchmark(gl, "Interval-indexed strips", || {
+            renderer.render([WIDTH as f32, HEIGHT as f32])
+        });
+        println!(
+            "| {} | {:.3} ms | {:.3} ms | {:.1} KiB | {:.3} ms |",
+            result.name,
+            millis(result.gpu_p50),
+            millis(result.gpu_p95),
+            result.metrics.gpu_bytes as f64 / 1024.0,
+            millis(build)
+        );
+    }
+    Ok(())
+}
+
 fn create_context() -> Result<(
     Arc<glow::Context>,
     glutin::context::PossiblyCurrentContext,
@@ -522,10 +593,12 @@ enum BenchmarkWorkload {
     Tiny,
 }
 
-fn benchmark_args() -> Result<(PathBuf, BenchmarkWorkload)> {
+fn benchmark_args() -> Result<(PathBuf, BenchmarkWorkload, Option<String>)> {
     let mut font_path = None;
     let mut workload = BenchmarkWorkload::Normal;
-    for argument in std::env::args_os().skip(1) {
+    let mut focused = None;
+    let mut arguments = std::env::args_os().skip(1);
+    while let Some(argument) = arguments.next() {
         if argument == "--size-ladder" {
             if workload != BenchmarkWorkload::Normal {
                 bail!("choose only one benchmark workload");
@@ -536,10 +609,20 @@ fn benchmark_args() -> Result<(PathBuf, BenchmarkWorkload)> {
                 bail!("choose only one benchmark workload");
             }
             workload = BenchmarkWorkload::Tiny;
+        } else if argument == "--only" {
+            focused = Some(
+                arguments
+                    .next()
+                    .context("--only requires a comma-separated renderer list")?
+                    .into_string()
+                    .map_err(|_| anyhow::anyhow!("--only value must be valid UTF-8"))?,
+            );
         } else if font_path.is_none() {
             font_path = Some(PathBuf::from(argument));
         } else {
-            bail!("usage: benchmark [FONT.ttf] [--size-ladder|--tiny]");
+            bail!(
+                "usage: benchmark [FONT.ttf] [--size-ladder|--tiny] [--only exact-strips,interval-strips]"
+            );
         }
     }
     let path = font_path.or_else(|| {
@@ -558,6 +641,7 @@ fn benchmark_args() -> Result<(PathBuf, BenchmarkWorkload)> {
     Ok((
         path.context("no test TTF found; pass a font path as the first argument")?,
         workload,
+        focused,
     ))
 }
 
