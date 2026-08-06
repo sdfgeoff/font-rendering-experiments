@@ -11,6 +11,7 @@ layout(location=6) in vec4 i_color;
 uniform mat4 u_view;
 uniform mat4 u_projection;
 out vec2 v_uv;
+flat out vec4 v_uv_rect;
 out vec4 v_color;
 
 const vec2 CORNERS[6] = vec2[6](
@@ -24,5 +25,6 @@ void main() {
     mat4 model = mat4(i_model0, i_model1, i_model2, i_model3);
     gl_Position = u_projection * u_view * model * vec4(point, 0.0, 1.0);
     v_uv = mix(i_uv.xy, i_uv.zw, corner);
+    v_uv_rect = i_uv;
     v_color = i_color;
 }

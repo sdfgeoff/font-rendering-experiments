@@ -28,7 +28,10 @@ const BITMAP_ATLAS_WIDTH: usize = 1024;
 const PYRAMID_DESIGN_PX: f32 = 192.0;
 const PYRAMID_ATLAS_WIDTH: usize = 2048;
 const PYRAMID_PADDING: usize = 32;
-const SUMMED_AREA_TABLE_PADDING: usize = 2;
+// Keep enough transparent support around each glyph for the SAT's box filter.
+// The SDF atlas uses 12 pixels at 96 px; this is the equivalent margin at the
+// SAT atlas's 192 px design size.
+const SUMMED_AREA_TABLE_PADDING: usize = 24;
 
 #[derive(Clone, Copy)]
 struct Variant {
@@ -85,6 +88,7 @@ const SUMMED_AREA_TABLE_VARIANT: Variant = Variant {
 struct AtlasGlyph {
     metrics: Metrics,
     uv: [f32; 4],
+    padded_uv: [f32; 4],
 }
 
 struct Atlas {
@@ -145,6 +149,12 @@ impl Atlas {
                         glyph_y as f32 / height as f32,
                         (glyph_x + metrics.width) as f32 / atlas_width as f32,
                         (glyph_y + metrics.height) as f32 / height as f32,
+                    ],
+                    padded_uv: [
+                        (glyph_x - padding) as f32 / atlas_width as f32,
+                        (glyph_y - padding) as f32 / height as f32,
+                        (glyph_x + metrics.width + padding) as f32 / atlas_width as f32,
+                        (glyph_y + metrics.height + padding) as f32 / height as f32,
                     ],
                 },
             );
@@ -321,15 +331,26 @@ impl BitmapRenderer {
                 continue;
             }
             let design_to_units = self.units_per_em / self.design_px;
+            let filter_padding = if self.summed_area_table {
+                self.padding as f32
+            } else {
+                0.0
+            };
             self.instances.push(Instance {
                 rect: [
-                    atlas_glyph.metrics.xmin as f32 * design_to_units,
-                    (atlas_glyph.metrics.ymin + atlas_glyph.metrics.height as i32) as f32
+                    (atlas_glyph.metrics.xmin as f32 - filter_padding) * design_to_units,
+                    (atlas_glyph.metrics.ymin as f32
+                        + atlas_glyph.metrics.height as f32
+                        + filter_padding)
                         * design_to_units,
-                    atlas_glyph.metrics.width as f32 * design_to_units,
-                    -(atlas_glyph.metrics.height as f32) * design_to_units,
+                    (atlas_glyph.metrics.width as f32 + 2.0 * filter_padding) * design_to_units,
+                    -(atlas_glyph.metrics.height as f32 + 2.0 * filter_padding) * design_to_units,
                 ],
-                uv: atlas_glyph.uv,
+                uv: if self.summed_area_table {
+                    atlas_glyph.padded_uv
+                } else {
+                    atlas_glyph.uv
+                },
                 model: glyph.model,
                 color: glyph.color,
             });
