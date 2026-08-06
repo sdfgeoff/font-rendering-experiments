@@ -1585,6 +1585,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "moment-edge-grid-renderer"
+version = "0.1.0"
+dependencies = [
+ "moment-grid-renderer",
+]
+
+[[package]]
 name = "moment-grid-renderer"
 version = "0.1.0"
 dependencies = [
@@ -2696,6 +2703,7 @@ dependencies = [
  "lod-renderer",
  "mesh-renderer",
  "moment-area-tree-renderer",
+ "moment-edge-grid-renderer",
  "moment-grid-renderer",
  "outline-bvh-renderer",
  "packed-sdf-sat-renderer",

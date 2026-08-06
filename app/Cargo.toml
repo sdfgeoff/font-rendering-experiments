@@ -32,6 +32,7 @@ summed-area-table-renderer = { path = "../approaches/summed-area-table" }
 lod-renderer = { path = "../approaches/lod" }
 mesh-renderer = { path = "../approaches/mesh" }
 moment-area-tree-renderer = { path = "../approaches/moment-area-tree" }
+moment-edge-grid-renderer = { path = "../approaches/moment-edge-grid" }
 moment-grid-renderer = { path = "../approaches/moment-grid" }
 packed-sdf-sat-renderer = { path = "../approaches/packed-sdf-sat" }
 reference-renderer = { path = "../approaches/reference" }

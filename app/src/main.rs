@@ -24,6 +24,7 @@ use implicit_quadrature_renderer::QuadratureImplicitRenderer;
 use lod_renderer::LodRenderer;
 use mesh_renderer::MeshRenderer;
 use moment_area_tree_renderer::MomentAreaTreeRenderer;
+use moment_edge_grid_renderer::MomentEdgeGridRenderer;
 use moment_grid_renderer::MomentGridRenderer;
 use outline_bvh_renderer::BvhOutlineRenderer;
 use packed_sdf_sat_renderer::PackedSdfSatRenderer;
@@ -790,6 +791,9 @@ fn approach_summary(id: &str) -> &'static str {
         "moment-grid" => {
             "Stores exact area and centroid in a 64 by 64 per-glyph grid whose mip levels aggregate those moments exactly. A derivative-selected level reconstructs linear density in at most 25 intersected cells, providing bounded outline-independent work without SDF thresholds or tree traversal."
         }
+        "moment-edge-grid" => {
+            "Interprets each analytic moment-grid cell as an oriented binary half-plane rather than smooth density. A closed-form projected-square CDF recovers an area-matched edge from coverage and centroid, then integrates it over the pixel footprint with fixed bounded work."
+        }
         "summed-area-table" => {
             "Stores a two-dimensional prefix sum of glyph coverage. Four texture reads integrate an axis-aligned source rectangle, giving accurate reduction across arbitrary minification ratios."
         }
@@ -877,6 +881,7 @@ fn technique_registry() -> Vec<TechniqueEntry> {
     add!("area-quadtree", IntegratedAreaTreeRenderer);
     add!("moment-area-tree", MomentAreaTreeRenderer);
     add!("moment-grid", MomentGridRenderer);
+    add!("moment-edge-grid", MomentEdgeGridRenderer);
     add!("summed-area-table", SummedAreaTableRenderer);
     add!("sdf", SdfRenderer);
     add!("sdf-sat", SdfSatRenderer);
@@ -1216,7 +1221,7 @@ mod tests {
     #[test]
     fn technique_registry_is_lazy() {
         let registry = technique_registry();
-        assert_eq!(registry.len(), 28);
+        assert_eq!(registry.len(), 29);
         assert_eq!(registry.iter().filter(|entry| entry.visible).count(), 2);
         assert!(registry.iter().all(|entry| entry.renderer.is_none()));
     }

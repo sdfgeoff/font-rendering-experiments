@@ -68,8 +68,17 @@ pub struct MomentGridRenderer {
 
 impl MomentGridRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Self::new_with_edge_reconstruction(gl, font, layout, false)
+    }
+
+    fn new_with_edge_reconstruction(
+        gl: Arc<glow::Context>,
+        font: &FontData,
+        layout: &Layout,
+        edge_reconstruction: bool,
+    ) -> Result<Self> {
         let (program, vao, instance_buffer, texture) = unsafe {
-            let program = create_program(&gl)?;
+            let program = create_program(&gl, edge_reconstruction)?;
             let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
             let instance_buffer = gl.create_buffer().map_err(anyhow::Error::msg)?;
             let texture = gl.create_texture().map_err(anyhow::Error::msg)?;
@@ -327,6 +336,59 @@ impl Drop for MomentGridRenderer {
     }
 }
 
+/// Reconstructs each moment cell as an area-matched oriented half-plane.
+pub struct MomentEdgeGridRenderer(MomentGridRenderer);
+
+impl MomentEdgeGridRenderer {
+    pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Ok(Self(MomentGridRenderer::new_with_edge_reconstruction(
+            gl, font, layout, true,
+        )?))
+    }
+
+    pub fn info() -> RendererInfo {
+        RendererInfo {
+            name: "Moment edge grid",
+            description: "Area-matched half-plane reconstruction from analytic moments",
+            resolution_independent: false,
+        }
+    }
+
+    pub fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        self.0.prepare(font, layout)
+    }
+
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        self.0.update_scene(scene);
+    }
+
+    pub fn render(&self, viewport: [f32; 2]) -> FrameMetrics {
+        self.0.render(viewport)
+    }
+
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
+        self.0.render_frame(frame)
+    }
+}
+
+impl Renderer for MomentEdgeGridRenderer {
+    fn info(&self) -> RendererInfo {
+        Self::info()
+    }
+
+    fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        Self::prepare(self, font, layout)
+    }
+
+    fn update_scene(&mut self, scene: &GlyphScene) {
+        Self::update_scene(self, scene);
+    }
+
+    fn render(&mut self, frame: RenderFrame) -> FrameMetrics {
+        self.render_frame(frame)
+    }
+}
+
 fn build_chain(area: &GlyphArea, rect: [f64; 4]) -> Vec<Vec<Cell>> {
     let width = rect[2] - rect[0];
     let height = rect[3] - rect[1];
@@ -419,6 +481,35 @@ in vec2 v_uv;
 in vec4 v_color;
 flat in int v_layer;
 out vec4 color;
+float projectedCdf(float z,vec2 coefficient){
+    float a=max(coefficient.x,coefficient.y),b=min(coefficient.x,coefficient.y);
+    if(a<1e-8)return float(z>=0.0);
+    if(b<1e-8)return clamp(z/a+0.5,0.0,1.0);
+    float edge=b/(2.0*a),limit=0.5*(a+b);
+    if(z<=-limit)return 0.0;if(z>=limit)return 1.0;
+    if(z< -0.5*(a-b)){float q=z+limit;return q*q/(2.0*a*b);}
+    if(z> 0.5*(a-b)){float q=limit-z;return 1.0-q*q/(2.0*a*b);}
+    return clamp(z/a+0.5,edge,1.0-edge);
+}
+float projectedInverse(float coverage,vec2 coefficient){
+    float a=max(coefficient.x,coefficient.y),b=min(coefficient.x,coefficient.y);
+    if(a<1e-8)return 0.0;if(b<1e-8)return a*(coverage-0.5);
+    float edge=b/(2.0*a),limit=0.5*(a+b);
+    if(coverage<edge)return -limit+sqrt(max(2.0*a*b*coverage,0.0));
+    if(coverage>1.0-edge)return limit-sqrt(max(2.0*a*b*(1.0-coverage),0.0));
+    return a*(coverage-0.5);
+}
+float halfPlaneResidual(vec2 lo,vec2 hi,vec3 moments){
+    vec2 span=max(hi-lo,vec2(0.0));float area=span.x*span.y;
+    if(moments.x<=0.0)return 0.0;if(moments.x>=1.0)return area;
+    vec2 direction=moments.yz-vec2(0.5);
+    if(length(direction)<1.0/255.0)return moments.x*area;
+    vec2 normal=-normalize(direction);
+    float threshold=projectedInverse(moments.x,abs(normal));
+    vec2 center=0.5*(lo+hi);
+    float localThreshold=threshold-dot(normal,center-vec2(0.5));
+    return projectedCdf(localThreshold,abs(normal*span))*area;
+}
 float intersectionMoment(vec4 query,ivec2 cell,int dimension,int level){
     if(any(lessThan(cell,ivec2(0)))||any(greaterThanEqual(cell,ivec2(dimension))))return 0.0;
     vec4 bounds=vec4(vec2(cell)/float(dimension),vec2(cell+ivec2(1))/float(dimension));
@@ -428,10 +519,14 @@ float intersectionMoment(vec4 query,ivec2 cell,int dimension,int level){
     vec2 span=max(hi-lo,vec2(0.0));float area=span.x*span.y;
     if(area<=0.0)return 0.0;
     vec3 moments=texelFetch(u_grid,ivec3(cell,v_layer),level).rgb;
+#ifdef EDGE_RECONSTRUCTION
+    return halfPlaneResidual(lo,hi,moments)*extent.x*extent.y;
+#else
     vec2 slope=12.0*moments.x*(moments.yz-vec2(0.5));
     vec2 centeredIntegral=0.5*(hi*hi-lo*lo)-0.5*span;
     float estimate=moments.x*area+slope.x*centeredIntegral.x*span.y+slope.y*centeredIntegral.y*span.x;
     return clamp(estimate,0.0,area)*extent.x*extent.y;
+#endif
 }
 void main(){
     vec2 footprint=abs(dFdx(v_uv))+abs(dFdy(v_uv));
@@ -444,12 +539,21 @@ void main(){
     color=vec4(v_color.rgb*alpha,alpha);
 }"#;
 
-unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
+unsafe fn create_program(gl: &glow::Context, edge_reconstruction: bool) -> Result<glow::Program> {
     unsafe {
+        let fragment = if edge_reconstruction {
+            FRAGMENT.replacen(
+                "#version 330 core",
+                "#version 330 core\n#define EDGE_RECONSTRUCTION",
+                1,
+            )
+        } else {
+            FRAGMENT.to_owned()
+        };
         let program = gl.create_program().map_err(anyhow::Error::msg)?;
         for (kind, source) in [
             (glow::VERTEX_SHADER, VERTEX),
-            (glow::FRAGMENT_SHADER, FRAGMENT),
+            (glow::FRAGMENT_SHADER, fragment.as_str()),
         ] {
             let shader = gl.create_shader(kind).map_err(anyhow::Error::msg)?;
             gl.shader_source(shader, source);

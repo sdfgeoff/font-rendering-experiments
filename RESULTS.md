@@ -44,6 +44,11 @@ strips' 5.825 at about one ninth of the GPU time.
 At 192–768 px, its 8.983–16.902 edge MAE beats scalar SDF in all six focused
 cases but increasingly trails original-curve strips, exposing the finite base
 grid as a gradual curvature loss rather than a hard pixelation threshold.
+Reinterpreting the same moments as area-matched half-planes improves the 8 px
+result to 6.071 MAE in 1.025 ms and the normal result to 5.202 in 1.896 ms. Its
+six-font aggregate is 8.137/82. The sharper surface model helps both 192 px
+glyphs, but a single plane fails on corners at extreme zoom: 768 px `A` edge
+MAE is 29.944 versus the linear grid's 16.902.
 
 ## Methods compared
 
@@ -73,6 +78,7 @@ grid as a gradual curvature loss rather than a hard pixelation threshold.
 24. **Integrated area tree:** intersects the derivative-sized pixel rectangle with the analytic quadtree. Fully contained cells contribute their stored average times intersection area, partial internal cells descend, and partial finest-level cells use their exact aggregate as a uniform residual.
 25. **Moment area tree:** stores exact area plus the normalized covered centroid of each quadtree child. Partial cutoff cells reconstruct a linear density matching those zeroth and first moments, whose overlap with the pixel rectangle is integrated in closed form.
 26. **Moment grid:** stores exact area and covered centroid in a 64×64 `RGB8` texture-array layer per glyph. Exact moment aggregation creates its mip levels; a derivative-selected fixed 5×5 neighbourhood integrates linear cell densities with no tree traversal.
+27. **Moment edge grid:** derives a local edge normal from each moment cell's centroid direction. A closed-form projected-square CDF and inverse place a half-plane with exactly the stored area, then integrate its overlap with the pixel footprint.
 
 ## Large-text benchmark
 
@@ -168,6 +174,7 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 20. Direct area-tree traversal verifies that aggregate interior energy can outperform a sampled SAT on the default DejaVu workload without evaluating Béziers per fragment: 8 px MAE falls from 14.296 to 8.156 at 72% lower memory. A footprint-relative traversal cutoff reduces its cost to 1.360 ms, about 10.5× SAT. Its six-font tiny aggregate is 13.161/131 versus SAT's 7.431/76, so coarse-cell residual approximation remains the accuracy limit and the default-font result does not generalize uniformly.
 21. First moments are useful information rather than redundant metadata. Matching each cutoff cell's area and centroid reduces 8 px DejaVu MAE from 8.156 to 6.029 without changing tree depth or evaluating a curve per fragment. The added node texture raises storage from 1,401.5 to 1,945.5 KiB and GPU time from 1.625 to 2.289 ms in the paired run. Its six-font tiny result nearly matches dense SAT quality at 39% of the memory, while its normal-workload 5.297 MAE slightly beats exact strips at 60% of their GPU time.
 22. The fixed moment grid retains nearly all of that cross-font quality while making work predictable. Its six-font 7.904/89 is only 0.473 MAE and 13 maximum-error levels behind SAT, at one quarter of SAT's storage. On ordinary text it is 9.1× faster than exact strips at nearly identical MAE. This isolates finite 64×64 magnification detail—not minification or outline complexity—as the representation's main remaining limit.
+23. Surface and volume interpretations of the same moments have different failure modes. Area-matched half-planes improve default tiny and normal MAE and remain close to SAT across six fonts, but are twice the cost of linear density and degrade sharply when one cell contains a corner or multiple edges at extreme magnification. First moments identify an edge direction well; they do not prove that the cell contains only one edge.
 
 ## Practical selection
 
@@ -179,6 +186,7 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 | Low-memory direct area minification | Integrated area tree | Variable traversal and coarse-cell residual error |
 | Higher-fidelity volumetric minification | Moment area tree | Extra node texture and linear residual can overshoot locally |
 | Fixed-cost high-quality minification | Moment grid | Finite 64×64 magnification detail and up to 25 fetches |
+| Sharper fixed-cost ordinary text | Moment edge grid | Single-plane assumption fails on corners at extreme zoom |
 | Maximum tiny/extreme accuracy | Analytic scanline strips | Detailed outlines can create many strips |
 | One sampled representation across minification and zoom | Combined SDF + SAT | Roughly 3× scalar-SDF VRAM |
 | Best exact box-filtered sampled result on sans/CJK | Summed Area Table | Four fetches and 4.25 MiB ordinary allocation |
