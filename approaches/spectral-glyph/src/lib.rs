@@ -23,6 +23,14 @@ const MAX_FREQUENCY: i32 = 6;
 const MODE_COUNT: usize =
     MAX_FREQUENCY as usize + MAX_FREQUENCY as usize * (2 * MAX_FREQUENCY as usize + 1);
 const COEFFICIENT_COUNT: usize = MODE_COUNT + 1;
+const LEGENDRE_DEGREE: usize = 12;
+const LEGENDRE_COEFFICIENT_COUNT: usize = (LEGENDRE_DEGREE + 1) * (LEGENDRE_DEGREE + 1);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Basis {
+    Fourier,
+    Legendre,
+}
 
 #[derive(Clone, Copy, Debug)]
 struct SpectralGlyph {
@@ -47,7 +55,9 @@ pub struct SpectralGlyphRenderer {
     coefficient_texture: glow::Texture,
     glyphs: HashMap<u16, SpectralGlyph>,
     built_glyphs: HashSet<u16>,
-    coefficients: Vec<[[f32; 2]; COEFFICIENT_COUNT]>,
+    coefficients: Vec<Vec<[f32; 2]>>,
+    basis: Basis,
+    coefficient_count: usize,
     instances: Vec<Instance>,
     texture_bytes: usize,
     ledger: ResourceLedger,
@@ -57,8 +67,17 @@ pub struct SpectralGlyphRenderer {
 
 impl SpectralGlyphRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Self::new_with_basis(gl, font, layout, Basis::Fourier)
+    }
+
+    fn new_with_basis(
+        gl: Arc<glow::Context>,
+        font: &FontData,
+        layout: &Layout,
+        basis: Basis,
+    ) -> Result<Self> {
         let (program, vao, instance_buffer, coefficient_texture) = unsafe {
-            let program = create_program(&gl)?;
+            let program = create_program(&gl, basis)?;
             let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
             let instance_buffer = gl.create_buffer().map_err(anyhow::Error::msg)?;
             let coefficient_texture = gl.create_texture().map_err(anyhow::Error::msg)?;
@@ -100,6 +119,12 @@ impl SpectralGlyphRenderer {
             glyphs: HashMap::new(),
             built_glyphs: HashSet::new(),
             coefficients: Vec::new(),
+            basis,
+            coefficient_count: if basis == Basis::Fourier {
+                COEFFICIENT_COUNT
+            } else {
+                LEGENDRE_COEFFICIENT_COUNT
+            },
             instances: Vec::new(),
             texture_bytes: 0,
             ledger: ResourceLedger::default(),
@@ -143,7 +168,10 @@ impl SpectralGlyphRenderer {
                 ];
                 let area = GlyphArea::from_store(&outlines, glyph_id);
                 let row = self.coefficients.len();
-                self.coefficients.push(build_coefficients(&area, rect));
+                self.coefficients.push(match self.basis {
+                    Basis::Fourier => build_coefficients(&area, rect).to_vec(),
+                    Basis::Legendre => build_legendre_coefficients(&area, rect),
+                });
                 self.glyphs.insert(
                     glyph_id,
                     SpectralGlyph {
@@ -166,30 +194,56 @@ impl SpectralGlyphRenderer {
 
     fn upload(&mut self) {
         let rows = self.coefficients.len().max(1);
-        let mut texels = vec![0.0_f32; COEFFICIENT_COUNT * rows * 2];
-        for (row, coefficients) in self.coefficients.iter().enumerate() {
-            for (column, coefficient) in coefficients.iter().enumerate() {
-                let target = (row * COEFFICIENT_COUNT + column) * 2;
-                texels[target..target + 2].copy_from_slice(coefficient);
+        if self.basis == Basis::Legendre {
+            let mut texels = vec![0.0_f32; self.coefficient_count * rows];
+            for (row, coefficients) in self.coefficients.iter().enumerate() {
+                for (column, coefficient) in coefficients.iter().enumerate() {
+                    texels[row * self.coefficient_count + column] = coefficient[0];
+                }
             }
+            unsafe {
+                self.gl
+                    .bind_texture(glow::TEXTURE_2D, Some(self.coefficient_texture));
+                self.gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+                self.gl.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::R32F as i32,
+                    self.coefficient_count as i32,
+                    rows as i32,
+                    0,
+                    glow::RED,
+                    glow::FLOAT,
+                    PixelUnpackData::Slice(Some(bytemuck::cast_slice(&texels))),
+                );
+            }
+            self.texture_bytes = texels.len() * size_of::<f32>();
+        } else {
+            let mut texels = vec![0.0_f32; self.coefficient_count * rows * 2];
+            for (row, coefficients) in self.coefficients.iter().enumerate() {
+                for (column, coefficient) in coefficients.iter().enumerate() {
+                    let target = (row * self.coefficient_count + column) * 2;
+                    texels[target..target + 2].copy_from_slice(coefficient);
+                }
+            }
+            unsafe {
+                self.gl
+                    .bind_texture(glow::TEXTURE_2D, Some(self.coefficient_texture));
+                self.gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+                self.gl.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::RG32F as i32,
+                    self.coefficient_count as i32,
+                    rows as i32,
+                    0,
+                    glow::RG,
+                    glow::FLOAT,
+                    PixelUnpackData::Slice(Some(bytemuck::cast_slice(&texels))),
+                );
+            }
+            self.texture_bytes = texels.len() * size_of::<f32>();
         }
-        unsafe {
-            self.gl
-                .bind_texture(glow::TEXTURE_2D, Some(self.coefficient_texture));
-            self.gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
-            self.gl.tex_image_2d(
-                glow::TEXTURE_2D,
-                0,
-                glow::RG32F as i32,
-                COEFFICIENT_COUNT as i32,
-                rows as i32,
-                0,
-                glow::RG,
-                glow::FLOAT,
-                PixelUnpackData::Slice(Some(bytemuck::cast_slice(&texels))),
-            );
-        }
-        self.texture_bytes = texels.len() * size_of::<f32>();
     }
 
     pub fn update_scene(&mut self, scene: &GlyphScene) {
@@ -303,6 +357,62 @@ impl Drop for SpectralGlyphRenderer {
     }
 }
 
+/// Real shifted-Legendre occupancy expansion with analytic box integration.
+pub struct LegendreGlyphRenderer(SpectralGlyphRenderer);
+
+impl LegendreGlyphRenderer {
+    pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Ok(Self(SpectralGlyphRenderer::new_with_basis(
+            gl,
+            font,
+            layout,
+            Basis::Legendre,
+        )?))
+    }
+
+    pub fn info() -> RendererInfo {
+        RendererInfo {
+            name: "Legendre glyph",
+            description: "Real polynomial occupancy moments with closed-form box integration",
+            resolution_independent: false,
+        }
+    }
+
+    pub fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        self.0.prepare(font, layout)
+    }
+
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        self.0.update_scene(scene);
+    }
+
+    pub fn render(&self, viewport: [f32; 2]) -> FrameMetrics {
+        self.0.render(viewport)
+    }
+
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
+        self.0.render_frame(frame)
+    }
+}
+
+impl Renderer for LegendreGlyphRenderer {
+    fn info(&self) -> RendererInfo {
+        Self::info()
+    }
+
+    fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        Self::prepare(self, font, layout)
+    }
+
+    fn update_scene(&mut self, scene: &GlyphScene) {
+        Self::update_scene(self, scene);
+    }
+
+    fn render(&mut self, frame: RenderFrame) -> FrameMetrics {
+        self.render_frame(frame)
+    }
+}
+
 fn modes() -> impl Iterator<Item = (i32, i32)> {
     (1..=MAX_FREQUENCY).map(|kx| (kx, 0)).chain(
         (1..=MAX_FREQUENCY).flat_map(|ky| (-MAX_FREQUENCY..=MAX_FREQUENCY).map(move |kx| (kx, ky))),
@@ -372,6 +482,77 @@ fn build_coefficients(area: &GlyphArea, rect: [f64; 4]) -> [[f32; 2]; COEFFICIEN
     coefficients
 }
 
+fn shifted_legendre_values(x: f64) -> [f64; LEGENDRE_DEGREE + 2] {
+    let mut values = [0.0; LEGENDRE_DEGREE + 2];
+    let t = 2.0 * x - 1.0;
+    values[0] = 1.0;
+    values[1] = t;
+    for degree in 1..=LEGENDRE_DEGREE {
+        values[degree + 1] = ((2 * degree + 1) as f64 * t * values[degree]
+            - degree as f64 * values[degree - 1])
+            / (degree + 1) as f64;
+    }
+    values
+}
+
+fn shifted_legendre_integrals(lo: f64, hi: f64) -> [f64; LEGENDRE_DEGREE + 1] {
+    let at_lo = shifted_legendre_values(lo);
+    let at_hi = shifted_legendre_values(hi);
+    let mut integrals = [0.0; LEGENDRE_DEGREE + 1];
+    integrals[0] = hi - lo;
+    for degree in 1..=LEGENDRE_DEGREE {
+        integrals[degree] = (at_hi[degree + 1] - at_hi[degree - 1] - at_lo[degree + 1]
+            + at_lo[degree - 1])
+            / (2 * (2 * degree + 1)) as f64;
+    }
+    integrals
+}
+
+fn build_legendre_coefficients(area: &GlyphArea, rect: [f64; 4]) -> Vec<[f32; 2]> {
+    let width = rect[2] - rect[0];
+    let height = rect[3] - rect[1];
+    let cell_area = width * height / (SOURCE_GRID * SOURCE_GRID) as f64;
+    let mut coverage = vec![0.0; SOURCE_GRID * SOURCE_GRID];
+    for y in 0..SOURCE_GRID {
+        for x in 0..SOURCE_GRID {
+            let bounds = [
+                rect[0] + width * x as f64 / SOURCE_GRID as f64,
+                rect[1] + height * y as f64 / SOURCE_GRID as f64,
+                rect[0] + width * (x + 1) as f64 / SOURCE_GRID as f64,
+                rect[1] + height * (y + 1) as f64 / SOURCE_GRID as f64,
+            ];
+            coverage[y * SOURCE_GRID + x] = area.covered_area(bounds) / cell_area;
+        }
+    }
+    let cell_integrals: Vec<_> = (0..SOURCE_GRID)
+        .map(|cell| {
+            shifted_legendre_integrals(
+                cell as f64 / SOURCE_GRID as f64,
+                (cell + 1) as f64 / SOURCE_GRID as f64,
+            )
+        })
+        .collect();
+    let mut vertical = vec![0.0_f64; (LEGENDRE_DEGREE + 1) * SOURCE_GRID];
+    for degree_y in 0..=LEGENDRE_DEGREE {
+        for x in 0..SOURCE_GRID {
+            vertical[degree_y * SOURCE_GRID + x] = (0..SOURCE_GRID)
+                .map(|y| coverage[y * SOURCE_GRID + x] * cell_integrals[y][degree_y])
+                .sum();
+        }
+    }
+    let mut coefficients = vec![[0.0_f32; 2]; LEGENDRE_COEFFICIENT_COUNT];
+    for degree_y in 0..=LEGENDRE_DEGREE {
+        for degree_x in 0..=LEGENDRE_DEGREE {
+            let projection: f64 = (0..SOURCE_GRID)
+                .map(|x| vertical[degree_y * SOURCE_GRID + x] * cell_integrals[x][degree_x])
+                .sum();
+            coefficients[degree_y * (LEGENDRE_DEGREE + 1) + degree_x][0] =
+                (projection * (2 * degree_x + 1) as f64 * (2 * degree_y + 1) as f64) as f32;
+        }
+    }
+    coefficients
+}
+
 fn frequency_roots(frequency: i32) -> Vec<[f64; 2]> {
     (0..SOURCE_GRID)
         .map(|coordinate| {
@@ -436,12 +617,42 @@ void main(){
     color=vec4(v_color.rgb*alpha,alpha);
 }"#;
 
-unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
+const LEGENDRE_FRAGMENT: &str = r#"#version 330 core
+uniform sampler2D u_coefficients;
+in vec2 v_uv;
+in vec4 v_color;
+flat in int v_row;
+out vec4 color;
+const int DEGREE=12;
+void legendre(float x,out float values[14]){
+    float t=2.0*x-1.0;values[0]=1.0;values[1]=t;
+    for(int n=1;n<=DEGREE;n++)values[n+1]=(float(2*n+1)*t*values[n]-float(n)*values[n-1])/float(n+1);
+}
+void averagedBasis(float lo,float hi,float fullExtent,out float values[13]){
+    float atLo[14],atHi[14];legendre(lo,atLo);legendre(hi,atHi);
+    float denominator=max(fullExtent,1e-9);values[0]=(hi-lo)/denominator;
+    for(int n=1;n<=DEGREE;n++)values[n]=(atHi[n+1]-atHi[n-1]-atLo[n+1]+atLo[n-1])/(2.0*float(2*n+1)*denominator);
+}
+void main(){
+    vec2 footprint=abs(dFdx(v_uv))+abs(dFdy(v_uv));
+    vec2 lo=max(v_uv-0.5*footprint,vec2(0.0)),hi=min(v_uv+0.5*footprint,vec2(1.0));
+    float bx[13],by[13];averagedBasis(lo.x,hi.x,footprint.x,bx);averagedBasis(lo.y,hi.y,footprint.y,by);
+    float alpha=0.0;
+    for(int y=0;y<=DEGREE;y++)for(int x=0;x<=DEGREE;x++)alpha+=texelFetch(u_coefficients,ivec2(y*13+x,v_row),0).x*bx[x]*by[y];
+    alpha=clamp(alpha,0.0,1.0)*v_color.a;color=vec4(v_color.rgb*alpha,alpha);
+}"#;
+
+unsafe fn create_program(gl: &glow::Context, basis: Basis) -> Result<glow::Program> {
     unsafe {
+        let fragment = if basis == Basis::Fourier {
+            FRAGMENT
+        } else {
+            LEGENDRE_FRAGMENT
+        };
         let program = gl.create_program().map_err(anyhow::Error::msg)?;
         for (kind, source) in [
             (glow::VERTEX_SHADER, VERTEX),
-            (glow::FRAGMENT_SHADER, FRAGMENT),
+            (glow::FRAGMENT_SHADER, fragment),
         ] {
             let shader = gl.create_shader(kind).map_err(anyhow::Error::msg)?;
             gl.shader_source(shader, source);
@@ -450,7 +661,7 @@ unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
                 let log = gl.get_shader_info_log(shader);
                 gl.delete_shader(shader);
                 gl.delete_program(program);
-                bail!("spectral-glyph shader compilation failed: {log}");
+                bail!("global-basis glyph shader compilation failed: {log}");
             }
             gl.attach_shader(program, shader);
             gl.delete_shader(shader);
@@ -459,7 +670,7 @@ unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
         if !gl.get_program_link_status(program) {
             let log = gl.get_program_info_log(program);
             gl.delete_program(program);
-            bail!("spectral-glyph shader link failed: {log}");
+            bail!("global-basis glyph shader link failed: {log}");
         }
         Ok(program)
     }
@@ -497,5 +708,30 @@ mod tests {
         assert!((coefficients[0][0] - 0.25).abs() < 1.0e-6);
         assert!((coefficients[1][0] + 1.0 / (2.0 * std::f32::consts::PI)).abs() < 1.0e-5);
         assert!(coefficients[1][1].abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn shifted_legendre_projection_preserves_constant_occupancy() {
+        let area = GlyphArea::from_segments(&[
+            Segment::line([0.0, 0.0], [1.0, 0.0]),
+            Segment::line([1.0, 0.0], [1.0, 1.0]),
+            Segment::line([1.0, 1.0], [0.0, 1.0]),
+            Segment::line([0.0, 1.0], [0.0, 0.0]),
+        ]);
+        let coefficients = build_legendre_coefficients(&area, [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(coefficients.len(), LEGENDRE_COEFFICIENT_COUNT);
+        assert!((coefficients[0][0] - 1.0).abs() < 1.0e-6);
+        assert!(
+            coefficients[1..]
+                .iter()
+                .all(|coefficient| coefficient[0].abs() < 1.0e-5)
+        );
+    }
+
+    #[test]
+    fn shifted_legendre_antiderivative_integrates_linear_mode() {
+        let integrals = shifted_legendre_integrals(0.25, 0.75);
+        assert!((integrals[0] - 0.5).abs() < 1.0e-12);
+        assert!(integrals[1].abs() < 1.0e-12);
     }
 }

@@ -32,6 +32,7 @@ hybrid-renderer = { path = "../approaches/hybrid" }
 implicit-quadratic-renderer = { path = "../approaches/implicit-quadratic" }
 implicit-quadrature-renderer = { path = "../approaches/implicit-quadrature" }
 interval-strip-renderer = { path = "../approaches/interval-strips" }
+legendre-glyph-renderer = { path = "../approaches/legendre-glyph" }
 outline-bvh-renderer = { path = "../approaches/outline-bvh" }
 summed-area-table-renderer = { path = "../approaches/summed-area-table" }
 lod-renderer = { path = "../approaches/lod" }

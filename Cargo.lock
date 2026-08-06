@@ -1443,6 +1443,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "legendre-glyph-renderer"
+version = "0.1.0"
+dependencies = [
+ "spectral-glyph-renderer",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.189"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2778,6 +2785,7 @@ dependencies = [
  "implicit-quadratic-renderer",
  "implicit-quadrature-renderer",
  "interval-strip-renderer",
+ "legendre-glyph-renderer",
  "lod-renderer",
  "low-rank-integral-renderer",
  "mesh-renderer",

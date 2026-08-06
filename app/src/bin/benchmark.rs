@@ -34,6 +34,7 @@ use hybrid_renderer::HybridRenderer;
 use implicit_quadratic_renderer::ImplicitQuadraticRenderer;
 use implicit_quadrature_renderer::QuadratureImplicitRenderer;
 use interval_strip_renderer::IntervalStripRenderer;
+use legendre_glyph_renderer::LegendreGlyphRenderer;
 use lod_renderer::LodRenderer;
 use low_rank_integral_renderer::LowRankIntegralRenderer;
 use mesh_renderer::MeshRenderer;
@@ -546,6 +547,7 @@ fn benchmark_focused(
     let run_full_moment = focused.split(',').any(|name| name == "full-moment-grid");
     let run_cubic_moment = focused.split(',').any(|name| name == "cubic-moment-grid");
     let run_spectral = focused.split(',').any(|name| name == "spectral-glyph");
+    let run_legendre = focused.split(',').any(|name| name == "legendre-glyph");
     let run_low_rank = focused.split(',').any(|name| name == "low-rank-integral");
     let run_half_low_rank = focused
         .split(',')
@@ -557,12 +559,13 @@ fn benchmark_focused(
         && !run_full_moment
         && !run_cubic_moment
         && !run_spectral
+        && !run_legendre
         && !run_low_rank
         && !run_half_low_rank
         && !run_curve_residual
     {
         bail!(
-            "focused benchmark supports area-quadtree, exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, spectral-glyph, low-rank-integral, half-low-rank-integral, and curve-residual-tree"
+            "focused benchmark supports area-quadtree, exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, spectral-glyph, legendre-glyph, low-rank-integral, half-low-rank-integral, and curve-residual-tree"
         );
     }
     println!("Font: {} ({})", font.summary().family, font_path.display());
@@ -654,6 +657,22 @@ fn benchmark_focused(
         let renderer = SpectralGlyphRenderer::new(gl.clone(), font, layout)?;
         let build = started.elapsed();
         let result = benchmark(gl, "Spectral glyph", || {
+            renderer.render([WIDTH as f32, HEIGHT as f32])
+        });
+        println!(
+            "| {} | {:.3} ms | {:.3} ms | {:.1} KiB | {:.3} ms |",
+            result.name,
+            millis(result.gpu_p50),
+            millis(result.gpu_p95),
+            result.metrics.gpu_bytes as f64 / 1024.0,
+            millis(build)
+        );
+    }
+    if run_legendre {
+        let started = Instant::now();
+        let renderer = LegendreGlyphRenderer::new(gl.clone(), font, layout)?;
+        let build = started.elapsed();
+        let result = benchmark(gl, "Legendre glyph", || {
             renderer.render([WIDTH as f32, HEIGHT as f32])
         });
         println!(

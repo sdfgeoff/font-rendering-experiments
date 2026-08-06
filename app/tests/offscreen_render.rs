@@ -34,6 +34,7 @@ use hybrid_renderer::HybridRenderer;
 use implicit_quadratic_renderer::ImplicitQuadraticRenderer;
 use implicit_quadrature_renderer::QuadratureImplicitRenderer;
 use interval_strip_renderer::IntervalStripRenderer;
+use legendre_glyph_renderer::LegendreGlyphRenderer;
 use lod_renderer::LodRenderer;
 use low_rank_integral_renderer::LowRankIntegralRenderer;
 use mesh_renderer::MeshRenderer;
@@ -256,6 +257,13 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     });
     assert_visible_output("spectral glyph", &spectral_glyph_pixels);
     assert_gpu_timer(&gl, || spectral_glyph.render([WIDTH as f32, HEIGHT as f32]));
+
+    let legendre_glyph = LegendreGlyphRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let legendre_glyph_pixels = render_and_read(&gl, || {
+        legendre_glyph.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("Legendre glyph", &legendre_glyph_pixels);
+    assert_gpu_timer(&gl, || legendre_glyph.render([WIDTH as f32, HEIGHT as f32]));
 
     let low_rank_integral = LowRankIntegralRenderer::new(gl.clone(), &font, &layout).unwrap();
     let low_rank_integral_pixels = render_and_read(&gl, || {
@@ -490,6 +498,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         Box::new(packed_moment_grid),
         Box::new(cubic_moment_grid),
         Box::new(spectral_glyph),
+        Box::new(legendre_glyph),
         Box::new(low_rank_integral),
         Box::new(half_low_rank),
         Box::new(summed_area_table),
@@ -1035,6 +1044,11 @@ fn validate_rotated_exact_strip_area(gl: &Arc<glow::Context>) {
     let spectral_pixels = render_and_read(gl, || {
         spectral.render([WIDTH as f32, HEIGHT as f32]);
     });
+    let mut legendre = LegendreGlyphRenderer::new(gl.clone(), &font, &layout).unwrap();
+    Renderer::update_scene(&mut legendre, &scene);
+    let legendre_pixels = render_and_read(gl, || {
+        legendre.render([WIDTH as f32, HEIGHT as f32]);
+    });
     let mut low_rank = LowRankIntegralRenderer::new(gl.clone(), &font, &layout).unwrap();
     Renderer::update_scene(&mut low_rank, &scene);
     let low_rank_pixels = render_and_read(gl, || {
@@ -1046,10 +1060,12 @@ fn validate_rotated_exact_strip_area(gl: &Arc<glow::Context>) {
     let sampled_max = alpha_maximum_difference(&sampled_pixels, &cpu);
     let spectral_mae = alpha_edge_mean_absolute_difference(&spectral_pixels, &cpu);
     let spectral_max = alpha_maximum_difference(&spectral_pixels, &cpu);
+    let legendre_mae = alpha_edge_mean_absolute_difference(&legendre_pixels, &cpu);
+    let legendre_max = alpha_maximum_difference(&legendre_pixels, &cpu);
     let low_rank_mae = alpha_edge_mean_absolute_difference(&low_rank_pixels, &cpu);
     let low_rank_max = alpha_maximum_difference(&low_rank_pixels, &cpu);
     eprintln!(
-        "rotated exact/sample/spectral/low-rank CPU32 edge MAE/max: {exact_mae:.6}/{exact_max}, {sampled_mae:.6}/{sampled_max}, {spectral_mae:.6}/{spectral_max}, {low_rank_mae:.6}/{low_rank_max}"
+        "rotated exact/sample/spectral/legendre/low-rank CPU32 edge MAE/max: {exact_mae:.6}/{exact_max}, {sampled_mae:.6}/{sampled_max}, {spectral_mae:.6}/{spectral_max}, {legendre_mae:.6}/{legendre_max}, {low_rank_mae:.6}/{low_rank_max}"
     );
     assert!(
         exact_mae < sampled_mae && exact_mae < 0.3 && exact_max <= 3,
@@ -1058,8 +1074,8 @@ fn validate_rotated_exact_strip_area(gl: &Arc<glow::Context>) {
 }
 
 fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
-    let mut mae_totals = [0.0_f32; 20];
-    let mut maximum_totals = [0_u16; 20];
+    let mut mae_totals = [0.0_f32; 21];
+    let mut maximum_totals = [0_u16; 21];
     for (name, sample) in [
         ("DejaVuSans.ttf", 'S'),
         ("DejaVuSerif-Italic.ttf", 'S'),
@@ -1143,6 +1159,10 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         let spectral_glyph_pixels = render_and_read(gl, || {
             spectral_glyph.render([WIDTH as f32, HEIGHT as f32]);
         });
+        let legendre_glyph = LegendreGlyphRenderer::new(gl.clone(), &font, &layout).unwrap();
+        let legendre_glyph_pixels = render_and_read(gl, || {
+            legendre_glyph.render([WIDTH as f32, HEIGHT as f32]);
+        });
         let low_rank_integral = LowRankIntegralRenderer::new(gl.clone(), &font, &layout).unwrap();
         let low_rank_integral_pixels = render_and_read(gl, || {
             low_rank_integral.render([WIDTH as f32, HEIGHT as f32]);
@@ -1200,6 +1220,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         let spectral_glyph_score = score(&spectral_glyph_pixels);
         let low_rank_integral_score = score(&low_rank_integral_pixels);
         let half_low_rank_score = score(&half_low_rank_pixels);
+        let legendre_glyph_score = score(&legendre_glyph_pixels);
         for (index, score) in [
             bitmap_score,
             sdf_score,
@@ -1221,6 +1242,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
             spectral_glyph_score,
             low_rank_integral_score,
             half_low_rank_score,
+            legendre_glyph_score,
         ]
         .into_iter()
         .enumerate()
@@ -1229,7 +1251,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
             maximum_totals[index] += u16::from(score.1);
         }
         eprintln!(
-            "8px {name} {sample} MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, analytic_haar {:.3}/{}, area_tree {:.3}/{}, moment_tree {:.3}/{}, moment_grid {:.3}/{}, moment_edge {:.3}/{}, second_moment {:.3}/{}, full_moment {:.3}/{}, cubic_moment {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}, implicit {:.3}/{}, SDF+SAT {:.3}/{}, packed {:.3}/{}, strips {:.3}/{}, spectral {:.3}/{}, low_rank {:.3}/{}, half_low_rank {:.3}/{}",
+            "8px {name} {sample} MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, analytic_haar {:.3}/{}, area_tree {:.3}/{}, moment_tree {:.3}/{}, moment_grid {:.3}/{}, moment_edge {:.3}/{}, second_moment {:.3}/{}, full_moment {:.3}/{}, cubic_moment {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}, implicit {:.3}/{}, SDF+SAT {:.3}/{}, packed {:.3}/{}, strips {:.3}/{}, spectral {:.3}/{}, low_rank {:.3}/{}, half_low_rank {:.3}/{}, legendre {:.3}/{}",
             bitmap_score.0,
             bitmap_score.1,
             sdf_score.0,
@@ -1270,6 +1292,8 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
             low_rank_integral_score.1,
             half_low_rank_score.0,
             half_low_rank_score.1,
+            legendre_glyph_score.0,
+            legendre_glyph_score.1,
         );
         assert!(
             [
@@ -1292,7 +1316,8 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
                 scanline_score.0,
                 spectral_glyph_score.0,
                 low_rank_integral_score.0,
-                half_low_rank_score.0
+                half_low_rank_score.0,
+                legendre_glyph_score.0
             ]
             .iter()
             .all(|value| value.is_finite()),
@@ -1300,7 +1325,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         );
     }
     eprintln!(
-        "8px corpus totals MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, analytic_haar {:.3}/{}, area_tree {:.3}/{}, moment_tree {:.3}/{}, moment_grid {:.3}/{}, moment_edge {:.3}/{}, second_moment {:.3}/{}, full_moment {:.3}/{}, cubic_moment {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}, implicit {:.3}/{}, SDF+SAT {:.3}/{}, packed {:.3}/{}, strips {:.3}/{}, spectral {:.3}/{}, low_rank {:.3}/{}, half_low_rank {:.3}/{}",
+        "8px corpus totals MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, analytic_haar {:.3}/{}, area_tree {:.3}/{}, moment_tree {:.3}/{}, moment_grid {:.3}/{}, moment_edge {:.3}/{}, second_moment {:.3}/{}, full_moment {:.3}/{}, cubic_moment {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}, implicit {:.3}/{}, SDF+SAT {:.3}/{}, packed {:.3}/{}, strips {:.3}/{}, spectral {:.3}/{}, low_rank {:.3}/{}, half_low_rank {:.3}/{}, legendre {:.3}/{}",
         mae_totals[0],
         maximum_totals[0],
         mae_totals[1],
@@ -1341,6 +1366,8 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         maximum_totals[18],
         mae_totals[19],
         maximum_totals[19],
+        mae_totals[20],
+        maximum_totals[20],
     );
     assert!(
         mae_totals[2] < mae_totals[0]
@@ -1782,6 +1809,10 @@ fn validate_gradient_sdf_zoom(gl: &Arc<glow::Context>, font: &FontData) {
             let spectral_glyph_pixels = render_and_read(gl, || {
                 spectral_glyph.render([WIDTH as f32, HEIGHT as f32]);
             });
+            let legendre_glyph = LegendreGlyphRenderer::new(gl.clone(), font, &layout).unwrap();
+            let legendre_glyph_pixels = render_and_read(gl, || {
+                legendre_glyph.render([WIDTH as f32, HEIGHT as f32]);
+            });
             let low_rank_integral =
                 LowRankIntegralRenderer::new(gl.clone(), font, &layout).unwrap();
             let low_rank_integral_pixels = render_and_read(gl, || {
@@ -1814,10 +1845,12 @@ fn validate_gradient_sdf_zoom(gl: &Arc<glow::Context>, font: &FontData) {
                 alpha_edge_mean_absolute_difference(&cubic_moment_grid_pixels, &analytic_pixels);
             let spectral_glyph_error =
                 alpha_edge_mean_absolute_difference(&spectral_glyph_pixels, &analytic_pixels);
+            let legendre_glyph_error =
+                alpha_edge_mean_absolute_difference(&legendre_glyph_pixels, &analytic_pixels);
             let low_rank_integral_error =
                 alpha_edge_mean_absolute_difference(&low_rank_integral_pixels, &analytic_pixels);
             eprintln!(
-                "{sample} {glyph_px}px edge MAE: scalar {scalar_error:.3}, SDF+SAT {sdf_sat_error:.3}, packed {packed_sdf_sat_error:.3}, cubic {cubic_error:.3}, gradient {gradient_error:.3}, curvature {curvature_error:.3}, mesh {mesh_error:.3}, implicit {implicit_error:.3}, strips {scanline_error:.3}, moment grid {moment_grid_error:.3}, moment edge {moment_edge_grid_error:.3}, second moment {second_moment_grid_error:.3}, full moment {full_moment_grid_error:.3}, cubic moment {cubic_moment_grid_error:.3}, spectral {spectral_glyph_error:.3}, low rank {low_rank_integral_error:.3}"
+                "{sample} {glyph_px}px edge MAE: scalar {scalar_error:.3}, SDF+SAT {sdf_sat_error:.3}, packed {packed_sdf_sat_error:.3}, cubic {cubic_error:.3}, gradient {gradient_error:.3}, curvature {curvature_error:.3}, mesh {mesh_error:.3}, implicit {implicit_error:.3}, strips {scanline_error:.3}, moment grid {moment_grid_error:.3}, moment edge {moment_edge_grid_error:.3}, second moment {second_moment_grid_error:.3}, full moment {full_moment_grid_error:.3}, cubic moment {cubic_moment_grid_error:.3}, spectral {spectral_glyph_error:.3}, legendre {legendre_glyph_error:.3}, low rank {low_rank_integral_error:.3}"
             );
             assert!(
                 sdf_sat_error <= scalar_error + 1.0,
