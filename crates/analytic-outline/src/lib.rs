@@ -7,7 +7,7 @@ use text_render_core::FontData;
 use ttf_parser::{GlyphId, OutlineBuilder};
 
 mod area;
-pub use area::{AreaStrip, GlyphArea};
+pub use area::{AreaMoments, AreaStrip, GlyphArea};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]

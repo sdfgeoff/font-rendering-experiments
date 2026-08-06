@@ -29,6 +29,13 @@ costing 1.360 ms. On the normal 9,213-glyph workload it reaches 6.797 MAE in
 six-font tiny corpus is less favorable: 13.161 aggregate MAE versus SAT's
 7.431. The two tree query modes remain separate GUI approaches because they
 expose a clear quality/throughput choice rather than a universal ordering.
+Adding exact first moments to cutoff cells lowers the same 8 px DejaVu error
+again, from 8.156 to 6.029 MAE. The moment tree costs 2.289 ms and 1,945.5 KiB:
+26% lower error for 41% more GPU time and 39% more storage than uniform-residual
+traversal. Across the six-font tiny corpus it scores 7.595/82 aggregate
+MAE/maximum, essentially matching SAT's 7.431/76 while using 61% less memory.
+On the normal workload it reaches 5.297 MAE in 5.283 ms, versus exact strips at
+5.825/8.734 ms and combined SDF+SAT at 6.376/0.216 ms.
 
 ## Methods compared
 
@@ -56,6 +63,7 @@ expose a clear quality/throughput choice rather than a universal ordering.
 22. **Exact strip area:** reuses analytic scanline strips but integrates the clipped area between their quadratic boundaries in closed form for axis-aligned and affine-transformed text. Its perspective path currently falls back to 4×4 screen-space sampling.
 23. **Analytic Haar tree:** computes exact child-cell energy from original TTF contours and stores a packed adaptive quadtree refined only along boundaries. Four tree traversals at each of two adjacent derivative-selected depths reconstruct a trilinear multiresolution sample.
 24. **Integrated area tree:** intersects the derivative-sized pixel rectangle with the analytic quadtree. Fully contained cells contribute their stored average times intersection area, partial internal cells descend, and partial finest-level cells use their exact aggregate as a uniform residual.
+25. **Moment area tree:** stores exact area plus the normalized covered centroid of each quadtree child. Partial cutoff cells reconstruct a linear density matching those zeroth and first moments, whose overlap with the pixel rectangle is integrated in closed form.
 
 ## Large-text benchmark
 
@@ -149,6 +157,7 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 18. A 4×4 implicit-curve quadrature is another precise negative boundary. It costs 2.945 ms versus the original implicit shader's 2.970 ms in the paired run, with identical 268.9 KiB geometry. Four-font 8 px MAE changes from 58.405 to 58.485 rather than improving; the error is dominated by chord-fill sampling and overlapping add/subtract correction passes, not curve-threshold sampling density.
 19. The analytic Haar tree demonstrates a useful third point between a mip pyramid and SAT. Analytic coefficients improve six-font tiny quality over the dense coverage pyramid while using 37% less total GPU memory, and it approaches SAT quality with 72% less memory. Its explicit tree traversal is 3.1× slower than SAT at 8 px and 4.9× slower than SAT at 16 px, so the result is a memory-for-bandwidth trade rather than a universal replacement.
 20. Direct area-tree traversal verifies that aggregate interior energy can outperform a sampled SAT on the default DejaVu workload without evaluating Béziers per fragment: 8 px MAE falls from 14.296 to 8.156 at 72% lower memory. A footprint-relative traversal cutoff reduces its cost to 1.360 ms, about 10.5× SAT. Its six-font tiny aggregate is 13.161/131 versus SAT's 7.431/76, so coarse-cell residual approximation remains the accuracy limit and the default-font result does not generalize uniformly.
+21. First moments are useful information rather than redundant metadata. Matching each cutoff cell's area and centroid reduces 8 px DejaVu MAE from 8.156 to 6.029 without changing tree depth or evaluating a curve per fragment. The added node texture raises storage from 1,401.5 to 1,945.5 KiB and GPU time from 1.625 to 2.289 ms in the paired run. Its six-font tiny result nearly matches dense SAT quality at 39% of the memory, while its normal-workload 5.297 MAE slightly beats exact strips at 60% of their GPU time.
 
 ## Practical selection
 
@@ -158,6 +167,7 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 | Fast, robust text below 10 px | Combined SDF + SAT | 2.3 MiB ordinary allocation |
 | Memory-conscious analytic minification | Analytic Haar tree | More indirection and finite 256-cell detail |
 | Low-memory direct area minification | Integrated area tree | Variable traversal and coarse-cell residual error |
+| Higher-fidelity volumetric minification | Moment area tree | Extra node texture and linear residual can overshoot locally |
 | Maximum tiny/extreme accuracy | Analytic scanline strips | Detailed outlines can create many strips |
 | One sampled representation across minification and zoom | Combined SDF + SAT | Roughly 3× scalar-SDF VRAM |
 | Best exact box-filtered sampled result on sans/CJK | Summed Area Table | Four fetches and 4.25 MiB ordinary allocation |

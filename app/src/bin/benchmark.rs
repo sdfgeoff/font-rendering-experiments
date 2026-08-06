@@ -31,6 +31,7 @@ use implicit_quadratic_renderer::ImplicitQuadraticRenderer;
 use implicit_quadrature_renderer::QuadratureImplicitRenderer;
 use lod_renderer::LodRenderer;
 use mesh_renderer::MeshRenderer;
+use moment_area_tree_renderer::MomentAreaTreeRenderer;
 use outline_bvh_renderer::BvhOutlineRenderer;
 use packed_sdf_sat_renderer::PackedSdfSatRenderer;
 use reference_renderer::ReferenceRenderer;
@@ -103,6 +104,9 @@ fn main() -> Result<()> {
     let started = Instant::now();
     let area_quadtree = IntegratedAreaTreeRenderer::new(gl.clone(), &font, &layout)?;
     let area_quadtree_build = started.elapsed();
+    let started = Instant::now();
+    let moment_area_tree = MomentAreaTreeRenderer::new(gl.clone(), &font, &layout)?;
+    let moment_area_tree_build = started.elapsed();
     let started = Instant::now();
     let summed_area_table = SummedAreaTableRenderer::new(gl.clone(), &font, &layout)?;
     let sat_build = started.elapsed();
@@ -182,6 +186,9 @@ fn main() -> Result<()> {
         }),
         benchmark(&gl, "Integrated area tree", || {
             area_quadtree.render([WIDTH as f32, HEIGHT as f32])
+        }),
+        benchmark(&gl, "Moment area tree", || {
+            moment_area_tree.render([WIDTH as f32, HEIGHT as f32])
         }),
         benchmark(&gl, "Summed Area Table", || {
             summed_area_table.render([WIDTH as f32, HEIGHT as f32])
@@ -320,6 +327,7 @@ fn main() -> Result<()> {
         ("Coverage pyramid", pyramid_build),
         ("Analytic Haar tree", analytic_haar_build),
         ("Integrated area tree", area_quadtree_build),
+        ("Moment area tree", moment_area_tree_build),
         ("Summed Area Table", sat_build),
         ("Tessellated mesh", mesh_build),
         ("Implicit quadratics", implicit_build),

@@ -31,6 +31,7 @@ use implicit_quadratic_renderer::ImplicitQuadraticRenderer;
 use implicit_quadrature_renderer::QuadratureImplicitRenderer;
 use lod_renderer::LodRenderer;
 use mesh_renderer::MeshRenderer;
+use moment_area_tree_renderer::MomentAreaTreeRenderer;
 use outline_bvh_renderer::BvhOutlineRenderer;
 use packed_sdf_sat_renderer::PackedSdfSatRenderer;
 use reference_renderer::ReferenceRenderer;
@@ -162,6 +163,15 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     });
     assert_visible_output("integrated area tree", &area_quadtree_pixels);
     assert_gpu_timer(&gl, || area_quadtree.render([WIDTH as f32, HEIGHT as f32]));
+
+    let moment_area_tree = MomentAreaTreeRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let moment_area_tree_pixels = render_and_read(&gl, || {
+        moment_area_tree.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("moment area tree", &moment_area_tree_pixels);
+    assert_gpu_timer(&gl, || {
+        moment_area_tree.render([WIDTH as f32, HEIGHT as f32])
+    });
 
     let summed_area_table = SummedAreaTableRenderer::new(gl.clone(), &font, &layout).unwrap();
     let sat_pixels = render_and_read(&gl, || {
@@ -357,6 +367,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         Box::new(pyramid),
         Box::new(analytic_haar),
         Box::new(area_quadtree),
+        Box::new(moment_area_tree),
         Box::new(summed_area_table),
         Box::new(mesh),
         Box::new(sdf),
@@ -387,6 +398,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     let pyramid_covered = covered_pixel_count(&pyramid_pixels);
     let analytic_haar_covered = covered_pixel_count(&analytic_haar_pixels);
     let area_quadtree_covered = covered_pixel_count(&area_quadtree_pixels);
+    let moment_area_tree_covered = covered_pixel_count(&moment_area_tree_pixels);
     let mesh_covered = covered_pixel_count(&mesh_pixels);
     let sat_covered = covered_pixel_count(&sat_pixels);
     let sdf_covered = covered_pixel_count(&sdf_pixels);
@@ -425,6 +437,11 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert!(
         area_quadtree_covered > bitmap_covered / 3 && area_quadtree_covered < bitmap_covered * 3,
         "integrated area-tree coverage {area_quadtree_covered} is implausible versus bitmap coverage {bitmap_covered}"
+    );
+    assert!(
+        moment_area_tree_covered > bitmap_covered / 3
+            && moment_area_tree_covered < bitmap_covered * 3,
+        "moment area-tree coverage {moment_area_tree_covered} is implausible versus bitmap coverage {bitmap_covered}"
     );
     assert!(
         mesh_covered > bitmap_covered / 3 && mesh_covered < bitmap_covered * 3,
@@ -788,8 +805,8 @@ fn validate_rotated_exact_strip_area(gl: &Arc<glow::Context>) {
 }
 
 fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
-    let mut mae_totals = [0.0_f32; 11];
-    let mut maximum_totals = [0_u16; 11];
+    let mut mae_totals = [0.0_f32; 12];
+    let mut maximum_totals = [0_u16; 12];
     for (name, sample) in [
         ("DejaVuSans.ttf", 'S'),
         ("DejaVuSerif-Italic.ttf", 'S'),
@@ -845,6 +862,10 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         let area_quadtree_pixels = render_and_read(gl, || {
             area_quadtree.render([WIDTH as f32, HEIGHT as f32]);
         });
+        let moment_area_tree = MomentAreaTreeRenderer::new(gl.clone(), &font, &layout).unwrap();
+        let moment_area_tree_pixels = render_and_read(gl, || {
+            moment_area_tree.render([WIDTH as f32, HEIGHT as f32]);
+        });
         let summed_area_table = SummedAreaTableRenderer::new(gl.clone(), &font, &layout).unwrap();
         let sat_pixels = render_and_read(gl, || {
             summed_area_table.render([WIDTH as f32, HEIGHT as f32]);
@@ -881,6 +902,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         let pyramid_score = score(&pyramid_pixels);
         let analytic_haar_score = score(&analytic_haar_pixels);
         let area_quadtree_score = score(&area_quadtree_pixels);
+        let moment_area_tree_score = score(&moment_area_tree_pixels);
         let sat_score = score(&sat_pixels);
         let mesh_score = score(&mesh_pixels);
         let implicit_score = score(&implicit_pixels);
@@ -891,6 +913,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
             pyramid_score,
             analytic_haar_score,
             area_quadtree_score,
+            moment_area_tree_score,
             sat_score,
             mesh_score,
             implicit_score,
@@ -905,7 +928,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
             maximum_totals[index] += u16::from(score.1);
         }
         eprintln!(
-            "8px {name} {sample} MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, analytic_haar {:.3}/{}, area_tree {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}, implicit {:.3}/{}, SDF+SAT {:.3}/{}, packed {:.3}/{}, strips {:.3}/{}",
+            "8px {name} {sample} MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, analytic_haar {:.3}/{}, area_tree {:.3}/{}, moment_tree {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}, implicit {:.3}/{}, SDF+SAT {:.3}/{}, packed {:.3}/{}, strips {:.3}/{}",
             bitmap_score.0,
             bitmap_score.1,
             sdf_score.0,
@@ -916,6 +939,8 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
             analytic_haar_score.1,
             area_quadtree_score.0,
             area_quadtree_score.1,
+            moment_area_tree_score.0,
+            moment_area_tree_score.1,
             sat_score.0,
             sat_score.1,
             mesh_score.0,
@@ -936,6 +961,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
                 pyramid_score.0,
                 analytic_haar_score.0,
                 area_quadtree_score.0,
+                moment_area_tree_score.0,
                 sat_score.0,
                 mesh_score.0,
                 implicit_score.0,
@@ -949,7 +975,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         );
     }
     eprintln!(
-        "8px corpus totals MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, analytic_haar {:.3}/{}, area_tree {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}, implicit {:.3}/{}, SDF+SAT {:.3}/{}, packed {:.3}/{}, strips {:.3}/{}",
+        "8px corpus totals MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, analytic_haar {:.3}/{}, area_tree {:.3}/{}, moment_tree {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}, implicit {:.3}/{}, SDF+SAT {:.3}/{}, packed {:.3}/{}, strips {:.3}/{}",
         mae_totals[0],
         maximum_totals[0],
         mae_totals[1],
@@ -972,6 +998,8 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         maximum_totals[9],
         mae_totals[10],
         maximum_totals[10],
+        mae_totals[11],
+        maximum_totals[11],
     );
     assert!(
         mae_totals[2] < mae_totals[0]
@@ -981,7 +1009,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         "coverage pyramid must beat bitmap and SDF aggregate MAE/max across the tiny font corpus"
     );
     assert!(
-        mae_totals[5] < mae_totals[1] && maximum_totals[5] < maximum_totals[1],
+        mae_totals[6] < mae_totals[1] && maximum_totals[6] < maximum_totals[1],
         "Summed Area Table must beat SDF aggregate MAE/max across the tiny font corpus"
     );
     assert!(
@@ -1001,34 +1029,50 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         maximum_totals[3]
     );
     assert!(
-        mae_totals[7] < mae_totals[0]
-            && mae_totals[7] < mae_totals[1]
-            && maximum_totals[7] < maximum_totals[0]
-            && maximum_totals[7] < maximum_totals[1],
+        mae_totals[5] < mae_totals[4] && maximum_totals[5] < maximum_totals[4],
+        "first moments must improve uniform area-tree residuals: moment {:.3}/{}, area {:.3}/{}",
+        mae_totals[5],
+        maximum_totals[5],
+        mae_totals[4],
+        maximum_totals[4]
+    );
+    assert!(
+        mae_totals[5] <= mae_totals[6] + 0.5 && maximum_totals[5] <= maximum_totals[6] + 12,
+        "moment tree must stay near dense-SAT corpus quality: moment {:.3}/{}, SAT {:.3}/{}",
+        mae_totals[5],
+        maximum_totals[5],
+        mae_totals[6],
+        maximum_totals[6]
+    );
+    assert!(
+        mae_totals[8] < mae_totals[0]
+            && mae_totals[8] < mae_totals[1]
+            && maximum_totals[8] < maximum_totals[0]
+            && maximum_totals[8] < maximum_totals[1],
         "implicit quadratics must beat bitmap and SDF aggregate MAE/max across the tiny font corpus"
     );
     assert!(
-        mae_totals[8] < mae_totals[1]
-            && mae_totals[8] < mae_totals[2]
-            && maximum_totals[8] < maximum_totals[1]
-            && maximum_totals[8] < maximum_totals[2],
+        mae_totals[9] < mae_totals[1]
+            && mae_totals[9] < mae_totals[2]
+            && maximum_totals[9] < maximum_totals[1]
+            && maximum_totals[9] < maximum_totals[2],
         "combined SDF/SAT must beat scalar SDF and the coverage pyramid across the outline-reference corpus"
     );
     assert!(
-        mae_totals[9] <= mae_totals[8] + 4.0 && maximum_totals[9] <= maximum_totals[8] + 80,
+        mae_totals[10] <= mae_totals[9] + 4.0 && maximum_totals[10] <= maximum_totals[9] + 80,
         "packed SDF/SAT lost too much corpus quality: packed {:.3}/{}, R32F {:.3}/{}",
-        mae_totals[9],
-        maximum_totals[9],
-        mae_totals[8],
-        maximum_totals[8]
-    );
-    assert!(
-        mae_totals[10] < mae_totals[6] && maximum_totals[10] < maximum_totals[6],
-        "scanline strips must improve on mesh aggregate tiny quality: strips {:.3}/{}, mesh {:.3}/{}",
         mae_totals[10],
         maximum_totals[10],
-        mae_totals[6],
-        maximum_totals[6]
+        mae_totals[9],
+        maximum_totals[9]
+    );
+    assert!(
+        mae_totals[11] < mae_totals[7] && maximum_totals[11] < maximum_totals[7],
+        "scanline strips must improve on mesh aggregate tiny quality: strips {:.3}/{}, mesh {:.3}/{}",
+        mae_totals[11],
+        maximum_totals[11],
+        mae_totals[7],
+        maximum_totals[7]
     );
 }
 

@@ -29,6 +29,34 @@ pub struct GlyphArea {
     strips: Vec<AreaStrip>,
 }
 
+/// Exact zeroth and first moments of covered glyph area.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AreaMoments {
+    pub area: f64,
+    pub x: f64,
+    pub y: f64,
+}
+
+impl std::ops::AddAssign for AreaMoments {
+    fn add_assign(&mut self, rhs: Self) {
+        self.area += rhs.area;
+        self.x += rhs.x;
+        self.y += rhs.y;
+    }
+}
+
+impl std::ops::Sub for AreaMoments {
+    type Output = Self;
+
+    fn sub(self, rhs: Self) -> Self {
+        Self {
+            area: self.area - rhs.area,
+            x: self.x - rhs.x,
+            y: self.y - rhs.y,
+        }
+    }
+}
+
 impl GlyphArea {
     pub fn from_store(store: &OutlineStore, glyph_id: u16) -> Self {
         let Some(glyph) = store.glyphs.get(&glyph_id) else {
@@ -51,19 +79,31 @@ impl GlyphArea {
 
     /// Returns the exact covered area inside `[x_min, y_min, x_max, y_max]`.
     pub fn covered_area(&self, rect: [f64; 4]) -> f64 {
+        self.covered_moments(rect).area
+    }
+
+    /// Returns exact area and first moments inside
+    /// `[x_min, y_min, x_max, y_max]`.
+    pub fn covered_moments(&self, rect: [f64; 4]) -> AreaMoments {
         if rect[0] >= rect[2] || rect[1] >= rect[3] {
-            return 0.0;
+            return AreaMoments::default();
         }
-        self.strips
+        let mut result = self
+            .strips
             .iter()
             .filter_map(|strip| {
                 let y0 = rect[1].max(strip.y_min);
                 let y1 = rect[3].min(strip.y_max);
                 (y0 < y1 && rect[2] > strip.x_min && rect[0] < strip.x_max)
-                    .then(|| strip_area(*strip, y0, y1, rect[0], rect[2]))
+                    .then(|| strip_moments(*strip, y0, y1, rect[0], rect[2]))
             })
-            .sum::<f64>()
-            .clamp(0.0, (rect[2] - rect[0]) * (rect[3] - rect[1]))
+            .fold(AreaMoments::default(), |mut total, value| {
+                total += value;
+                total
+            });
+        let maximum = (rect[2] - rect[0]) * (rect[3] - rect[1]);
+        result.area = result.area.clamp(0.0, maximum);
+        result
     }
 }
 
@@ -259,6 +299,7 @@ fn build_strips(segments: &[Segment]) -> Vec<AreaStrip> {
     strips
 }
 
+#[cfg(test)]
 fn integral_x_dy_at(segment: Segment, t: f64) -> f64 {
     let p0 = segment.p0();
     let p1 = segment.control();
@@ -282,9 +323,57 @@ fn integral_x_dy_at(segment: Segment, t: f64) -> f64 {
     c0 * t + 0.5 * c1 * t * t + c2 / 3.0 * t.powi(3) + 0.25 * c3 * t.powi(4)
 }
 
-fn integral_x_dy(segment: Segment, y0: f64, y1: f64) -> f64 {
-    integral_x_dy_at(segment, curve_t_at_y(segment, y1))
-        - integral_x_dy_at(segment, curve_t_at_y(segment, y0))
+fn polynomial(segment: Segment) -> ([f64; 3], [f64; 3]) {
+    let p0 = segment.p0();
+    let p1 = segment.control();
+    let p2 = segment.p2();
+    let coordinate = |index: usize| {
+        let p0 = f64::from(p0[index]);
+        let p2 = f64::from(p2[index]);
+        if segment.is_quadratic() {
+            let p1 = f64::from(p1[index]);
+            [p0, 2.0 * (p1 - p0), p0 - 2.0 * p1 + p2]
+        } else {
+            [p0, p2 - p0, 0.0]
+        }
+    };
+    (coordinate(0), coordinate(1))
+}
+
+fn multiply(a: &[f64], b: &[f64]) -> Vec<f64> {
+    let mut result = vec![0.0; a.len() + b.len() - 1];
+    for (i, &left) in a.iter().enumerate() {
+        for (j, &right) in b.iter().enumerate() {
+            result[i + j] += left * right;
+        }
+    }
+    result
+}
+
+fn integrate_polynomial(coefficients: &[f64], t: f64) -> f64 {
+    coefficients
+        .iter()
+        .enumerate()
+        .map(|(degree, coefficient)| coefficient * t.powi(degree as i32 + 1) / (degree + 1) as f64)
+        .sum()
+}
+
+fn curve_moments_at(segment: Segment, t: f64) -> AreaMoments {
+    let (x, y) = polynomial(segment);
+    let dy = [y[1], 2.0 * y[2]];
+    let x_dy = multiply(&x, &dy);
+    let x2_dy = multiply(&multiply(&x, &x), &dy);
+    let yx_dy = multiply(&multiply(&y, &x), &dy);
+    AreaMoments {
+        area: integrate_polynomial(&x_dy, t),
+        x: 0.5 * integrate_polynomial(&x2_dy, t),
+        y: integrate_polynomial(&yx_dy, t),
+    }
+}
+
+fn curve_moments(segment: Segment, y0: f64, y1: f64) -> AreaMoments {
+    curve_moments_at(segment, curve_t_at_y(segment, y1))
+        - curve_moments_at(segment, curve_t_at_y(segment, y0))
 }
 
 fn add_x_roots(segment: Segment, edge: f64, y0: f64, y1: f64, cuts: &mut Vec<f64>) {
@@ -326,18 +415,26 @@ fn add_x_roots(segment: Segment, edge: f64, y0: f64, y1: f64, cuts: &mut Vec<f64
     }
 }
 
-fn clamped_integral(segment: Segment, y0: f64, y1: f64, x0: f64, x1: f64) -> f64 {
-    let x = curve_x(segment, 0.5 * (y0 + y1));
-    if x <= x0 {
-        x0 * (y1 - y0)
-    } else if x >= x1 {
-        x1 * (y1 - y0)
-    } else {
-        integral_x_dy(segment, y0, y1)
+fn constant_boundary_moments(x: f64, y0: f64, y1: f64) -> AreaMoments {
+    AreaMoments {
+        area: x * (y1 - y0),
+        x: 0.5 * x * x * (y1 - y0),
+        y: 0.5 * x * (y1 * y1 - y0 * y0),
     }
 }
 
-fn strip_area(strip: AreaStrip, y0: f64, y1: f64, x0: f64, x1: f64) -> f64 {
+fn clamped_moments(segment: Segment, y0: f64, y1: f64, x0: f64, x1: f64) -> AreaMoments {
+    let x = curve_x(segment, 0.5 * (y0 + y1));
+    if x <= x0 {
+        constant_boundary_moments(x0, y0, y1)
+    } else if x >= x1 {
+        constant_boundary_moments(x1, y0, y1)
+    } else {
+        curve_moments(segment, y0, y1)
+    }
+}
+
+fn strip_moments(strip: AreaStrip, y0: f64, y1: f64, x0: f64, x1: f64) -> AreaMoments {
     let mut cuts = vec![y0, y1];
     for segment in [strip.left, strip.right] {
         add_x_roots(segment, x0, y0, y1, &mut cuts);
@@ -355,10 +452,17 @@ fn strip_area(strip: AreaStrip, y0: f64, y1: f64, x0: f64, x1: f64) -> f64 {
             } else {
                 (strip.right, strip.left)
             };
-            (clamped_integral(right, ya, yb, x0, x1) - clamped_integral(left, ya, yb, x0, x1))
-                .max(0.0)
+            let mut moments =
+                clamped_moments(right, ya, yb, x0, x1) - clamped_moments(left, ya, yb, x0, x1);
+            if moments.area < 0.0 {
+                moments = AreaMoments::default();
+            }
+            moments
         })
-        .sum()
+        .fold(AreaMoments::default(), |mut total, value| {
+            total += value;
+            total
+        })
 }
 
 #[cfg(test)]
@@ -376,6 +480,11 @@ mod tests {
         assert!((area.covered_area([0.0, 0.0, 10.0, 10.0]) - 100.0).abs() < 1.0e-9);
         assert!((area.covered_area([2.0, 1.0, 7.0, 6.0]) - 25.0).abs() < 1.0e-9);
         assert_eq!(area.covered_area([20.0, 20.0, 30.0, 30.0]), 0.0);
+
+        let moments = area.covered_moments([2.0, 1.0, 7.0, 6.0]);
+        assert!((moments.area - 25.0).abs() < 1.0e-9);
+        assert!((moments.x - 25.0 * 4.5).abs() < 1.0e-9);
+        assert!((moments.y - 25.0 * 3.5).abs() < 1.0e-9);
     }
 
     #[test]
@@ -385,6 +494,8 @@ mod tests {
             Segment::line([10.0, 0.0], [0.0, 0.0]),
         ]);
         assert!((area.covered_area([-1.0, -1.0, 11.0, 6.0]) - 100.0 / 3.0).abs() < 1.0e-6);
+        let moments = area.covered_moments([-1.0, -1.0, 11.0, 6.0]);
+        assert!((moments.x / moments.area - 5.0).abs() < 1.0e-6);
     }
 
     #[test]

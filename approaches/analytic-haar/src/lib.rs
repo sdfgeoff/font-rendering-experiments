@@ -7,7 +7,7 @@ use std::{
     time::Instant,
 };
 
-use analytic_outline::{GlyphArea, OutlineStore};
+use analytic_outline::{AreaMoments, GlyphArea, OutlineStore};
 use anyhow::{Result, bail};
 use bytemuck::{Pod, Zeroable};
 use gl_timer::GpuTimer;
@@ -29,6 +29,14 @@ const LEAF_BIT: u32 = 1 << 31;
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
 struct Node {
     children: [u32; 4],
+    centroids: [u32; 4],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QueryMode {
+    Haar,
+    Integrated,
+    Moments,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -53,6 +61,7 @@ pub struct AnalyticHaarRenderer {
     vao: glow::VertexArray,
     instance_buffer: glow::Buffer,
     node_texture: glow::Texture,
+    moment_texture: Option<glow::Texture>,
     nodes: Vec<Node>,
     glyphs: HashMap<u16, GlyphTree>,
     built_glyphs: HashSet<u16>,
@@ -66,20 +75,23 @@ pub struct AnalyticHaarRenderer {
 
 impl AnalyticHaarRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
-        Self::new_with_integrated_query(gl, font, layout, false)
+        Self::new_with_query_mode(gl, font, layout, QueryMode::Haar)
     }
 
-    fn new_with_integrated_query(
+    fn new_with_query_mode(
         gl: Arc<glow::Context>,
         font: &FontData,
         layout: &Layout,
-        integrated_query: bool,
+        query_mode: QueryMode,
     ) -> Result<Self> {
-        let (program, vao, instance_buffer, node_texture) = unsafe {
-            let program = create_program(&gl, integrated_query)?;
+        let (program, vao, instance_buffer, node_texture, moment_texture) = unsafe {
+            let program = create_program(&gl, query_mode)?;
             let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
             let instance_buffer = gl.create_buffer().map_err(anyhow::Error::msg)?;
             let node_texture = gl.create_texture().map_err(anyhow::Error::msg)?;
+            let moment_texture = (query_mode == QueryMode::Moments)
+                .then(|| gl.create_texture().map_err(anyhow::Error::msg))
+                .transpose()?;
             gl.bind_vertex_array(Some(vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(instance_buffer));
             let stride = size_of::<Instance>() as i32;
@@ -95,18 +107,20 @@ impl AnalyticHaarRenderer {
                 );
                 gl.vertex_attrib_divisor(location, 1);
             }
-            gl.bind_texture(glow::TEXTURE_2D, Some(node_texture));
-            gl.tex_parameter_i32(
-                glow::TEXTURE_2D,
-                glow::TEXTURE_MIN_FILTER,
-                glow::NEAREST as i32,
-            );
-            gl.tex_parameter_i32(
-                glow::TEXTURE_2D,
-                glow::TEXTURE_MAG_FILTER,
-                glow::NEAREST as i32,
-            );
-            (program, vao, instance_buffer, node_texture)
+            for texture in std::iter::once(node_texture).chain(moment_texture) {
+                gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D,
+                    glow::TEXTURE_MIN_FILTER,
+                    glow::NEAREST as i32,
+                );
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D,
+                    glow::TEXTURE_MAG_FILTER,
+                    glow::NEAREST as i32,
+                );
+            }
+            (program, vao, instance_buffer, node_texture, moment_texture)
         };
         let mut renderer = Self {
             timer: Mutex::new(GpuTimer::new(gl.clone())),
@@ -115,6 +129,7 @@ impl AnalyticHaarRenderer {
             vao,
             instance_buffer,
             node_texture,
+            moment_texture,
             nodes: Vec::new(),
             glyphs: HashMap::new(),
             built_glyphs: HashSet::new(),
@@ -162,7 +177,13 @@ impl AnalyticHaarRenderer {
                 ];
                 let area = GlyphArea::from_store(&outlines, glyph_id);
                 let root_coverage = coverage_in_rect(&area, rect);
-                let root = build_node(&area, rect, 0, &mut self.nodes)?;
+                let root = build_node(
+                    &area,
+                    rect,
+                    0,
+                    self.moment_texture.is_some(),
+                    &mut self.nodes,
+                )?;
                 self.glyphs.insert(
                     glyph_id,
                     GlyphTree {
@@ -189,8 +210,10 @@ impl AnalyticHaarRenderer {
         let texel_count = self.nodes.len().max(1);
         let width = texel_count.min(NODE_TEXTURE_WIDTH);
         let height = texel_count.div_ceil(width);
-        let mut data = vec![Node::default(); width * height];
-        data[..self.nodes.len()].copy_from_slice(&self.nodes);
+        let mut children = vec![[0_u32; 4]; width * height];
+        for (target, node) in children.iter_mut().zip(&self.nodes) {
+            *target = node.children;
+        }
         unsafe {
             self.gl
                 .bind_texture(glow::TEXTURE_2D, Some(self.node_texture));
@@ -203,10 +226,30 @@ impl AnalyticHaarRenderer {
                 0,
                 glow::RGBA_INTEGER,
                 glow::UNSIGNED_INT,
-                PixelUnpackData::Slice(Some(bytemuck::cast_slice(&data))),
+                PixelUnpackData::Slice(Some(bytemuck::cast_slice(&children))),
             );
+            if let Some(texture) = self.moment_texture {
+                let mut centroids = vec![[0_u32; 4]; width * height];
+                for (target, node) in centroids.iter_mut().zip(&self.nodes) {
+                    *target = node.centroids;
+                }
+                self.gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+                self.gl.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::RGBA32UI as i32,
+                    width as i32,
+                    height as i32,
+                    0,
+                    glow::RGBA_INTEGER,
+                    glow::UNSIGNED_INT,
+                    PixelUnpackData::Slice(Some(bytemuck::cast_slice(&centroids))),
+                );
+            }
         }
-        self.node_texture_bytes = data.len() * size_of::<Node>();
+        self.node_texture_bytes = children.len()
+            * size_of::<[u32; 4]>()
+            * if self.moment_texture.is_some() { 2 } else { 1 };
     }
 
     pub fn update_scene(&mut self, scene: &GlyphScene) {
@@ -266,6 +309,13 @@ impl AnalyticHaarRenderer {
             if let Some(location) = self.gl.get_uniform_location(self.program, "u_nodes") {
                 self.gl.uniform_1_i32(Some(&location), 0);
             }
+            if let Some(texture) = self.moment_texture {
+                self.gl.active_texture(glow::TEXTURE1);
+                self.gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+                if let Some(location) = self.gl.get_uniform_location(self.program, "u_moments") {
+                    self.gl.uniform_1_i32(Some(&location), 1);
+                }
+            }
             for (name, matrix) in [
                 ("u_view", &frame.camera.view),
                 ("u_projection", &frame.camera.projection),
@@ -277,6 +327,10 @@ impl AnalyticHaarRenderer {
             }
             self.gl
                 .draw_arrays_instanced(glow::TRIANGLES, 0, 6, self.instances.len() as i32);
+            // Texture-unit selection is shared GL state. Keep the renderer
+            // contract neutral for single-texture techniques that bind the
+            // current unit without selecting it explicitly.
+            self.gl.active_texture(glow::TEXTURE0);
         }
         timer.end();
         FrameMetrics {
@@ -320,6 +374,9 @@ impl Drop for AnalyticHaarRenderer {
             self.gl.delete_vertex_array(self.vao);
             self.gl.delete_buffer(self.instance_buffer);
             self.gl.delete_texture(self.node_texture);
+            if let Some(texture) = self.moment_texture {
+                self.gl.delete_texture(texture);
+            }
         }
     }
 }
@@ -329,8 +386,11 @@ pub struct IntegratedAreaTreeRenderer(AnalyticHaarRenderer);
 
 impl IntegratedAreaTreeRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
-        Ok(Self(AnalyticHaarRenderer::new_with_integrated_query(
-            gl, font, layout, true,
+        Ok(Self(AnalyticHaarRenderer::new_with_query_mode(
+            gl,
+            font,
+            layout,
+            QueryMode::Integrated,
         )?))
     }
 
@@ -363,6 +423,66 @@ impl IntegratedAreaTreeRenderer {
     }
 }
 
+/// Direct area traversal whose cutoff cells retain exact first moments.
+pub struct MomentAreaTreeRenderer(AnalyticHaarRenderer);
+
+impl MomentAreaTreeRenderer {
+    pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Ok(Self(AnalyticHaarRenderer::new_with_query_mode(
+            gl,
+            font,
+            layout,
+            QueryMode::Moments,
+        )?))
+    }
+
+    pub fn info() -> RendererInfo {
+        RendererInfo {
+            name: "Moment area tree",
+            description: "Analytic area tree with first-moment residual reconstruction",
+            resolution_independent: false,
+        }
+    }
+
+    pub fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        self.0.prepare(font, layout)
+    }
+
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        self.0.update_scene(scene);
+    }
+
+    pub fn render(&self, viewport: [f32; 2]) -> FrameMetrics {
+        self.0.render(viewport)
+    }
+
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
+        self.0.render_frame(frame)
+    }
+
+    pub fn node_count(&self) -> usize {
+        self.0.node_count()
+    }
+}
+
+impl Renderer for MomentAreaTreeRenderer {
+    fn info(&self) -> RendererInfo {
+        Self::info()
+    }
+
+    fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        Self::prepare(self, font, layout)
+    }
+
+    fn update_scene(&mut self, scene: &GlyphScene) {
+        Self::update_scene(self, scene);
+    }
+
+    fn render(&mut self, frame: RenderFrame) -> FrameMetrics {
+        self.render_frame(frame)
+    }
+}
+
 impl Renderer for IntegratedAreaTreeRenderer {
     fn info(&self) -> RendererInfo {
         Self::info()
@@ -387,6 +507,33 @@ fn coverage_in_rect(area: &GlyphArea, rect: [f64; 4]) -> f32 {
         return 0.0;
     }
     (area.covered_area(rect) / rect_area).clamp(0.0, 1.0) as f32
+}
+
+fn coverage_and_centroid(area: &GlyphArea, rect: [f64; 4]) -> (f32, u32) {
+    let rect_area = (rect[2] - rect[0]) * (rect[3] - rect[1]);
+    if rect_area <= 0.0 {
+        return (0.0, pack_centroid([0.5, 0.5]));
+    }
+    let AreaMoments {
+        area: covered,
+        x,
+        y,
+    } = area.covered_moments(rect);
+    let coverage = (covered / rect_area).clamp(0.0, 1.0) as f32;
+    if covered <= rect_area * 1.0e-12 {
+        return (coverage, pack_centroid([0.5, 0.5]));
+    }
+    let centroid = [
+        ((x / covered - rect[0]) / (rect[2] - rect[0])).clamp(0.0, 1.0) as f32,
+        ((y / covered - rect[1]) / (rect[3] - rect[1])).clamp(0.0, 1.0) as f32,
+    ];
+    (coverage, pack_centroid(centroid))
+}
+
+fn pack_centroid(centroid: [f32; 2]) -> u32 {
+    let x = (centroid[0].clamp(0.0, 1.0) * u16::MAX as f32).round() as u32;
+    let y = (centroid[1].clamp(0.0, 1.0) * u16::MAX as f32).round() as u32;
+    x | (y << 16)
 }
 
 fn child_rect(rect: [f64; 4], quadrant: usize) -> [f64; 4] {
@@ -418,29 +565,53 @@ fn decode_coverage(code: u32) -> f32 {
     ((code >> COVERAGE_SHIFT) & COVERAGE_MASK) as f32 / COVERAGE_MASK as f32
 }
 
-fn build_node(area: &GlyphArea, rect: [f64; 4], depth: u32, nodes: &mut Vec<Node>) -> Result<u32> {
+fn build_node(
+    area: &GlyphArea,
+    rect: [f64; 4],
+    depth: u32,
+    include_moments: bool,
+    nodes: &mut Vec<Node>,
+) -> Result<u32> {
     if nodes.len() > INDEX_MASK as usize {
         bail!("analytic Haar tree exceeded its {}-node index", INDEX_MASK);
     }
     let index = nodes.len() as u32;
     nodes.push(Node::default());
     let mut children = [0; 4];
+    let mut centroids = [0; 4];
     for (quadrant, code) in children.iter_mut().enumerate() {
         let child_bounds = child_rect(rect, quadrant);
-        let coverage = coverage_in_rect(area, child_bounds);
+        let (coverage, centroid) = if include_moments {
+            coverage_and_centroid(area, child_bounds)
+        } else {
+            (
+                coverage_in_rect(area, child_bounds),
+                pack_centroid([0.5, 0.5]),
+            )
+        };
+        centroids[quadrant] = centroid;
         let partial = coverage > 1.0e-7 && coverage < 1.0 - 1.0e-7;
         let child = if partial && depth + 1 < MAX_DEPTH {
-            Some(build_node(area, child_bounds, depth + 1, nodes)?)
+            Some(build_node(
+                area,
+                child_bounds,
+                depth + 1,
+                include_moments,
+                nodes,
+            )?)
         } else {
             None
         };
         *code = encode_child(coverage, child);
     }
-    nodes[index as usize] = Node { children };
+    nodes[index as usize] = Node {
+        children,
+        centroids,
+    };
     Ok(index)
 }
 
-unsafe fn create_program(gl: &glow::Context, integrated_query: bool) -> Result<glow::Program> {
+unsafe fn create_program(gl: &glow::Context, query_mode: QueryMode) -> Result<glow::Program> {
     const VERTEX: &str = r#"#version 330 core
 layout(location=0) in vec4 i_rect;
 layout(location=1) in vec4 i_tree;
@@ -465,6 +636,9 @@ void main(){
 }"#;
     const FRAGMENT_SOURCE: &str = r#"#version 330 core
 uniform usampler2D u_nodes;
+#ifdef MOMENT_QUERY
+uniform usampler2D u_moments;
+#endif
 in vec2 v_uv;
 in vec4 v_color;
 flat in uint v_root;
@@ -474,6 +648,9 @@ const uint INDEX_MASK=(1u<<21u)-1u;
 const uint COVERAGE_MASK=(1u<<10u)-1u;
 const uint LEAF_BIT=1u<<31u;
 uvec4 loadNode(uint index){uint width=uint(textureSize(u_nodes,0).x);return texelFetch(u_nodes,ivec2(index%width,index/width),0);}
+#ifdef MOMENT_QUERY
+uvec4 loadMoments(uint index){uint width=uint(textureSize(u_moments,0).x);return texelFetch(u_moments,ivec2(index%width,index/width),0);}
+#endif
 uint selectChild(uvec4 node,uint quadrant){return quadrant==0u?node.x:(quadrant==1u?node.y:(quadrant==2u?node.z:node.w));}
 float coverageOf(uint code){return float((code>>21u)&COVERAGE_MASK)/float(COVERAGE_MASK);}
 float treeCell(vec2 uv,int targetDepth){
@@ -500,6 +677,21 @@ float filteredLevel(vec2 uv,int level){
 float intersectionArea(vec4 a,vec4 b){
     vec2 extent=max(min(a.zw,b.zw)-max(a.xy,b.xy),vec2(0.0));return extent.x*extent.y;
 }
+float residualArea(vec4 query,vec4 bounds,float coverage,uint packedCentroid){
+    vec2 extent=bounds.zw-bounds.xy;
+    vec2 lo=clamp((query.xy-bounds.xy)/extent,vec2(0.0),vec2(1.0));
+    vec2 hi=clamp((query.zw-bounds.xy)/extent,vec2(0.0),vec2(1.0));
+    vec2 span=max(hi-lo,vec2(0.0));float normalizedArea=span.x*span.y;
+#ifdef MOMENT_QUERY
+    vec2 centerOfEnergy=vec2(float(packedCentroid&65535u),float(packedCentroid>>16u))/65535.0;
+    vec2 slope=12.0*coverage*(centerOfEnergy-vec2(0.5));
+    vec2 centeredIntegral=0.5*(hi*hi-lo*lo)-0.5*span;
+    float estimate=coverage*normalizedArea+slope.x*centeredIntegral.x*span.y+slope.y*centeredIntegral.y*span.x;
+    return clamp(estimate,0.0,normalizedArea)*extent.x*extent.y;
+#else
+    return coverage*normalizedArea*extent.x*extent.y;
+#endif
+}
 float integratedTree(vec2 center,vec2 footprint){
     vec4 query=vec4(center-0.5*footprint,center+0.5*footprint);
     float queryArea=max(footprint.x*footprint.y,1e-12),sum=0.0;
@@ -509,15 +701,23 @@ float integratedTree(vec2 center,vec2 footprint){
         if(stackSize<=0)break;
         stackSize--;uint nodeIndex=nodeStack[stackSize];vec4 bounds=boundsStack[stackSize];
         vec2 middle=0.5*(bounds.xy+bounds.zw);uvec4 node=loadNode(nodeIndex);
+#ifdef MOMENT_QUERY
+        uvec4 moments=loadMoments(nodeIndex);
+#endif
         for(int quadrant=0;quadrant<4;quadrant++){
             bool right=(quadrant&1)!=0,top=(quadrant&2)!=0;
             vec4 childBounds=vec4(right?middle.x:bounds.x,top?middle.y:bounds.y,right?bounds.z:middle.x,top?bounds.w:middle.y);
             float overlap=intersectionArea(query,childBounds);if(overlap<=0.0)continue;
             uint code=selectChild(node,uint(quadrant));float coverage=coverageOf(code);
+            uint encodedMoment=0u;
+#ifdef MOMENT_QUERY
+            encodedMoment=selectChild(moments,uint(quadrant));
+#endif
             vec2 childExtent=childBounds.zw-childBounds.xy;float childArea=childExtent.x*childExtent.y;
             bool contained=overlap>=childArea-1e-10,leaf=(code&LEAF_BIT)!=0u;
             bool subpixel=all(lessThanEqual(childExtent,footprint*0.5));
-            if(contained||leaf||subpixel||stackSize>=31||visit>=95)sum+=coverage*overlap;
+            if(contained)sum+=coverage*overlap;
+            else if(leaf||subpixel||stackSize>=31||visit>=95)sum+=residualArea(query,childBounds,coverage,encodedMoment);
             else{nodeStack[stackSize]=code&INDEX_MASK;boundsStack[stackSize]=childBounds;stackSize++;}
         }
     }
@@ -525,7 +725,7 @@ float integratedTree(vec2 center,vec2 footprint){
 }
 void main(){
     vec2 footprint=abs(dFdx(v_uv))+abs(dFdy(v_uv));
-#ifdef INTEGRATED_QUERY
+#if defined(INTEGRATED_QUERY) || defined(MOMENT_QUERY)
     float alpha=integratedTree(v_uv,footprint)*v_color.a;
 #else
     float level=clamp(-log2(max(max(footprint.x,footprint.y),1e-8))+1.0,0.0,8.0);
@@ -535,15 +735,16 @@ void main(){
     color=vec4(v_color.rgb*alpha,alpha);
 }"#;
     unsafe {
-        let fragment = if integrated_query {
-            FRAGMENT_SOURCE.replacen(
-                "#version 330 core",
-                "#version 330 core\n#define INTEGRATED_QUERY",
-                1,
-            )
-        } else {
-            FRAGMENT_SOURCE.to_owned()
+        let define = match query_mode {
+            QueryMode::Haar => "",
+            QueryMode::Integrated => "\n#define INTEGRATED_QUERY",
+            QueryMode::Moments => "\n#define MOMENT_QUERY",
         };
+        let fragment = FRAGMENT_SOURCE.replacen(
+            "#version 330 core",
+            &format!("#version 330 core{define}"),
+            1,
+        );
         let program = gl.create_program().map_err(anyhow::Error::msg)?;
         for (kind, source) in [
             (glow::VERTEX_SHADER, VERTEX),
@@ -595,7 +796,7 @@ mod tests {
             Segment::line([0.0, 1.0], [0.0, 0.0]),
         ]);
         let mut nodes = Vec::new();
-        build_node(&area, [-0.25, -0.25, 1.25, 1.25], 0, &mut nodes).unwrap();
+        build_node(&area, [-0.25, -0.25, 1.25, 1.25], 0, false, &mut nodes).unwrap();
         assert!(
             nodes.len() < 4096,
             "tree unexpectedly dense: {}",

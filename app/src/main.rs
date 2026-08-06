@@ -23,6 +23,7 @@ use implicit_quadratic_renderer::ImplicitQuadraticRenderer;
 use implicit_quadrature_renderer::QuadratureImplicitRenderer;
 use lod_renderer::LodRenderer;
 use mesh_renderer::MeshRenderer;
+use moment_area_tree_renderer::MomentAreaTreeRenderer;
 use outline_bvh_renderer::BvhOutlineRenderer;
 use packed_sdf_sat_renderer::PackedSdfSatRenderer;
 use reference_renderer::ReferenceRenderer;
@@ -782,6 +783,9 @@ fn approach_summary(id: &str) -> &'static str {
         "area-quadtree" => {
             "Traverses a sparse analytic energy quadtree against each derivative-sized pixel rectangle. Contained cells contribute stored area immediately while only partial boundary cells descend, trading substantial shader work for accurate minification and low storage."
         }
+        "moment-area-tree" => {
+            "Adds exact first moments to every analytic area-tree cell, encoding where its covered energy lies as well as how much it contains. Cutoff cells reconstruct and integrate a linear density matching both area and centroid, testing a more informative volumetric residual without evaluating curves per fragment."
+        }
         "summed-area-table" => {
             "Stores a two-dimensional prefix sum of glyph coverage. Four texture reads integrate an axis-aligned source rectangle, giving accurate reduction across arbitrary minification ratios."
         }
@@ -867,6 +871,7 @@ fn technique_registry() -> Vec<TechniqueEntry> {
     add!("coverage-pyramid", CoveragePyramidRenderer);
     add!("analytic-haar", AnalyticHaarRenderer);
     add!("area-quadtree", IntegratedAreaTreeRenderer);
+    add!("moment-area-tree", MomentAreaTreeRenderer);
     add!("summed-area-table", SummedAreaTableRenderer);
     add!("sdf", SdfRenderer);
     add!("sdf-sat", SdfSatRenderer);
@@ -1206,7 +1211,7 @@ mod tests {
     #[test]
     fn technique_registry_is_lazy() {
         let registry = technique_registry();
-        assert_eq!(registry.len(), 26);
+        assert_eq!(registry.len(), 27);
         assert_eq!(registry.iter().filter(|entry| entry.visible).count(), 2);
         assert!(registry.iter().all(|entry| entry.renderer.is_none()));
     }

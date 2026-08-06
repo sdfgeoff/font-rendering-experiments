@@ -1,0 +1,9 @@
+[package]
+name = "moment-area-tree-renderer"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+analytic-haar-renderer = { path = "../analytic-haar" }

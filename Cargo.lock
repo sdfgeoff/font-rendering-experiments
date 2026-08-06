@@ -1578,6 +1578,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "moment-area-tree-renderer"
+version = "0.1.0"
+dependencies = [
+ "analytic-haar-renderer",
+]
+
+[[package]]
 name = "moxcms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2676,6 +2683,7 @@ dependencies = [
  "implicit-quadrature-renderer",
  "lod-renderer",
  "mesh-renderer",
+ "moment-area-tree-renderer",
  "outline-bvh-renderer",
  "packed-sdf-sat-renderer",
  "reference-renderer",

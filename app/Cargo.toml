@@ -31,6 +31,7 @@ outline-bvh-renderer = { path = "../approaches/outline-bvh" }
 summed-area-table-renderer = { path = "../approaches/summed-area-table" }
 lod-renderer = { path = "../approaches/lod" }
 mesh-renderer = { path = "../approaches/mesh" }
+moment-area-tree-renderer = { path = "../approaches/moment-area-tree" }
 packed-sdf-sat-renderer = { path = "../approaches/packed-sdf-sat" }
 reference-renderer = { path = "../approaches/reference" }
 sdf-renderer = { path = "../approaches/sdf" }
