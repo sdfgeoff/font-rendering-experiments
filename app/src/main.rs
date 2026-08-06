@@ -8,6 +8,7 @@ use std::{
 use adaptive_renderer::AdaptiveRenderer;
 use analytic_haar_renderer::AnalyticHaarRenderer;
 use anyhow::{Context as _, Result, bail};
+use area_quadtree_renderer::IntegratedAreaTreeRenderer;
 use bitmap_renderer::BitmapRenderer;
 use cell_axial_renderer::CellAxialRenderer;
 use coverage_pyramid_renderer::CoveragePyramidRenderer;
@@ -778,6 +779,9 @@ fn approach_summary(id: &str) -> &'static str {
         "analytic-haar" => {
             "Stores analytically integrated glyph energy in a sparse Haar quadtree that refines only boundary cells. At two adjacent derivative-selected depths, four queries reconstruct neighbouring dyadic cell averages before the levels are blended."
         }
+        "area-quadtree" => {
+            "Traverses a sparse analytic energy quadtree against each derivative-sized pixel rectangle. Contained cells contribute stored area immediately while only partial boundary cells descend, trading substantial shader work for accurate minification and low storage."
+        }
         "summed-area-table" => {
             "Stores a two-dimensional prefix sum of glyph coverage. Four texture reads integrate an axis-aligned source rectangle, giving accurate reduction across arbitrary minification ratios."
         }
@@ -862,6 +866,7 @@ fn technique_registry() -> Vec<TechniqueEntry> {
     add!("scale-cache", ScaleCacheRenderer);
     add!("coverage-pyramid", CoveragePyramidRenderer);
     add!("analytic-haar", AnalyticHaarRenderer);
+    add!("area-quadtree", IntegratedAreaTreeRenderer);
     add!("summed-area-table", SummedAreaTableRenderer);
     add!("sdf", SdfRenderer);
     add!("sdf-sat", SdfSatRenderer);
@@ -1201,7 +1206,7 @@ mod tests {
     #[test]
     fn technique_registry_is_lazy() {
         let registry = technique_registry();
-        assert_eq!(registry.len(), 25);
+        assert_eq!(registry.len(), 26);
         assert_eq!(registry.iter().filter(|entry| entry.visible).count(), 2);
         assert!(registry.iter().all(|entry| entry.renderer.is_none()));
     }

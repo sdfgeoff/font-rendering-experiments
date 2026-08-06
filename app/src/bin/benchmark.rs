@@ -9,6 +9,7 @@ use std::{
 use adaptive_renderer::AdaptiveRenderer;
 use analytic_haar_renderer::AnalyticHaarRenderer;
 use anyhow::{Context as _, Result, bail};
+use area_quadtree_renderer::IntegratedAreaTreeRenderer;
 use bitmap_renderer::BitmapRenderer;
 use cell_axial_renderer::CellAxialRenderer;
 use coverage_pyramid_renderer::CoveragePyramidRenderer;
@@ -100,6 +101,9 @@ fn main() -> Result<()> {
     let analytic_haar = AnalyticHaarRenderer::new(gl.clone(), &font, &layout)?;
     let analytic_haar_build = started.elapsed();
     let started = Instant::now();
+    let area_quadtree = IntegratedAreaTreeRenderer::new(gl.clone(), &font, &layout)?;
+    let area_quadtree_build = started.elapsed();
+    let started = Instant::now();
     let summed_area_table = SummedAreaTableRenderer::new(gl.clone(), &font, &layout)?;
     let sat_build = started.elapsed();
     let started = Instant::now();
@@ -175,6 +179,9 @@ fn main() -> Result<()> {
         }),
         benchmark(&gl, "Analytic Haar tree", || {
             analytic_haar.render([WIDTH as f32, HEIGHT as f32])
+        }),
+        benchmark(&gl, "Integrated area tree", || {
+            area_quadtree.render([WIDTH as f32, HEIGHT as f32])
         }),
         benchmark(&gl, "Summed Area Table", || {
             summed_area_table.render([WIDTH as f32, HEIGHT as f32])
@@ -312,6 +319,7 @@ fn main() -> Result<()> {
         ("Scale-keyed raster cache", scale_cache_build),
         ("Coverage pyramid", pyramid_build),
         ("Analytic Haar tree", analytic_haar_build),
+        ("Integrated area tree", area_quadtree_build),
         ("Summed Area Table", sat_build),
         ("Tessellated mesh", mesh_build),
         ("Implicit quadratics", implicit_build),

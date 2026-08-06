@@ -137,6 +137,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "area-quadtree-renderer"
+version = "0.1.0"
+dependencies = [
+ "analytic-haar-renderer",
+]
+
+[[package]]
 name = "arrayref"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2649,6 +2656,7 @@ dependencies = [
  "analytic-haar-renderer",
  "analytic-outline",
  "anyhow",
+ "area-quadtree-renderer",
  "bitmap-renderer",
  "cell-axial-renderer",
  "coverage-pyramid-renderer",

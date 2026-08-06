@@ -66,8 +66,17 @@ pub struct AnalyticHaarRenderer {
 
 impl AnalyticHaarRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Self::new_with_integrated_query(gl, font, layout, false)
+    }
+
+    fn new_with_integrated_query(
+        gl: Arc<glow::Context>,
+        font: &FontData,
+        layout: &Layout,
+        integrated_query: bool,
+    ) -> Result<Self> {
         let (program, vao, instance_buffer, node_texture) = unsafe {
-            let program = create_program(&gl)?;
+            let program = create_program(&gl, integrated_query)?;
             let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
             let instance_buffer = gl.create_buffer().map_err(anyhow::Error::msg)?;
             let node_texture = gl.create_texture().map_err(anyhow::Error::msg)?;
@@ -315,6 +324,63 @@ impl Drop for AnalyticHaarRenderer {
     }
 }
 
+/// Exact rectangle-energy traversal over the same sparse analytic tree.
+pub struct IntegratedAreaTreeRenderer(AnalyticHaarRenderer);
+
+impl IntegratedAreaTreeRenderer {
+    pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Ok(Self(AnalyticHaarRenderer::new_with_integrated_query(
+            gl, font, layout, true,
+        )?))
+    }
+
+    pub fn info() -> RendererInfo {
+        RendererInfo {
+            name: "Integrated area tree",
+            description: "Sparse analytic energy tree; direct pixel-footprint traversal",
+            resolution_independent: false,
+        }
+    }
+
+    pub fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        self.0.prepare(font, layout)
+    }
+
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        self.0.update_scene(scene);
+    }
+
+    pub fn render(&self, viewport: [f32; 2]) -> FrameMetrics {
+        self.0.render(viewport)
+    }
+
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
+        self.0.render_frame(frame)
+    }
+
+    pub fn node_count(&self) -> usize {
+        self.0.node_count()
+    }
+}
+
+impl Renderer for IntegratedAreaTreeRenderer {
+    fn info(&self) -> RendererInfo {
+        Self::info()
+    }
+
+    fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        Self::prepare(self, font, layout)
+    }
+
+    fn update_scene(&mut self, scene: &GlyphScene) {
+        Self::update_scene(self, scene);
+    }
+
+    fn render(&mut self, frame: RenderFrame) -> FrameMetrics {
+        self.render_frame(frame)
+    }
+}
+
 fn coverage_in_rect(area: &GlyphArea, rect: [f64; 4]) -> f32 {
     let rect_area = (rect[2] - rect[0]) * (rect[3] - rect[1]);
     if rect_area <= 0.0 {
@@ -374,7 +440,7 @@ fn build_node(area: &GlyphArea, rect: [f64; 4], depth: u32, nodes: &mut Vec<Node
     Ok(index)
 }
 
-unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
+unsafe fn create_program(gl: &glow::Context, integrated_query: bool) -> Result<glow::Program> {
     const VERTEX: &str = r#"#version 330 core
 layout(location=0) in vec4 i_rect;
 layout(location=1) in vec4 i_tree;
@@ -397,7 +463,7 @@ void main(){
     gl_Position=u_projection*u_view*model*vec4(p,0.0,1.0);
     v_uv=corner;v_color=i_color;v_root=uint(i_tree.x+0.5);v_root_coverage=i_tree.y;
 }"#;
-    const FRAGMENT: &str = r#"#version 330 core
+    const FRAGMENT_SOURCE: &str = r#"#version 330 core
 uniform usampler2D u_nodes;
 in vec2 v_uv;
 in vec4 v_color;
@@ -431,18 +497,57 @@ float filteredLevel(vec2 uv,int level){
     float d=treeCell((base+vec2(1.5,1.5))/scale,level);
     return mix(mix(a,b,f.x),mix(c,d,f.x),f.y);
 }
+float intersectionArea(vec4 a,vec4 b){
+    vec2 extent=max(min(a.zw,b.zw)-max(a.xy,b.xy),vec2(0.0));return extent.x*extent.y;
+}
+float integratedTree(vec2 center,vec2 footprint){
+    vec4 query=vec4(center-0.5*footprint,center+0.5*footprint);
+    float queryArea=max(footprint.x*footprint.y,1e-12),sum=0.0;
+    uint nodeStack[32];vec4 boundsStack[32];int stackSize=1;
+    nodeStack[0]=v_root;boundsStack[0]=vec4(0.0,0.0,1.0,1.0);
+    for(int visit=0;visit<96;visit++){
+        if(stackSize<=0)break;
+        stackSize--;uint nodeIndex=nodeStack[stackSize];vec4 bounds=boundsStack[stackSize];
+        vec2 middle=0.5*(bounds.xy+bounds.zw);uvec4 node=loadNode(nodeIndex);
+        for(int quadrant=0;quadrant<4;quadrant++){
+            bool right=(quadrant&1)!=0,top=(quadrant&2)!=0;
+            vec4 childBounds=vec4(right?middle.x:bounds.x,top?middle.y:bounds.y,right?bounds.z:middle.x,top?bounds.w:middle.y);
+            float overlap=intersectionArea(query,childBounds);if(overlap<=0.0)continue;
+            uint code=selectChild(node,uint(quadrant));float coverage=coverageOf(code);
+            vec2 childExtent=childBounds.zw-childBounds.xy;float childArea=childExtent.x*childExtent.y;
+            bool contained=overlap>=childArea-1e-10,leaf=(code&LEAF_BIT)!=0u;
+            bool subpixel=all(lessThanEqual(childExtent,footprint*0.5));
+            if(contained||leaf||subpixel||stackSize>=31||visit>=95)sum+=coverage*overlap;
+            else{nodeStack[stackSize]=code&INDEX_MASK;boundsStack[stackSize]=childBounds;stackSize++;}
+        }
+    }
+    return clamp(sum/queryArea,0.0,1.0);
+}
 void main(){
     vec2 footprint=abs(dFdx(v_uv))+abs(dFdy(v_uv));
+#ifdef INTEGRATED_QUERY
+    float alpha=integratedTree(v_uv,footprint)*v_color.a;
+#else
     float level=clamp(-log2(max(max(footprint.x,footprint.y),1e-8))+1.0,0.0,8.0);
     int coarse=int(floor(level)),fine=min(coarse+1,8);
     float alpha=mix(filteredLevel(v_uv,coarse),filteredLevel(v_uv,fine),fract(level))*v_color.a;
+#endif
     color=vec4(v_color.rgb*alpha,alpha);
 }"#;
     unsafe {
+        let fragment = if integrated_query {
+            FRAGMENT_SOURCE.replacen(
+                "#version 330 core",
+                "#version 330 core\n#define INTEGRATED_QUERY",
+                1,
+            )
+        } else {
+            FRAGMENT_SOURCE.to_owned()
+        };
         let program = gl.create_program().map_err(anyhow::Error::msg)?;
         for (kind, source) in [
             (glow::VERTEX_SHADER, VERTEX),
-            (glow::FRAGMENT_SHADER, FRAGMENT),
+            (glow::FRAGMENT_SHADER, fragment.as_str()),
         ] {
             let shader = gl.create_shader(kind).map_err(anyhow::Error::msg)?;
             gl.shader_source(shader, source);
