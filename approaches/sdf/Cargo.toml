@@ -10,6 +10,7 @@ analytic-outline = { path = "../../crates/analytic-outline" }
 anyhow.workspace = true
 bytemuck.workspace = true
 glow.workspace = true
+gl-shader.workspace = true
 half.workspace = true
 gl-timer = { path = "../../crates/gl-timer" }
 text-render-core = { path = "../../crates/text-render-core" }

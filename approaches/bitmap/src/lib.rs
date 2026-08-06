@@ -571,155 +571,63 @@ unsafe fn upload_atlas(
 }
 
 unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
-    const VERTEX: &str = SCENE_VERTEX;
-    const FRAGMENT: &str = r#"#version 330 core
-in vec2 v_uv;
-in vec4 v_color;
-out vec4 color;
-uniform sampler2D u_atlas;
-void main() {
-    float alpha = texture(u_atlas, v_uv).r * v_color.a;
-    color = vec4(v_color.rgb * alpha, alpha);
-}"#;
     unsafe {
-        let program = gl.create_program().map_err(anyhow::Error::msg)?;
-        for (kind, source) in [
-            (glow::VERTEX_SHADER, VERTEX),
-            (glow::FRAGMENT_SHADER, FRAGMENT),
-        ] {
-            let shader = gl.create_shader(kind).map_err(anyhow::Error::msg)?;
-            gl.shader_source(shader, source);
-            gl.compile_shader(shader);
-            if !gl.get_shader_compile_status(shader) {
-                let log = gl.get_shader_info_log(shader);
-                gl.delete_shader(shader);
-                gl.delete_program(program);
-                bail!("bitmap shader compilation failed: {log}");
-            }
-            gl.attach_shader(program, shader);
-            gl.delete_shader(shader);
-        }
-        gl.link_program(program);
-        if !gl.get_program_link_status(program) {
-            let log = gl.get_program_info_log(program);
-            gl.delete_program(program);
-            bail!("bitmap shader link failed: {log}");
-        }
-        Ok(program)
+        create_named_program(
+            gl,
+            "bitmap",
+            "approaches/bitmap/shaders/bitmap.frag",
+            include_str!("../shaders/bitmap.frag"),
+        )
     }
 }
 
-const SCENE_VERTEX: &str = r#"#version 330 core
-layout(location=0) in vec4 i_rect;
-layout(location=1) in vec4 i_uv;
-layout(location=2) in vec4 i_model0;
-layout(location=3) in vec4 i_model1;
-layout(location=4) in vec4 i_model2;
-layout(location=5) in vec4 i_model3;
-layout(location=6) in vec4 i_color;
-uniform mat4 u_view;
-uniform mat4 u_projection;
-out vec2 v_uv;
-out vec4 v_color;
-const vec2 CORNERS[6] = vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
-void main() {
-    vec2 corner = CORNERS[gl_VertexID];
-    vec2 p = i_rect.xy + corner * i_rect.zw;
-    mat4 model=mat4(i_model0,i_model1,i_model2,i_model3);
-    gl_Position = u_projection * u_view * model * vec4(p,0.0,1.0);
-    v_uv = mix(i_uv.xy, i_uv.zw, corner);
-    v_color = i_color;
-}"#;
-
 unsafe fn create_pyramid_program(gl: &glow::Context) -> Result<glow::Program> {
-    const VERTEX: &str = SCENE_VERTEX;
-    const FRAGMENT: &str = r#"#version 330 core
-in vec2 v_uv;
-in vec4 v_color;
-out vec4 color;
-uniform sampler2D u_atlas;
-void main() {
-    float alpha = texture(u_atlas, v_uv, -1.0).r * v_color.a;
-    color = vec4(v_color.rgb * alpha, alpha);
-}"#;
     unsafe {
-        let program = gl.create_program().map_err(anyhow::Error::msg)?;
-        for (kind, source) in [
-            (glow::VERTEX_SHADER, VERTEX),
-            (glow::FRAGMENT_SHADER, FRAGMENT),
-        ] {
-            let shader = gl.create_shader(kind).map_err(anyhow::Error::msg)?;
-            gl.shader_source(shader, source);
-            gl.compile_shader(shader);
-            if !gl.get_shader_compile_status(shader) {
-                let log = gl.get_shader_info_log(shader);
-                gl.delete_shader(shader);
-                gl.delete_program(program);
-                bail!("coverage-pyramid shader compilation failed: {log}");
-            }
-            gl.attach_shader(program, shader);
-            gl.delete_shader(shader);
-        }
-        gl.link_program(program);
-        if !gl.get_program_link_status(program) {
-            let log = gl.get_program_info_log(program);
-            gl.delete_program(program);
-            bail!("coverage-pyramid shader link failed: {log}");
-        }
-        Ok(program)
+        create_named_program(
+            gl,
+            "coverage pyramid",
+            "approaches/bitmap/shaders/coverage-pyramid.frag",
+            include_str!("../shaders/coverage-pyramid.frag"),
+        )
     }
 }
 
 unsafe fn create_summed_area_table_program(gl: &glow::Context) -> Result<glow::Program> {
-    const VERTEX: &str = SCENE_VERTEX;
-    const FRAGMENT: &str = r#"#version 330 core
-in vec2 v_uv;
-in vec4 v_color;
-out vec4 color;
-uniform sampler2D u_atlas;
-float summedAt(vec2 p) {
-    vec2 summedSize = vec2(textureSize(u_atlas, 0));
-    vec2 baseSize = summedSize - vec2(1.0);
-    p = clamp(p, vec2(0.0), baseSize);
-    return texture(u_atlas, (p + vec2(0.5)) / summedSize).r;
-}
-void main() {
-    vec2 baseSize = vec2(textureSize(u_atlas, 0) - ivec2(1));
-    vec2 p = v_uv * baseSize;
-    vec2 footprint = max(abs(dFdx(p)) + abs(dFdy(p)), vec2(1.0));
-    vec2 a = p - footprint * 0.5;
-    vec2 b = p + footprint * 0.5;
-    float sum = summedAt(b) - summedAt(vec2(a.x, b.y))
-              - summedAt(vec2(b.x, a.y)) + summedAt(a);
-    float coverage = clamp(sum / (footprint.x * footprint.y), 0.0, 1.0);
-    float alpha = coverage * v_color.a;
-    color = vec4(v_color.rgb * alpha, alpha);
-}"#;
     unsafe {
-        let program = gl.create_program().map_err(anyhow::Error::msg)?;
-        for (kind, source) in [
-            (glow::VERTEX_SHADER, VERTEX),
-            (glow::FRAGMENT_SHADER, FRAGMENT),
-        ] {
-            let shader = gl.create_shader(kind).map_err(anyhow::Error::msg)?;
-            gl.shader_source(shader, source);
-            gl.compile_shader(shader);
-            if !gl.get_shader_compile_status(shader) {
-                let log = gl.get_shader_info_log(shader);
-                gl.delete_shader(shader);
-                gl.delete_program(program);
-                bail!("summed-area-table shader compilation failed: {log}");
-            }
-            gl.attach_shader(program, shader);
-            gl.delete_shader(shader);
-        }
-        gl.link_program(program);
-        if !gl.get_program_link_status(program) {
-            let log = gl.get_program_info_log(program);
-            gl.delete_program(program);
-            bail!("summed-area-table shader link failed: {log}");
-        }
-        Ok(program)
+        create_named_program(
+            gl,
+            "summed area table",
+            "approaches/bitmap/shaders/summed-area-table.frag",
+            include_str!("../shaders/summed-area-table.frag"),
+        )
+    }
+}
+
+unsafe fn create_named_program(
+    gl: &glow::Context,
+    name: &str,
+    fragment_path: &str,
+    fragment: &str,
+) -> Result<glow::Program> {
+    unsafe {
+        gl_shader::create_program(
+            gl,
+            name,
+            &[
+                gl_shader::ShaderSource::new(
+                    glow::VERTEX_SHADER,
+                    "vertex",
+                    "approaches/bitmap/shaders/scene.vert",
+                    include_str!("../shaders/scene.vert"),
+                ),
+                gl_shader::ShaderSource::new(
+                    glow::FRAGMENT_SHADER,
+                    "fragment",
+                    fragment_path,
+                    fragment,
+                ),
+            ],
+        )
     }
 }
 

@@ -458,39 +458,25 @@ fn rasterize(font: &Font, key: Key) -> Raster {
 }
 
 unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
-    const VERTEX: &str = r#"#version 330 core
-layout(location=0) in vec4 i_rect;layout(location=1) in vec4 i_uv;
-layout(location=2) in mat4 i_model;layout(location=6) in vec4 i_color;
-uniform mat4 u_view;uniform mat4 u_projection;out vec2 v_uv;out vec4 v_color;
-const vec2 C[6]=vec2[6](vec2(0),vec2(1,0),vec2(1),vec2(0),vec2(1),vec2(0,1));
-void main(){vec2 c=C[gl_VertexID],p=i_rect.xy+c*i_rect.zw;gl_Position=u_projection*u_view*i_model*vec4(p,0,1);v_uv=mix(i_uv.xy,i_uv.zw,c);v_color=i_color;}"#;
-    const FRAGMENT: &str = r#"#version 330 core
-in vec2 v_uv;in vec4 v_color;uniform sampler2D u_atlas;out vec4 color;void main(){float a=texture(u_atlas,v_uv).r*v_color.a;color=vec4(v_color.rgb*a,a);}"#;
     unsafe {
-        let program = gl.create_program().map_err(anyhow::Error::msg)?;
-        for (kind, source) in [
-            (glow::VERTEX_SHADER, VERTEX),
-            (glow::FRAGMENT_SHADER, FRAGMENT),
-        ] {
-            let shader = gl.create_shader(kind).map_err(anyhow::Error::msg)?;
-            gl.shader_source(shader, source);
-            gl.compile_shader(shader);
-            if !gl.get_shader_compile_status(shader) {
-                let log = gl.get_shader_info_log(shader);
-                gl.delete_shader(shader);
-                gl.delete_program(program);
-                bail!("scale-cache shader compilation failed: {log}");
-            }
-            gl.attach_shader(program, shader);
-            gl.delete_shader(shader);
-        }
-        gl.link_program(program);
-        if !gl.get_program_link_status(program) {
-            let log = gl.get_program_info_log(program);
-            gl.delete_program(program);
-            bail!("scale-cache shader link failed: {log}");
-        }
-        Ok(program)
+        gl_shader::create_program(
+            gl,
+            "scale cache",
+            &[
+                gl_shader::ShaderSource::new(
+                    glow::VERTEX_SHADER,
+                    "vertex",
+                    "approaches/bitmap/shaders/scale-cache.vert",
+                    include_str!("../shaders/scale-cache.vert"),
+                ),
+                gl_shader::ShaderSource::new(
+                    glow::FRAGMENT_SHADER,
+                    "fragment",
+                    "approaches/bitmap/shaders/scale-cache.frag",
+                    include_str!("../shaders/scale-cache.frag"),
+                ),
+            ],
+        )
     }
 }
 
