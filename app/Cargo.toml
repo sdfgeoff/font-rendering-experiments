@@ -15,6 +15,7 @@ bitmap-renderer = { path = "../approaches/bitmap" }
 cell-axial-renderer = { path = "../approaches/cell-axial" }
 coverage-pyramid-renderer = { path = "../approaches/coverage-pyramid" }
 cubic-sdf-renderer = { path = "../approaches/cubic-sdf" }
+cubic-moment-grid-renderer = { path = "../approaches/cubic-moment-grid" }
 curvature-sdf-renderer = { path = "../approaches/curvature-sdf" }
 direct-outline-renderer = { path = "../approaches/direct-outline" }
 exact-strip-renderer = { path = "../approaches/exact-strips" }

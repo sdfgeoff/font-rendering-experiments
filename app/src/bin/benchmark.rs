@@ -13,6 +13,7 @@ use area_quadtree_renderer::IntegratedAreaTreeRenderer;
 use bitmap_renderer::BitmapRenderer;
 use cell_axial_renderer::CellAxialRenderer;
 use coverage_pyramid_renderer::CoveragePyramidRenderer;
+use cubic_moment_grid_renderer::CubicMomentGridRenderer;
 use cubic_sdf_renderer::CubicSdfRenderer;
 use curvature_sdf_renderer::CurvatureSdfRenderer;
 use direct_outline_renderer::DirectOutlineRenderer;
@@ -140,6 +141,9 @@ fn main() -> Result<()> {
     let packed_moment_grid = PackedMomentGridRenderer::new(gl.clone(), &font, &layout)?;
     let packed_moment_grid_build = started.elapsed();
     let started = Instant::now();
+    let cubic_moment_grid = CubicMomentGridRenderer::new(gl.clone(), &font, &layout)?;
+    let cubic_moment_grid_build = started.elapsed();
+    let started = Instant::now();
     let summed_area_table = SummedAreaTableRenderer::new(gl.clone(), &font, &layout)?;
     let sat_build = started.elapsed();
     let started = Instant::now();
@@ -239,6 +243,9 @@ fn main() -> Result<()> {
         }),
         benchmark(&gl, "Packed full-moment grid", || {
             packed_moment_grid.render([WIDTH as f32, HEIGHT as f32])
+        }),
+        benchmark(&gl, "Cubic-moment grid", || {
+            cubic_moment_grid.render([WIDTH as f32, HEIGHT as f32])
         }),
         benchmark(&gl, "Summed Area Table", || {
             summed_area_table.render([WIDTH as f32, HEIGHT as f32])
@@ -386,6 +393,7 @@ fn main() -> Result<()> {
         ("Second-moment grid", second_moment_grid_build),
         ("Full-moment grid", full_moment_grid_build),
         ("Packed full-moment grid", packed_moment_grid_build),
+        ("Cubic-moment grid", cubic_moment_grid_build),
         ("Summed Area Table", sat_build),
         ("Tessellated mesh", mesh_build),
         ("Implicit quadratics", implicit_build),

@@ -12,6 +12,7 @@ use area_quadtree_renderer::IntegratedAreaTreeRenderer;
 use bitmap_renderer::BitmapRenderer;
 use cell_axial_renderer::CellAxialRenderer;
 use coverage_pyramid_renderer::CoveragePyramidRenderer;
+use cubic_moment_grid_renderer::CubicMomentGridRenderer;
 use cubic_sdf_renderer::CubicSdfRenderer;
 use curvature_sdf_renderer::CurvatureSdfRenderer;
 use direct_outline_renderer::DirectOutlineRenderer;
@@ -225,6 +226,15 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     );
     assert_gpu_timer(&gl, || {
         packed_moment_grid.render([WIDTH as f32, HEIGHT as f32])
+    });
+
+    let cubic_moment_grid = CubicMomentGridRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let cubic_moment_grid_pixels = render_and_read(&gl, || {
+        cubic_moment_grid.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("cubic-moment grid", &cubic_moment_grid_pixels);
+    assert_gpu_timer(&gl, || {
+        cubic_moment_grid.render([WIDTH as f32, HEIGHT as f32])
     });
 
     let summed_area_table = SummedAreaTableRenderer::new(gl.clone(), &font, &layout).unwrap();
@@ -441,6 +451,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         Box::new(second_moment_grid),
         Box::new(full_moment_grid),
         Box::new(packed_moment_grid),
+        Box::new(cubic_moment_grid),
         Box::new(summed_area_table),
         Box::new(mesh),
         Box::new(sdf),
@@ -478,6 +489,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     let second_moment_grid_covered = covered_pixel_count(&second_moment_grid_pixels);
     let full_moment_grid_covered = covered_pixel_count(&full_moment_grid_pixels);
     let packed_moment_grid_covered = covered_pixel_count(&packed_moment_grid_pixels);
+    let cubic_moment_grid_covered = covered_pixel_count(&cubic_moment_grid_pixels);
     let mesh_covered = covered_pixel_count(&mesh_pixels);
     let sat_covered = covered_pixel_count(&sat_pixels);
     let sdf_covered = covered_pixel_count(&sdf_pixels);
@@ -544,6 +556,11 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert_eq!(
         packed_moment_grid_covered, full_moment_grid_covered,
         "packed full moments changed covered-pixel count"
+    );
+    assert!(
+        cubic_moment_grid_covered > bitmap_covered / 3
+            && cubic_moment_grid_covered < bitmap_covered * 3,
+        "cubic-moment-grid coverage {cubic_moment_grid_covered} is implausible versus bitmap coverage {bitmap_covered}"
     );
     assert!(
         mesh_covered > bitmap_covered / 3 && mesh_covered < bitmap_covered * 3,
@@ -946,8 +963,8 @@ fn validate_rotated_exact_strip_area(gl: &Arc<glow::Context>) {
 }
 
 fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
-    let mut mae_totals = [0.0_f32; 16];
-    let mut maximum_totals = [0_u16; 16];
+    let mut mae_totals = [0.0_f32; 17];
+    let mut maximum_totals = [0_u16; 17];
     for (name, sample) in [
         ("DejaVuSans.ttf", 'S'),
         ("DejaVuSerif-Italic.ttf", 'S'),
@@ -1023,6 +1040,10 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         let full_moment_grid_pixels = render_and_read(gl, || {
             full_moment_grid.render([WIDTH as f32, HEIGHT as f32]);
         });
+        let cubic_moment_grid = CubicMomentGridRenderer::new(gl.clone(), &font, &layout).unwrap();
+        let cubic_moment_grid_pixels = render_and_read(gl, || {
+            cubic_moment_grid.render([WIDTH as f32, HEIGHT as f32]);
+        });
         let summed_area_table = SummedAreaTableRenderer::new(gl.clone(), &font, &layout).unwrap();
         let sat_pixels = render_and_read(gl, || {
             summed_area_table.render([WIDTH as f32, HEIGHT as f32]);
@@ -1064,6 +1085,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         let moment_edge_grid_score = score(&moment_edge_grid_pixels);
         let second_moment_grid_score = score(&second_moment_grid_pixels);
         let full_moment_grid_score = score(&full_moment_grid_pixels);
+        let cubic_moment_grid_score = score(&cubic_moment_grid_pixels);
         let sat_score = score(&sat_pixels);
         let mesh_score = score(&mesh_pixels);
         let implicit_score = score(&implicit_pixels);
@@ -1079,6 +1101,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
             moment_edge_grid_score,
             second_moment_grid_score,
             full_moment_grid_score,
+            cubic_moment_grid_score,
             sat_score,
             mesh_score,
             implicit_score,
@@ -1093,7 +1116,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
             maximum_totals[index] += u16::from(score.1);
         }
         eprintln!(
-            "8px {name} {sample} MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, analytic_haar {:.3}/{}, area_tree {:.3}/{}, moment_tree {:.3}/{}, moment_grid {:.3}/{}, moment_edge {:.3}/{}, second_moment {:.3}/{}, full_moment {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}, implicit {:.3}/{}, SDF+SAT {:.3}/{}, packed {:.3}/{}, strips {:.3}/{}",
+            "8px {name} {sample} MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, analytic_haar {:.3}/{}, area_tree {:.3}/{}, moment_tree {:.3}/{}, moment_grid {:.3}/{}, moment_edge {:.3}/{}, second_moment {:.3}/{}, full_moment {:.3}/{}, cubic_moment {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}, implicit {:.3}/{}, SDF+SAT {:.3}/{}, packed {:.3}/{}, strips {:.3}/{}",
             bitmap_score.0,
             bitmap_score.1,
             sdf_score.0,
@@ -1114,6 +1137,8 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
             second_moment_grid_score.1,
             full_moment_grid_score.0,
             full_moment_grid_score.1,
+            cubic_moment_grid_score.0,
+            cubic_moment_grid_score.1,
             sat_score.0,
             sat_score.1,
             mesh_score.0,
@@ -1139,6 +1164,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
                 moment_edge_grid_score.0,
                 second_moment_grid_score.0,
                 full_moment_grid_score.0,
+                cubic_moment_grid_score.0,
                 sat_score.0,
                 mesh_score.0,
                 implicit_score.0,
@@ -1152,7 +1178,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         );
     }
     eprintln!(
-        "8px corpus totals MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, analytic_haar {:.3}/{}, area_tree {:.3}/{}, moment_tree {:.3}/{}, moment_grid {:.3}/{}, moment_edge {:.3}/{}, second_moment {:.3}/{}, full_moment {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}, implicit {:.3}/{}, SDF+SAT {:.3}/{}, packed {:.3}/{}, strips {:.3}/{}",
+        "8px corpus totals MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, analytic_haar {:.3}/{}, area_tree {:.3}/{}, moment_tree {:.3}/{}, moment_grid {:.3}/{}, moment_edge {:.3}/{}, second_moment {:.3}/{}, full_moment {:.3}/{}, cubic_moment {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}, implicit {:.3}/{}, SDF+SAT {:.3}/{}, packed {:.3}/{}, strips {:.3}/{}",
         mae_totals[0],
         maximum_totals[0],
         mae_totals[1],
@@ -1185,6 +1211,8 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         maximum_totals[14],
         mae_totals[15],
         maximum_totals[15],
+        mae_totals[16],
+        maximum_totals[16],
     );
     assert!(
         mae_totals[2] < mae_totals[0]
@@ -1194,7 +1222,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         "coverage pyramid must beat bitmap and SDF aggregate MAE/max across the tiny font corpus"
     );
     assert!(
-        mae_totals[10] < mae_totals[1] && maximum_totals[10] < maximum_totals[1],
+        mae_totals[11] < mae_totals[1] && maximum_totals[11] < maximum_totals[1],
         "Summed Area Table must beat SDF aggregate MAE/max across the tiny font corpus"
     );
     assert!(
@@ -1222,74 +1250,82 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         maximum_totals[4]
     );
     assert!(
-        mae_totals[5] <= mae_totals[10] + 0.5 && maximum_totals[5] <= maximum_totals[10] + 12,
+        mae_totals[5] <= mae_totals[11] + 0.5 && maximum_totals[5] <= maximum_totals[11] + 12,
         "moment tree must stay near dense-SAT corpus quality: moment {:.3}/{}, SAT {:.3}/{}",
         mae_totals[5],
         maximum_totals[5],
-        mae_totals[10],
-        maximum_totals[10]
+        mae_totals[11],
+        maximum_totals[11]
     );
     assert!(
-        mae_totals[6] <= mae_totals[10] + 1.0 && maximum_totals[6] <= maximum_totals[10] + 16,
+        mae_totals[6] <= mae_totals[11] + 1.0 && maximum_totals[6] <= maximum_totals[11] + 16,
         "fixed moment grid must stay near dense-SAT corpus quality: grid {:.3}/{}, SAT {:.3}/{}",
         mae_totals[6],
         maximum_totals[6],
-        mae_totals[10],
-        maximum_totals[10]
+        mae_totals[11],
+        maximum_totals[11]
     );
     assert!(
-        mae_totals[7] <= mae_totals[10] + 1.0 && maximum_totals[7] <= maximum_totals[10] + 12,
+        mae_totals[7] <= mae_totals[11] + 1.0 && maximum_totals[7] <= maximum_totals[11] + 12,
         "moment edge grid must stay near dense-SAT corpus quality: edge {:.3}/{}, SAT {:.3}/{}",
         mae_totals[7],
         maximum_totals[7],
-        mae_totals[10],
-        maximum_totals[10]
+        mae_totals[11],
+        maximum_totals[11]
     );
     assert!(
-        mae_totals[8] <= mae_totals[10] + 1.0 && maximum_totals[8] <= maximum_totals[10] + 16,
+        mae_totals[8] <= mae_totals[11] + 1.0 && maximum_totals[8] <= maximum_totals[11] + 16,
         "second-moment grid must stay near dense-SAT corpus quality: second {:.3}/{}, SAT {:.3}/{}",
         mae_totals[8],
         maximum_totals[8],
-        mae_totals[10],
-        maximum_totals[10]
+        mae_totals[11],
+        maximum_totals[11]
     );
     assert!(
-        mae_totals[9] <= mae_totals[10] + 1.0 && maximum_totals[9] <= maximum_totals[10] + 16,
+        mae_totals[9] <= mae_totals[11] + 1.0 && maximum_totals[9] <= maximum_totals[11] + 16,
         "full-moment grid must stay near dense-SAT corpus quality: full {:.3}/{}, SAT {:.3}/{}",
         mae_totals[9],
         maximum_totals[9],
-        mae_totals[10],
-        maximum_totals[10]
+        mae_totals[11],
+        maximum_totals[11]
     );
     assert!(
-        mae_totals[12] < mae_totals[0]
-            && mae_totals[12] < mae_totals[1]
-            && maximum_totals[12] < maximum_totals[0]
-            && maximum_totals[12] < maximum_totals[1],
+        mae_totals[10] <= mae_totals[11] + 0.5 && maximum_totals[10] <= maximum_totals[11] + 16,
+        "cubic-moment grid must stay near dense-SAT corpus quality: cubic {:.3}/{}, SAT {:.3}/{}",
+        mae_totals[10],
+        maximum_totals[10],
+        mae_totals[11],
+        maximum_totals[11]
+    );
+    assert!(
+        mae_totals[13] < mae_totals[0]
+            && mae_totals[13] < mae_totals[1]
+            && maximum_totals[13] < maximum_totals[0]
+            && maximum_totals[13] < maximum_totals[1],
         "implicit quadratics must beat bitmap and SDF aggregate MAE/max across the tiny font corpus"
     );
     assert!(
-        mae_totals[13] < mae_totals[1]
-            && mae_totals[13] < mae_totals[2]
-            && maximum_totals[13] < maximum_totals[1]
-            && maximum_totals[13] < maximum_totals[2],
+        mae_totals[14] < mae_totals[1]
+            && mae_totals[14] < mae_totals[2]
+            && maximum_totals[14] < maximum_totals[1]
+            && maximum_totals[14] < maximum_totals[2],
         "combined SDF/SAT must beat scalar SDF and the coverage pyramid across the outline-reference corpus"
     );
     assert!(
-        mae_totals[14] <= mae_totals[13] + 4.0 && maximum_totals[14] <= maximum_totals[13] + 80,
+        mae_totals[15] <= mae_totals[14] + 4.0 && maximum_totals[15] <= maximum_totals[14] + 80,
         "packed SDF/SAT lost too much corpus quality: packed {:.3}/{}, R32F {:.3}/{}",
-        mae_totals[14],
-        maximum_totals[14],
-        mae_totals[13],
-        maximum_totals[13]
-    );
-    assert!(
-        mae_totals[15] < mae_totals[11] && maximum_totals[15] < maximum_totals[11],
-        "scanline strips must improve on mesh aggregate tiny quality: strips {:.3}/{}, mesh {:.3}/{}",
         mae_totals[15],
         maximum_totals[15],
-        mae_totals[11],
-        maximum_totals[11]
+        mae_totals[14],
+        maximum_totals[14]
+    );
+    assert!(
+        mae_totals[16] < mae_totals[12] && maximum_totals[16] < maximum_totals[12],
+        "scanline strips must improve on mesh aggregate tiny quality: strips {:.3}/{}, mesh {:.3}/{}",
+        mae_totals[16],
+        maximum_totals[16],
+        mae_totals[12],
+        maximum_totals[12]
     );
 }
 
@@ -1585,6 +1621,11 @@ fn validate_gradient_sdf_zoom(gl: &Arc<glow::Context>, font: &FontData) {
             let full_moment_grid_pixels = render_and_read(gl, || {
                 full_moment_grid.render([WIDTH as f32, HEIGHT as f32]);
             });
+            let cubic_moment_grid =
+                CubicMomentGridRenderer::new(gl.clone(), font, &layout).unwrap();
+            let cubic_moment_grid_pixels = render_and_read(gl, || {
+                cubic_moment_grid.render([WIDTH as f32, HEIGHT as f32]);
+            });
             let scalar_error = alpha_edge_mean_absolute_difference(&sdf_pixels, &analytic_pixels);
             let sdf_sat_error =
                 alpha_edge_mean_absolute_difference(&sdf_sat_pixels, &analytic_pixels);
@@ -1608,8 +1649,10 @@ fn validate_gradient_sdf_zoom(gl: &Arc<glow::Context>, font: &FontData) {
                 alpha_edge_mean_absolute_difference(&second_moment_grid_pixels, &analytic_pixels);
             let full_moment_grid_error =
                 alpha_edge_mean_absolute_difference(&full_moment_grid_pixels, &analytic_pixels);
+            let cubic_moment_grid_error =
+                alpha_edge_mean_absolute_difference(&cubic_moment_grid_pixels, &analytic_pixels);
             eprintln!(
-                "{sample} {glyph_px}px edge MAE: scalar {scalar_error:.3}, SDF+SAT {sdf_sat_error:.3}, packed {packed_sdf_sat_error:.3}, cubic {cubic_error:.3}, gradient {gradient_error:.3}, curvature {curvature_error:.3}, mesh {mesh_error:.3}, implicit {implicit_error:.3}, strips {scanline_error:.3}, moment grid {moment_grid_error:.3}, moment edge {moment_edge_grid_error:.3}, second moment {second_moment_grid_error:.3}, full moment {full_moment_grid_error:.3}"
+                "{sample} {glyph_px}px edge MAE: scalar {scalar_error:.3}, SDF+SAT {sdf_sat_error:.3}, packed {packed_sdf_sat_error:.3}, cubic {cubic_error:.3}, gradient {gradient_error:.3}, curvature {curvature_error:.3}, mesh {mesh_error:.3}, implicit {implicit_error:.3}, strips {scanline_error:.3}, moment grid {moment_grid_error:.3}, moment edge {moment_edge_grid_error:.3}, second moment {second_moment_grid_error:.3}, full moment {full_moment_grid_error:.3}, cubic moment {cubic_moment_grid_error:.3}"
             );
             assert!(
                 sdf_sat_error <= scalar_error + 1.0,
@@ -1648,6 +1691,10 @@ fn validate_gradient_sdf_zoom(gl: &Arc<glow::Context>, font: &FontData) {
             assert!(
                 full_moment_grid_error <= scalar_error + 1.0,
                 "full-moment grid regressed scalar SDF magnification for {sample} at {glyph_px}px: full {full_moment_grid_error:.3}, SDF {scalar_error:.3}"
+            );
+            assert!(
+                cubic_moment_grid_error <= scalar_error + 1.0,
+                "cubic-moment grid regressed scalar SDF magnification for {sample} at {glyph_px}px: cubic {cubic_moment_grid_error:.3}, SDF {scalar_error:.3}"
             );
         }
     }

@@ -79,6 +79,15 @@ the 1,625.5 KiB logical allocation exactly, but is slower on this GPU. Normal
 GPU p50 rises from 1.276 to 1.377 ms and 8 px rises from 0.656 to 0.717 ms.
 Integer extraction costs more than the eliminated second normalized-texture
 fetch, so the simpler two-`RGB8` representation remains preferred.
+Extending the exact moment set through total degree three gives a complete
+ten-term cubic reconstruction. It improves ordinary DejaVu MAE from 5.316 to
+4.695 and 8 px MAE from 6.034 to 5.642, while raising 8 px GPU p50 from 0.655
+to 0.956 ms and storage from 1,625.5 to 2,137.4 KiB. Its six-font tiny result
+is 7.329/77, narrowly ahead of both the quadratic grid's 7.453/82 and SAT's
+7.431/76. The result reverses under extreme magnification: cubic edge MAE is
+4.426–11.131 at 192–768 px versus quadratic's 3.071–6.833. Higher moments
+better approximate broad pixel energy, but an unconstrained cubic density
+rings when a pixel resolves the discontinuity inside one 64×64 base cell.
 
 ## Methods compared
 
@@ -113,6 +122,7 @@ fetch, so the simpler two-`RGB8` representation remains preferred.
 29. **Full-moment grid:** stores exact `xx`, `yy`, and `xy` moments in a second `RGB8` grid. A general anisotropic quadratic density matches the complete symmetric tensor and remains closed-form integrable with fixed bounded work.
 30. **Interval-indexed strips:** builds six conservative y-bin levels over exact curve strips. A derivative-selected bin contains every strip that can overlap the footprint, reducing exact integrations without changing the representation or coverage result.
 31. **Packed full-moment grid:** bit-packs the same six 8-bit moment channels into one `RGB16UI` texel. One integer fetch replaces two normalized fetches, after which shifts and masks recover the identical quadratic coefficients.
+32. **Cubic-moment grid:** stores all ten Cartesian moments through total degree three in `RGB8 + RGB8 + RGBA8`. A complete orthogonal cubic density is integrated in closed form over each pixel/cell intersection using the same bounded 5×5 query.
 
 ## Large-text benchmark
 
@@ -213,6 +223,7 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 25. The full tensor confirms that hypothesis. Cross-covariance and separate axial spread barely change already-good minification, but reduce focused magnification error by roughly 2–3× because a quadratic cell can preserve edge orientation and distinguish line-like from corner-like energy. At 1.283 ms it is still about 6.8× faster than exact strips on ordinary text. It beats strips in five of six focused zoom cases; strips retain the only representation without a finite grid ceiling and win the 768 px `A` case.
 26. Conservative interval bins prove that exact strip cost is partly avoidable search. They save 24% on ordinary DejaVu and 40% on Rubik Dirt with identical pixels, but the rough font remains two orders of magnitude slower than fixed-grid methods. One-dimensional locality cannot reject the many horizontally distinct features sharing the same y range.
 27. Fewer texture instructions are not automatically faster. The packed full-moment grid is 8–9% slower at unchanged logical storage, showing that native normalized conversion and independent texture fetch scheduling beat explicit integer unpacking on the tested Renoir GPU.
+28. Higher polynomial order helps minification but is not monotonic progress. The cubic grid is the best moment-family result on the six-font 8 px corpus, yet its unconstrained density rings around a resolved step and roughly doubles the quadratic grid's error at 768 px. Exact regional moments do not uniquely determine sub-cell topology; adding coefficients can amplify that ambiguity.
 
 ## Practical selection
 
@@ -227,6 +238,7 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 | Sharper fixed-cost ordinary text | Moment edge grid | Single-plane assumption fails on corners at extreme zoom |
 | Balanced fixed-cost moment reconstruction | Second-moment grid | Modest gain for one extra channel and more arithmetic |
 | Best fixed-cost analytic grid | Full-moment grid | Two texture fetches per cell and finite 64×64 base detail |
+| Best moment-grid tiny-text score | Cubic-moment grid | Three fetches per cell; cubic ringing at extreme zoom |
 | Maximum tiny/extreme accuracy | Analytic scanline strips | Detailed outlines can create many strips |
 | Faster exact original-curve integration | Interval-indexed strips | Extra index memory; rough outlines remain expensive |
 | One sampled representation across minification and zoom | Combined SDF + SAT | Roughly 3× scalar-SDF VRAM |

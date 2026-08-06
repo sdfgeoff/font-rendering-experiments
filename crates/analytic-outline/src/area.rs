@@ -38,6 +38,10 @@ pub struct AreaMoments {
     pub xx: f64,
     pub yy: f64,
     pub xy: f64,
+    pub xxx: f64,
+    pub yyy: f64,
+    pub xxy: f64,
+    pub xyy: f64,
 }
 
 impl std::ops::AddAssign for AreaMoments {
@@ -48,6 +52,10 @@ impl std::ops::AddAssign for AreaMoments {
         self.xx += rhs.xx;
         self.yy += rhs.yy;
         self.xy += rhs.xy;
+        self.xxx += rhs.xxx;
+        self.yyy += rhs.yyy;
+        self.xxy += rhs.xxy;
+        self.xyy += rhs.xyy;
     }
 }
 
@@ -62,6 +70,10 @@ impl std::ops::Sub for AreaMoments {
             xx: self.xx - rhs.xx,
             yy: self.yy - rhs.yy,
             xy: self.xy - rhs.xy,
+            xxx: self.xxx - rhs.xxx,
+            yyy: self.yyy - rhs.yyy,
+            xxy: self.xxy - rhs.xxy,
+            xyy: self.xyy - rhs.xyy,
         }
     }
 }
@@ -94,10 +106,10 @@ impl GlyphArea {
     /// Returns exact area and first moments inside
     /// `[x_min, y_min, x_max, y_max]`.
     pub fn covered_moments(&self, rect: [f64; 4]) -> AreaMoments {
-        self.covered_moments_impl(rect, false)
+        self.covered_moments_impl(rect, 1)
     }
 
-    fn covered_moments_impl(&self, rect: [f64; 4], include_second: bool) -> AreaMoments {
+    fn covered_moments_impl(&self, rect: [f64; 4], order: u8) -> AreaMoments {
         if rect[0] >= rect[2] || rect[1] >= rect[3] {
             return AreaMoments::default();
         }
@@ -108,7 +120,7 @@ impl GlyphArea {
                 let y0 = rect[1].max(strip.y_min);
                 let y1 = rect[3].min(strip.y_max);
                 (y0 < y1 && rect[2] > strip.x_min && rect[0] < strip.x_max)
-                    .then(|| strip_moments(*strip, y0, y1, rect[0], rect[2], include_second))
+                    .then(|| strip_moments(*strip, y0, y1, rect[0], rect[2], order))
             })
             .fold(AreaMoments::default(), |mut total, value| {
                 total += value;
@@ -121,7 +133,12 @@ impl GlyphArea {
 
     /// Returns area, first moments, and the exact symmetric second-moment tensor.
     pub fn covered_second_moments(&self, rect: [f64; 4]) -> AreaMoments {
-        self.covered_moments_impl(rect, true)
+        self.covered_moments_impl(rect, 2)
+    }
+
+    /// Returns all exact Cartesian area moments through total degree three.
+    pub fn covered_third_moments(&self, rect: [f64; 4]) -> AreaMoments {
+        self.covered_moments_impl(rect, 3)
     }
 }
 
@@ -376,13 +393,13 @@ fn integrate_polynomial(coefficients: &[f64], t: f64) -> f64 {
         .sum()
 }
 
-fn curve_moments_at(segment: Segment, t: f64, include_second: bool) -> AreaMoments {
+fn curve_moments_at(segment: Segment, t: f64, order: u8) -> AreaMoments {
     let (x, y) = polynomial(segment);
     let dy = [y[1], 2.0 * y[2]];
     let x_dy = multiply(&x, &dy);
     let x2_dy = multiply(&multiply(&x, &x), &dy);
     let yx_dy = multiply(&multiply(&y, &x), &dy);
-    let (xx, yy, xy) = if include_second {
+    let (xx, yy, xy) = if order >= 2 {
         let x3_dy = multiply(&multiply(&multiply(&x, &x), &x), &dy);
         let y2x_dy = multiply(&multiply(&multiply(&y, &y), &x), &dy);
         let x2y_dy = multiply(&multiply(&multiply(&x, &x), &y), &dy);
@@ -394,6 +411,22 @@ fn curve_moments_at(segment: Segment, t: f64, include_second: bool) -> AreaMomen
     } else {
         (0.0, 0.0, 0.0)
     };
+    let (xxx, yyy, xxy, xyy) = if order >= 3 {
+        let x2 = multiply(&x, &x);
+        let x3 = multiply(&x2, &x);
+        let x4_dy = multiply(&multiply(&x3, &x), &dy);
+        let y3x_dy = multiply(&multiply(&multiply(&y, &y), &y), &x_dy);
+        let x3y_dy = multiply(&multiply(&x3, &y), &dy);
+        let x2y2_dy = multiply(&multiply(&x2, &multiply(&y, &y)), &dy);
+        (
+            0.25 * integrate_polynomial(&x4_dy, t),
+            integrate_polynomial(&y3x_dy, t),
+            integrate_polynomial(&x3y_dy, t) / 3.0,
+            0.5 * integrate_polynomial(&x2y2_dy, t),
+        )
+    } else {
+        (0.0, 0.0, 0.0, 0.0)
+    };
     AreaMoments {
         area: integrate_polynomial(&x_dy, t),
         x: 0.5 * integrate_polynomial(&x2_dy, t),
@@ -401,12 +434,16 @@ fn curve_moments_at(segment: Segment, t: f64, include_second: bool) -> AreaMomen
         xx,
         yy,
         xy,
+        xxx,
+        yyy,
+        xxy,
+        xyy,
     }
 }
 
-fn curve_moments(segment: Segment, y0: f64, y1: f64, include_second: bool) -> AreaMoments {
-    curve_moments_at(segment, curve_t_at_y(segment, y1), include_second)
-        - curve_moments_at(segment, curve_t_at_y(segment, y0), include_second)
+fn curve_moments(segment: Segment, y0: f64, y1: f64, order: u8) -> AreaMoments {
+    curve_moments_at(segment, curve_t_at_y(segment, y1), order)
+        - curve_moments_at(segment, curve_t_at_y(segment, y0), order)
 }
 
 fn add_x_roots(segment: Segment, edge: f64, y0: f64, y1: f64, cuts: &mut Vec<f64>) {
@@ -448,55 +485,61 @@ fn add_x_roots(segment: Segment, edge: f64, y0: f64, y1: f64, cuts: &mut Vec<f64
     }
 }
 
-fn constant_boundary_moments(x: f64, y0: f64, y1: f64, include_second: bool) -> AreaMoments {
+fn constant_boundary_moments(x: f64, y0: f64, y1: f64, order: u8) -> AreaMoments {
     AreaMoments {
         area: x * (y1 - y0),
         x: 0.5 * x * x * (y1 - y0),
         y: 0.5 * x * (y1 * y1 - y0 * y0),
-        xx: if include_second {
+        xx: if order >= 2 {
             x.powi(3) * (y1 - y0) / 3.0
         } else {
             0.0
         },
-        yy: if include_second {
+        yy: if order >= 2 {
             x * (y1.powi(3) - y0.powi(3)) / 3.0
         } else {
             0.0
         },
-        xy: if include_second {
+        xy: if order >= 2 {
             0.25 * x * x * (y1 * y1 - y0 * y0)
+        } else {
+            0.0
+        },
+        xxx: if order >= 3 {
+            0.25 * x.powi(4) * (y1 - y0)
+        } else {
+            0.0
+        },
+        yyy: if order >= 3 {
+            0.25 * x * (y1.powi(4) - y0.powi(4))
+        } else {
+            0.0
+        },
+        xxy: if order >= 3 {
+            x.powi(3) * (y1 * y1 - y0 * y0) / 6.0
+        } else {
+            0.0
+        },
+        xyy: if order >= 3 {
+            x * x * (y1.powi(3) - y0.powi(3)) / 6.0
         } else {
             0.0
         },
     }
 }
 
-fn clamped_moments(
-    segment: Segment,
-    y0: f64,
-    y1: f64,
-    x0: f64,
-    x1: f64,
-    include_second: bool,
-) -> AreaMoments {
+fn clamped_moments(segment: Segment, y0: f64, y1: f64, x0: f64, x1: f64, order: u8) -> AreaMoments {
     let x = curve_x(segment, 0.5 * (y0 + y1));
     if x <= x0 {
-        constant_boundary_moments(x0, y0, y1, include_second)
+        constant_boundary_moments(x0, y0, y1, order)
     } else if x >= x1 {
-        constant_boundary_moments(x1, y0, y1, include_second)
+        constant_boundary_moments(x1, y0, y1, order)
     } else {
-        curve_moments(segment, y0, y1, include_second)
+        curve_moments(segment, y0, y1, order)
     }
 }
 
-fn strip_moments(
-    strip: AreaStrip,
-    y0: f64,
-    y1: f64,
-    x0: f64,
-    x1: f64,
-    include_second: bool,
-) -> AreaMoments {
+fn strip_moments(strip: AreaStrip, y0: f64, y1: f64, x0: f64, x1: f64, order: u8) -> AreaMoments {
     let mut cuts = vec![y0, y1];
     for segment in [strip.left, strip.right] {
         add_x_roots(segment, x0, y0, y1, &mut cuts);
@@ -514,8 +557,8 @@ fn strip_moments(
             } else {
                 (strip.right, strip.left)
             };
-            let mut moments = clamped_moments(right, ya, yb, x0, x1, include_second)
-                - clamped_moments(left, ya, yb, x0, x1, include_second);
+            let mut moments = clamped_moments(right, ya, yb, x0, x1, order)
+                - clamped_moments(left, ya, yb, x0, x1, order);
             if moments.area < 0.0 {
                 moments = AreaMoments::default();
             }
@@ -543,13 +586,17 @@ mod tests {
         assert!((area.covered_area([2.0, 1.0, 7.0, 6.0]) - 25.0).abs() < 1.0e-9);
         assert_eq!(area.covered_area([20.0, 20.0, 30.0, 30.0]), 0.0);
 
-        let moments = area.covered_second_moments([2.0, 1.0, 7.0, 6.0]);
+        let moments = area.covered_third_moments([2.0, 1.0, 7.0, 6.0]);
         assert!((moments.area - 25.0).abs() < 1.0e-9);
         assert!((moments.x - 25.0 * 4.5).abs() < 1.0e-9);
         assert!((moments.y - 25.0 * 3.5).abs() < 1.0e-9);
         assert!((moments.xx - 25.0 * 67.0 / 3.0).abs() < 1.0e-9);
         assert!((moments.yy - 25.0 * 43.0 / 3.0).abs() < 1.0e-9);
         assert!((moments.xy - 25.0 * 4.5 * 3.5).abs() < 1.0e-9);
+        assert!((moments.xxx - 25.0 * 119.25).abs() < 1.0e-9);
+        assert!((moments.yyy - 25.0 * 64.75).abs() < 1.0e-9);
+        assert!((moments.xxy - 25.0 * (67.0 / 3.0) * 3.5).abs() < 1.0e-9);
+        assert!((moments.xyy - 25.0 * 4.5 * (43.0 / 3.0)).abs() < 1.0e-9);
     }
 
     #[test]
@@ -559,12 +606,16 @@ mod tests {
             Segment::line([10.0, 0.0], [0.0, 0.0]),
         ]);
         assert!((area.covered_area([-1.0, -1.0, 11.0, 6.0]) - 100.0 / 3.0).abs() < 1.0e-6);
-        let moments = area.covered_second_moments([-1.0, -1.0, 11.0, 6.0]);
+        let moments = area.covered_third_moments([-1.0, -1.0, 11.0, 6.0]);
         assert!((moments.x / moments.area - 5.0).abs() < 1.0e-6);
         assert!((moments.y - 200.0 / 3.0).abs() < 1.0e-6);
         assert!((moments.xx - 1000.0).abs() < 1.0e-6);
         assert!((moments.yy - 4000.0 / 21.0).abs() < 1.0e-6);
         assert!((moments.xy - 1000.0 / 3.0).abs() < 1.0e-6);
+        assert!((moments.xxx - 20000.0 / 3.0).abs() < 1.0e-5);
+        assert!((moments.yyy - 40000.0 / 63.0).abs() < 1.0e-5);
+        assert!((moments.xxy - 40000.0 / 21.0).abs() < 1.0e-5);
+        assert!((moments.xyy - 20000.0 / 21.0).abs() < 1.0e-5);
     }
 
     #[test]

@@ -45,6 +45,7 @@ See [test-fonts/](test-fonts/) for the redistributable font corpus, including ro
 31. `approaches/full-moment-grid`: stores the complete symmetric second-moment tensor in a second `RGB8` grid. A general anisotropic quadratic density matches area, centroid, axial spread, and cross-covariance with the same bounded query.
 32. `approaches/interval-strips`: accelerates exact original-curve strip integration with conservative derivative-selected y-interval bins. Each pixel evaluates only locally overlapping strips without sacrificing affine or perspective support.
 33. `approaches/packed-moment-grid`: packs all six full-moment channels into one `RGB16UI` texel. It preserves the anisotropic quadratic reconstruction while replacing two texture fetches with one fetch and integer unpacking.
+34. `approaches/cubic-moment-grid`: stores all ten exact area moments through degree three. A complete cubic Legendre density remains closed-form integrable over the pixel footprint while retaining fixed 5×5 work.
 
 The comparison shell loads one TTF face, lays out realistic text, initializes a `glow` OpenGL context, and submits the same scene to every renderer through `GlyphScene`. Each glyph carries its ID, full 4×4 model transform, premultiplied-compatible RGBA colour, and ordering. A shared `RenderFrame` supplies the camera view/projection matrices and viewport. Techniques own font resources, geometry, shaders, and draw submission; the bench owns layout, scene animation, the framebuffer, depth testing, and common blending.
 

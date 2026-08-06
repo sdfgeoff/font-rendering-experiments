@@ -25,6 +25,7 @@ struct Cell {
     coverage: f64,
     centroid: [f64; 2],
     second: [f64; 3],
+    third: [f64; 4],
 }
 
 impl Default for Cell {
@@ -33,6 +34,7 @@ impl Default for Cell {
             coverage: 0.0,
             centroid: [0.5, 0.5],
             second: [0.0; 3],
+            third: [0.0; 4],
         }
     }
 }
@@ -44,6 +46,7 @@ enum Reconstruction {
     Quadratic,
     FullQuadratic,
     PackedFullQuadratic,
+    Cubic,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -68,6 +71,7 @@ pub struct MomentGridRenderer {
     instance_buffer: glow::Buffer,
     texture: glow::Texture,
     second_texture: Option<glow::Texture>,
+    third_texture: Option<glow::Texture>,
     grids: HashMap<u16, GlyphGrid>,
     built_glyphs: HashSet<u16>,
     chains: Vec<Vec<Vec<Cell>>>,
@@ -90,12 +94,20 @@ impl MomentGridRenderer {
         layout: &Layout,
         reconstruction: Reconstruction,
     ) -> Result<Self> {
-        let (program, vao, instance_buffer, texture, second_texture) = unsafe {
+        let (program, vao, instance_buffer, texture, second_texture, third_texture) = unsafe {
             let program = create_program(&gl, reconstruction)?;
             let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
             let instance_buffer = gl.create_buffer().map_err(anyhow::Error::msg)?;
             let texture = gl.create_texture().map_err(anyhow::Error::msg)?;
-            let second_texture = if reconstruction == Reconstruction::FullQuadratic {
+            let second_texture = if matches!(
+                reconstruction,
+                Reconstruction::FullQuadratic | Reconstruction::Cubic
+            ) {
+                Some(gl.create_texture().map_err(anyhow::Error::msg)?)
+            } else {
+                None
+            };
+            let third_texture = if reconstruction == Reconstruction::Cubic {
                 Some(gl.create_texture().map_err(anyhow::Error::msg)?)
             } else {
                 None
@@ -149,7 +161,32 @@ impl MomentGridRenderer {
                     (LEVELS - 1) as i32,
                 );
             }
-            (program, vao, instance_buffer, texture, second_texture)
+            if let Some(third_texture) = third_texture {
+                gl.bind_texture(glow::TEXTURE_2D_ARRAY, Some(third_texture));
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D_ARRAY,
+                    glow::TEXTURE_MIN_FILTER,
+                    glow::NEAREST as i32,
+                );
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D_ARRAY,
+                    glow::TEXTURE_MAG_FILTER,
+                    glow::NEAREST as i32,
+                );
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D_ARRAY,
+                    glow::TEXTURE_MAX_LEVEL,
+                    (LEVELS - 1) as i32,
+                );
+            }
+            (
+                program,
+                vao,
+                instance_buffer,
+                texture,
+                second_texture,
+                third_texture,
+            )
         };
         let mut renderer = Self {
             timer: Mutex::new(GpuTimer::new(gl.clone())),
@@ -159,6 +196,7 @@ impl MomentGridRenderer {
             instance_buffer,
             texture,
             second_texture,
+            third_texture,
             grids: HashMap::new(),
             built_glyphs: HashSet::new(),
             chains: Vec::new(),
@@ -209,12 +247,13 @@ impl MomentGridRenderer {
                 self.chains.push(build_chain(
                     &area,
                     rect,
-                    matches!(
-                        self.reconstruction,
+                    match self.reconstruction {
+                        Reconstruction::Cubic => 3,
                         Reconstruction::Quadratic
-                            | Reconstruction::FullQuadratic
-                            | Reconstruction::PackedFullQuadratic
-                    ),
+                        | Reconstruction::FullQuadratic
+                        | Reconstruction::PackedFullQuadratic => 2,
+                        Reconstruction::Linear | Reconstruction::Edge => 1,
+                    },
                 ));
                 self.grids.insert(
                     glyph_id,
@@ -340,6 +379,35 @@ impl MomentGridRenderer {
                     self.gl
                         .bind_texture(glow::TEXTURE_2D_ARRAY, Some(self.texture));
                 }
+                if let Some(third_texture) = self.third_texture {
+                    let mut third_bytes = vec![0_u8; size * size * layers * 4];
+                    for (layer, chain) in self.chains.iter().enumerate() {
+                        for (index, cell) in chain[level].iter().enumerate() {
+                            let target = (layer * size * size + index) * 4;
+                            for component in 0..4 {
+                                third_bytes[target + component] =
+                                    quantize(cell.third[component] * 4.0 + 0.5);
+                            }
+                        }
+                    }
+                    self.gl
+                        .bind_texture(glow::TEXTURE_2D_ARRAY, Some(third_texture));
+                    self.gl.tex_image_3d(
+                        glow::TEXTURE_2D_ARRAY,
+                        level as i32,
+                        glow::RGBA8 as i32,
+                        size as i32,
+                        size as i32,
+                        layers as i32,
+                        0,
+                        glow::RGBA,
+                        glow::UNSIGNED_BYTE,
+                        PixelUnpackData::Slice(Some(&third_bytes)),
+                    );
+                    self.texture_bytes += third_bytes.len();
+                    self.gl
+                        .bind_texture(glow::TEXTURE_2D_ARRAY, Some(self.texture));
+                }
             }
         }
         Ok(())
@@ -413,6 +481,14 @@ impl MomentGridRenderer {
                     self.gl.uniform_1_i32(Some(&location), 1);
                 }
             }
+            if let Some(third_texture) = self.third_texture {
+                self.gl.active_texture(glow::TEXTURE2);
+                self.gl
+                    .bind_texture(glow::TEXTURE_2D_ARRAY, Some(third_texture));
+                if let Some(location) = self.gl.get_uniform_location(self.program, "u_third") {
+                    self.gl.uniform_1_i32(Some(&location), 2);
+                }
+            }
             for (name, matrix) in [
                 ("u_view", &frame.camera.view),
                 ("u_projection", &frame.camera.projection),
@@ -466,6 +542,9 @@ impl Drop for MomentGridRenderer {
             self.gl.delete_texture(self.texture);
             if let Some(second_texture) = self.second_texture {
                 self.gl.delete_texture(second_texture);
+            }
+            if let Some(third_texture) = self.third_texture {
+                self.gl.delete_texture(third_texture);
             }
         }
     }
@@ -695,7 +774,63 @@ impl Renderer for PackedMomentGridRenderer {
     }
 }
 
-fn build_chain(area: &GlyphArea, rect: [f64; 4], include_second: bool) -> Vec<Vec<Cell>> {
+/// Reconstructs a complete cubic density from exact moments through degree three.
+pub struct CubicMomentGridRenderer(MomentGridRenderer);
+
+impl CubicMomentGridRenderer {
+    pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Ok(Self(MomentGridRenderer::new_with_reconstruction(
+            gl,
+            font,
+            layout,
+            Reconstruction::Cubic,
+        )?))
+    }
+
+    pub fn info() -> RendererInfo {
+        RendererInfo {
+            name: "Cubic-moment grid",
+            description: "Complete closed-form cubic density fitted to ten exact area moments",
+            resolution_independent: false,
+        }
+    }
+
+    pub fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        self.0.prepare(font, layout)
+    }
+
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        self.0.update_scene(scene);
+    }
+
+    pub fn render(&self, viewport: [f32; 2]) -> FrameMetrics {
+        self.0.render(viewport)
+    }
+
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
+        self.0.render_frame(frame)
+    }
+}
+
+impl Renderer for CubicMomentGridRenderer {
+    fn info(&self) -> RendererInfo {
+        Self::info()
+    }
+
+    fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        Self::prepare(self, font, layout)
+    }
+
+    fn update_scene(&mut self, scene: &GlyphScene) {
+        Self::update_scene(self, scene);
+    }
+
+    fn render(&mut self, frame: RenderFrame) -> FrameMetrics {
+        self.render_frame(frame)
+    }
+}
+
+fn build_chain(area: &GlyphArea, rect: [f64; 4], moment_order: u8) -> Vec<Vec<Cell>> {
     let width = rect[2] - rect[0];
     let height = rect[3] - rect[1];
     let mut base = Vec::with_capacity(GRID_SIZE * GRID_SIZE);
@@ -707,10 +842,10 @@ fn build_chain(area: &GlyphArea, rect: [f64; 4], include_second: bool) -> Vec<Ve
                 rect[0] + width * (x + 1) as f64 / GRID_SIZE as f64,
                 rect[1] + height * (y + 1) as f64 / GRID_SIZE as f64,
             ];
-            let moments = if include_second {
-                area.covered_second_moments(bounds)
-            } else {
-                area.covered_moments(bounds)
+            let moments = match moment_order {
+                3 => area.covered_third_moments(bounds),
+                2 => area.covered_second_moments(bounds),
+                _ => area.covered_moments(bounds),
             };
             let cell_area = (bounds[2] - bounds[0]) * (bounds[3] - bounds[1]);
             let coverage = (moments.area / cell_area).clamp(0.0, 1.0);
@@ -731,15 +866,41 @@ fn build_chain(area: &GlyphArea, rect: [f64; 4], include_second: bool) -> Vec<Ve
                 moments.yy - 2.0 * center[1] * moments.y + center[1].powi(2) * moments.area;
             let centered_xy = moments.xy - center[0] * moments.y - center[1] * moments.x
                 + center[0] * center[1] * moments.area;
+            let centered_xxx = moments.xxx - 3.0 * center[0] * moments.xx
+                + 3.0 * center[0].powi(2) * moments.x
+                - center[0].powi(3) * moments.area;
+            let centered_yyy = moments.yyy - 3.0 * center[1] * moments.yy
+                + 3.0 * center[1].powi(2) * moments.y
+                - center[1].powi(3) * moments.area;
+            let centered_xxy = moments.xxy - center[1] * moments.xx - 2.0 * center[0] * moments.xy
+                + 2.0 * center[0] * center[1] * moments.x
+                + center[0].powi(2) * moments.y
+                - center[0].powi(2) * center[1] * moments.area;
+            let centered_xyy = moments.xyy - center[0] * moments.yy - 2.0 * center[1] * moments.xy
+                + 2.0 * center[0] * center[1] * moments.y
+                + center[1].powi(2) * moments.x
+                - center[0] * center[1].powi(2) * moments.area;
+            let cell_width = bounds[2] - bounds[0];
+            let cell_height = bounds[3] - bounds[1];
             base.push(Cell {
                 coverage,
                 centroid,
                 second: [
-                    (centered_xx / (bounds[2] - bounds[0]).powi(2) / cell_area).clamp(0.0, 0.25),
-                    (centered_yy / (bounds[3] - bounds[1]).powi(2) / cell_area).clamp(0.0, 0.25),
-                    (centered_xy / ((bounds[2] - bounds[0]) * (bounds[3] - bounds[1])) / cell_area)
-                        .clamp(-0.25, 0.25),
+                    (centered_xx / cell_width.powi(2) / cell_area).clamp(0.0, 0.25),
+                    (centered_yy / cell_height.powi(2) / cell_area).clamp(0.0, 0.25),
+                    (centered_xy / (cell_width * cell_height) / cell_area).clamp(-0.25, 0.25),
                 ],
+                third: if moment_order >= 3 {
+                    [
+                        centered_xxx / cell_width.powi(3) / cell_area,
+                        centered_yyy / cell_height.powi(3) / cell_area,
+                        centered_xxy / (cell_width.powi(2) * cell_height) / cell_area,
+                        centered_xyy / (cell_width * cell_height.powi(2)) / cell_area,
+                    ]
+                    .map(|value| value.clamp(-0.125, 0.125))
+                } else {
+                    [0.0; 4]
+                },
             });
         }
     }
@@ -754,6 +915,7 @@ fn build_chain(area: &GlyphArea, rect: [f64; 4], include_second: bool) -> Vec<Ve
                 let mut energy = 0.0;
                 let mut first = [0.0; 2];
                 let mut second = [0.0; 3];
+                let mut third = [0.0; 4];
                 for quadrant in 0..4 {
                     let right = quadrant & 1;
                     let top = (quadrant >> 1) & 1;
@@ -773,6 +935,30 @@ fn build_chain(area: &GlyphArea, rect: [f64; 4], include_second: bool) -> Vec<Ve
                         + 0.125 * sign_y * value.coverage * (value.centroid[0] - 0.5)
                         + 0.125 * sign_x * value.coverage * (value.centroid[1] - 0.5)
                         + 0.0625 * sign_x * sign_y * value.coverage;
+                    let centered_first = [
+                        value.coverage * (value.centroid[0] - 0.5),
+                        value.coverage * (value.centroid[1] - 0.5),
+                    ];
+                    third[0] += 0.125 * value.third[0]
+                        + 0.1875 * sign_x * value.second[0]
+                        + 0.09375 * centered_first[0]
+                        + 0.015625 * sign_x * value.coverage;
+                    third[1] += 0.125 * value.third[1]
+                        + 0.1875 * sign_y * value.second[1]
+                        + 0.09375 * centered_first[1]
+                        + 0.015625 * sign_y * value.coverage;
+                    third[2] += 0.125 * value.third[2]
+                        + 0.0625 * sign_y * value.second[0]
+                        + 0.125 * sign_x * value.second[2]
+                        + 0.0625 * sign_x * sign_y * centered_first[0]
+                        + 0.03125 * centered_first[1]
+                        + 0.015625 * sign_y * value.coverage;
+                    third[3] += 0.125 * value.third[3]
+                        + 0.0625 * sign_x * value.second[1]
+                        + 0.125 * sign_y * value.second[2]
+                        + 0.0625 * sign_x * sign_y * centered_first[1]
+                        + 0.03125 * centered_first[0]
+                        + 0.015625 * sign_x * value.coverage;
                 }
                 parent[y * size + x] = Cell {
                     coverage: 0.25 * energy,
@@ -782,6 +968,12 @@ fn build_chain(area: &GlyphArea, rect: [f64; 4], include_second: bool) -> Vec<Ve
                         [0.5, 0.5]
                     },
                     second: [0.25 * second[0], 0.25 * second[1], 0.25 * second[2]],
+                    third: [
+                        0.25 * third[0],
+                        0.25 * third[1],
+                        0.25 * third[2],
+                        0.25 * third[3],
+                    ],
                 };
             }
         }
@@ -821,8 +1013,11 @@ uniform usampler2DArray u_packed_grid;
 #else
 uniform sampler2DArray u_grid;
 #endif
-#ifdef FULL_SECOND_MOMENT
+#if defined(FULL_SECOND_MOMENT) || defined(CUBIC_MOMENT)
 uniform sampler2DArray u_second;
+#endif
+#ifdef CUBIC_MOMENT
+uniform sampler2DArray u_third;
 #endif
 in vec2 v_uv;
 in vec4 v_color;
@@ -885,8 +1080,8 @@ float intersectionMoment(vec4 query,ivec2 cell,int dimension,int level){
     float curvature=90.0*(0.5*moments.w-moments.x/6.0);
     estimate+=curvature*radialIntegral;
 #endif
-#if defined(FULL_SECOND_MOMENT) || defined(PACKED_FULL_MOMENT)
-#ifdef FULL_SECOND_MOMENT
+#if defined(FULL_SECOND_MOMENT) || defined(PACKED_FULL_MOMENT) || defined(CUBIC_MOMENT)
+#if defined(FULL_SECOND_MOMENT) || defined(CUBIC_MOMENT)
     vec3 encodedSecond=texelFetch(u_second,ivec3(cell,v_layer),level).rgb;
     vec3 second=vec3(0.25*encodedSecond.xy,0.5*encodedSecond.z-0.25);
 #endif
@@ -896,6 +1091,17 @@ float intersectionMoment(vec4 query,ivec2 cell,int dimension,int level){
     vec2 curvature=180.0*(second.xy-vec2(moments.x/12.0));
     float crossCurvature=144.0*second.z;
     estimate+=dot(curvature,quadraticIntegral)+crossCurvature*centeredIntegral.x*centeredIntegral.y;
+#endif
+#ifdef CUBIC_MOMENT
+    vec4 third=0.25*texelFetch(u_third,ivec3(cell,v_layer),level)-vec4(0.125);
+    vec2 first=moments.x*(moments.yz-vec2(0.5));
+    vec2 fourthIntegral=(centeredHi*centeredHi*centeredHi*centeredHi-centeredLo*centeredLo*centeredLo*centeredLo)/4.0;
+    vec2 legendre3Integral=fourthIntegral-0.15*centeredIntegral;
+    vec2 legendre2Integral=secondIntegral-span/12.0;
+    vec2 cubic=2800.0*(third.xy-0.15*first);
+    vec2 mixed=2160.0*(third.zw-vec2(first.y,first.x)/12.0);
+    estimate+=cubic.x*legendre3Integral.x*span.y+cubic.y*legendre3Integral.y*span.x;
+    estimate+=mixed.x*legendre2Integral.x*centeredIntegral.y+mixed.y*centeredIntegral.x*legendre2Integral.y;
 #endif
     return clamp(estimate,0.0,area)*extent.x*extent.y;
 #endif
@@ -922,6 +1128,7 @@ unsafe fn create_program(
             Reconstruction::Quadratic => "\n#define SECOND_MOMENT",
             Reconstruction::FullQuadratic => "\n#define FULL_SECOND_MOMENT",
             Reconstruction::PackedFullQuadratic => "\n#define PACKED_FULL_MOMENT",
+            Reconstruction::Cubic => "\n#define CUBIC_MOMENT",
         };
         let fragment = FRAGMENT.replacen(
             "#version 330 core",
@@ -968,7 +1175,7 @@ mod tests {
             Segment::line([1.0, 1.0], [0.0, 1.0]),
             Segment::line([0.0, 1.0], [0.0, 0.0]),
         ]);
-        let chain = build_chain(&area, [-0.5, -0.5, 1.5, 1.5], true);
+        let chain = build_chain(&area, [-0.5, -0.5, 1.5, 1.5], 3);
         let root = chain.last().unwrap()[0];
         assert!((root.coverage - 0.25).abs() < 1.0e-9);
         assert!((root.centroid[0] - 0.5).abs() < 1.0e-9);
@@ -976,5 +1183,6 @@ mod tests {
         assert!((root.second[0] - 1.0 / 192.0).abs() < 1.0e-8);
         assert!((root.second[1] - 1.0 / 192.0).abs() < 1.0e-8);
         assert!(root.second[2].abs() < 1.0e-8);
+        assert!(root.third.iter().all(|value| value.abs() < 1.0e-8));
     }
 }
