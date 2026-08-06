@@ -28,6 +28,7 @@ use glutin::{
 };
 use glutin_winit::DisplayBuilder;
 use gradient_sdf_renderer::GradientSdfRenderer;
+use half_low_rank_integral_renderer::HalfLowRankIntegralRenderer;
 use hybrid_renderer::HybridRenderer;
 use implicit_quadratic_renderer::ImplicitQuadraticRenderer;
 use implicit_quadrature_renderer::QuadratureImplicitRenderer;
@@ -255,6 +256,13 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         low_rank_integral.render([WIDTH as f32, HEIGHT as f32])
     });
 
+    let half_low_rank = HalfLowRankIntegralRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let half_low_rank_pixels = render_and_read(&gl, || {
+        half_low_rank.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("half low-rank integral", &half_low_rank_pixels);
+    assert_gpu_timer(&gl, || half_low_rank.render([WIDTH as f32, HEIGHT as f32]));
+
     let summed_area_table = SummedAreaTableRenderer::new(gl.clone(), &font, &layout).unwrap();
     let sat_pixels = render_and_read(&gl, || {
         summed_area_table.render([WIDTH as f32, HEIGHT as f32]);
@@ -472,6 +480,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         Box::new(cubic_moment_grid),
         Box::new(spectral_glyph),
         Box::new(low_rank_integral),
+        Box::new(half_low_rank),
         Box::new(summed_area_table),
         Box::new(mesh),
         Box::new(sdf),
@@ -512,6 +521,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     let cubic_moment_grid_covered = covered_pixel_count(&cubic_moment_grid_pixels);
     let spectral_glyph_covered = covered_pixel_count(&spectral_glyph_pixels);
     let low_rank_integral_covered = covered_pixel_count(&low_rank_integral_pixels);
+    let half_low_rank_covered = covered_pixel_count(&half_low_rank_pixels);
     let mesh_covered = covered_pixel_count(&mesh_pixels);
     let sat_covered = covered_pixel_count(&sat_pixels);
     let sdf_covered = covered_pixel_count(&sdf_pixels);
@@ -592,6 +602,10 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         low_rank_integral_covered > bitmap_covered / 3
             && low_rank_integral_covered < bitmap_covered * 3,
         "low-rank integral coverage {low_rank_integral_covered} is implausible versus bitmap coverage {bitmap_covered}"
+    );
+    assert!(
+        half_low_rank_covered > bitmap_covered / 3 && half_low_rank_covered < bitmap_covered * 3,
+        "half low-rank coverage {half_low_rank_covered} is implausible versus bitmap coverage {bitmap_covered}"
     );
     assert!(
         mesh_covered > bitmap_covered / 3 && mesh_covered < bitmap_covered * 3,
@@ -1008,8 +1022,8 @@ fn validate_rotated_exact_strip_area(gl: &Arc<glow::Context>) {
 }
 
 fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
-    let mut mae_totals = [0.0_f32; 19];
-    let mut maximum_totals = [0_u16; 19];
+    let mut mae_totals = [0.0_f32; 20];
+    let mut maximum_totals = [0_u16; 20];
     for (name, sample) in [
         ("DejaVuSans.ttf", 'S'),
         ("DejaVuSerif-Italic.ttf", 'S'),
@@ -1097,6 +1111,10 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         let low_rank_integral_pixels = render_and_read(gl, || {
             low_rank_integral.render([WIDTH as f32, HEIGHT as f32]);
         });
+        let half_low_rank = HalfLowRankIntegralRenderer::new(gl.clone(), &font, &layout).unwrap();
+        let half_low_rank_pixels = render_and_read(gl, || {
+            half_low_rank.render([WIDTH as f32, HEIGHT as f32]);
+        });
         let summed_area_table = SummedAreaTableRenderer::new(gl.clone(), &font, &layout).unwrap();
         let sat_pixels = render_and_read(gl, || {
             summed_area_table.render([WIDTH as f32, HEIGHT as f32]);
@@ -1145,6 +1163,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         let scanline_score = score(&scanline_pixels);
         let spectral_glyph_score = score(&spectral_glyph_pixels);
         let low_rank_integral_score = score(&low_rank_integral_pixels);
+        let half_low_rank_score = score(&half_low_rank_pixels);
         for (index, score) in [
             bitmap_score,
             sdf_score,
@@ -1165,6 +1184,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
             scanline_score,
             spectral_glyph_score,
             low_rank_integral_score,
+            half_low_rank_score,
         ]
         .into_iter()
         .enumerate()
@@ -1173,7 +1193,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
             maximum_totals[index] += u16::from(score.1);
         }
         eprintln!(
-            "8px {name} {sample} MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, analytic_haar {:.3}/{}, area_tree {:.3}/{}, moment_tree {:.3}/{}, moment_grid {:.3}/{}, moment_edge {:.3}/{}, second_moment {:.3}/{}, full_moment {:.3}/{}, cubic_moment {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}, implicit {:.3}/{}, SDF+SAT {:.3}/{}, packed {:.3}/{}, strips {:.3}/{}, spectral {:.3}/{}, low_rank {:.3}/{}",
+            "8px {name} {sample} MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, analytic_haar {:.3}/{}, area_tree {:.3}/{}, moment_tree {:.3}/{}, moment_grid {:.3}/{}, moment_edge {:.3}/{}, second_moment {:.3}/{}, full_moment {:.3}/{}, cubic_moment {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}, implicit {:.3}/{}, SDF+SAT {:.3}/{}, packed {:.3}/{}, strips {:.3}/{}, spectral {:.3}/{}, low_rank {:.3}/{}, half_low_rank {:.3}/{}",
             bitmap_score.0,
             bitmap_score.1,
             sdf_score.0,
@@ -1212,6 +1232,8 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
             spectral_glyph_score.1,
             low_rank_integral_score.0,
             low_rank_integral_score.1,
+            half_low_rank_score.0,
+            half_low_rank_score.1,
         );
         assert!(
             [
@@ -1233,7 +1255,8 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
                 packed_sdf_sat_score.0,
                 scanline_score.0,
                 spectral_glyph_score.0,
-                low_rank_integral_score.0
+                low_rank_integral_score.0,
+                half_low_rank_score.0
             ]
             .iter()
             .all(|value| value.is_finite()),
@@ -1241,7 +1264,7 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         );
     }
     eprintln!(
-        "8px corpus totals MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, analytic_haar {:.3}/{}, area_tree {:.3}/{}, moment_tree {:.3}/{}, moment_grid {:.3}/{}, moment_edge {:.3}/{}, second_moment {:.3}/{}, full_moment {:.3}/{}, cubic_moment {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}, implicit {:.3}/{}, SDF+SAT {:.3}/{}, packed {:.3}/{}, strips {:.3}/{}, spectral {:.3}/{}, low_rank {:.3}/{}",
+        "8px corpus totals MAE/max: bitmap {:.3}/{}, SDF {:.3}/{}, pyramid {:.3}/{}, analytic_haar {:.3}/{}, area_tree {:.3}/{}, moment_tree {:.3}/{}, moment_grid {:.3}/{}, moment_edge {:.3}/{}, second_moment {:.3}/{}, full_moment {:.3}/{}, cubic_moment {:.3}/{}, summed_area_table {:.3}/{}, mesh {:.3}/{}, implicit {:.3}/{}, SDF+SAT {:.3}/{}, packed {:.3}/{}, strips {:.3}/{}, spectral {:.3}/{}, low_rank {:.3}/{}, half_low_rank {:.3}/{}",
         mae_totals[0],
         maximum_totals[0],
         mae_totals[1],
@@ -1280,6 +1303,8 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         maximum_totals[17],
         mae_totals[18],
         maximum_totals[18],
+        mae_totals[19],
+        maximum_totals[19],
     );
     assert!(
         mae_totals[2] < mae_totals[0]
@@ -1409,6 +1434,14 @@ fn validate_tiny_quality_corpus(gl: &Arc<glow::Context>) {
         maximum_totals[18],
         mae_totals[11],
         maximum_totals[11]
+    );
+    assert!(
+        mae_totals[19] <= mae_totals[18] + 2.0 && maximum_totals[19] <= maximum_totals[18] + 32,
+        "half-float low-rank prefixes lost too much corpus quality: half {:.3}/{}, full {:.3}/{}",
+        mae_totals[19],
+        maximum_totals[19],
+        mae_totals[18],
+        maximum_totals[18]
     );
 }
 

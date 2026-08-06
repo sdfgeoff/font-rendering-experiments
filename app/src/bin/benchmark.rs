@@ -28,6 +28,7 @@ use glutin::{
 };
 use glutin_winit::DisplayBuilder;
 use gradient_sdf_renderer::GradientSdfRenderer;
+use half_low_rank_integral_renderer::HalfLowRankIntegralRenderer;
 use hybrid_renderer::HybridRenderer;
 use implicit_quadratic_renderer::ImplicitQuadraticRenderer;
 use implicit_quadrature_renderer::QuadratureImplicitRenderer;
@@ -145,6 +146,9 @@ fn main() -> Result<()> {
     let low_rank_integral = LowRankIntegralRenderer::new(gl.clone(), &font, &layout)?;
     let low_rank_integral_build = started.elapsed();
     let started = Instant::now();
+    let half_low_rank_integral = HalfLowRankIntegralRenderer::new(gl.clone(), &font, &layout)?;
+    let half_low_rank_integral_build = started.elapsed();
+    let started = Instant::now();
     let summed_area_table = SummedAreaTableRenderer::new(gl.clone(), &font, &layout)?;
     let sat_build = started.elapsed();
     let started = Instant::now();
@@ -253,6 +257,9 @@ fn main() -> Result<()> {
         }),
         benchmark(&gl, "Low-rank integral", || {
             low_rank_integral.render([WIDTH as f32, HEIGHT as f32])
+        }),
+        benchmark(&gl, "Half low-rank integral", || {
+            half_low_rank_integral.render([WIDTH as f32, HEIGHT as f32])
         }),
         benchmark(&gl, "Summed Area Table", || {
             summed_area_table.render([WIDTH as f32, HEIGHT as f32])
@@ -403,6 +410,7 @@ fn main() -> Result<()> {
         ("Cubic-moment grid", cubic_moment_grid_build),
         ("Spectral glyph", spectral_glyph_build),
         ("Low-rank integral", low_rank_integral_build),
+        ("Half low-rank integral", half_low_rank_integral_build),
         ("Summed Area Table", sat_build),
         ("Tessellated mesh", mesh_build),
         ("Implicit quadratics", implicit_build),
@@ -537,15 +545,19 @@ fn benchmark_focused(
     let run_cubic_moment = focused.split(',').any(|name| name == "cubic-moment-grid");
     let run_spectral = focused.split(',').any(|name| name == "spectral-glyph");
     let run_low_rank = focused.split(',').any(|name| name == "low-rank-integral");
+    let run_half_low_rank = focused
+        .split(',')
+        .any(|name| name == "half-low-rank-integral");
     if !run_exact
         && !run_interval
         && !run_full_moment
         && !run_cubic_moment
         && !run_spectral
         && !run_low_rank
+        && !run_half_low_rank
     {
         bail!(
-            "focused benchmark supports exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, spectral-glyph, and low-rank-integral"
+            "focused benchmark supports exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, spectral-glyph, low-rank-integral, and half-low-rank-integral"
         );
     }
     println!("Font: {} ({})", font.summary().family, font_path.display());
@@ -637,6 +649,22 @@ fn benchmark_focused(
         let renderer = LowRankIntegralRenderer::new(gl.clone(), font, layout)?;
         let build = started.elapsed();
         let result = benchmark(gl, "Low-rank integral", || {
+            renderer.render([WIDTH as f32, HEIGHT as f32])
+        });
+        println!(
+            "| {} | {:.3} ms | {:.3} ms | {:.1} KiB | {:.3} ms |",
+            result.name,
+            millis(result.gpu_p50),
+            millis(result.gpu_p95),
+            result.metrics.gpu_bytes as f64 / 1024.0,
+            millis(build)
+        );
+    }
+    if run_half_low_rank {
+        let started = Instant::now();
+        let renderer = HalfLowRankIntegralRenderer::new(gl.clone(), font, layout)?;
+        let build = started.elapsed();
+        let result = benchmark(gl, "Half low-rank integral", || {
             renderer.render([WIDTH as f32, HEIGHT as f32])
         });
         println!(

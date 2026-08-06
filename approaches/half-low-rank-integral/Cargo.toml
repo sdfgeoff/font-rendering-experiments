@@ -1,0 +1,10 @@
+[package]
+name = "half-low-rank-integral-renderer"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+low-rank-integral-renderer = { path = "../low-rank-integral" }
+

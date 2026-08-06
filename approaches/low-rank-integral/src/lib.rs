@@ -51,6 +51,7 @@ pub struct LowRankIntegralRenderer {
     factors: Vec<Factors>,
     instances: Vec<Instance>,
     texture_bytes: usize,
+    half_float: bool,
     ledger: ResourceLedger,
     prepare_micros: u128,
     timer: Mutex<GpuTimer>,
@@ -58,6 +59,15 @@ pub struct LowRankIntegralRenderer {
 
 impl LowRankIntegralRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Self::new_with_storage(gl, font, layout, false)
+    }
+
+    fn new_with_storage(
+        gl: Arc<glow::Context>,
+        font: &FontData,
+        layout: &Layout,
+        half_float: bool,
+    ) -> Result<Self> {
         let (program, vao, instance_buffer, low_texture, high_texture) = unsafe {
             let program = create_program(&gl)?;
             let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
@@ -117,6 +127,7 @@ impl LowRankIntegralRenderer {
             factors: Vec::new(),
             instances: Vec::new(),
             texture_bytes: 0,
+            half_float,
             ledger: ResourceLedger::default(),
             prepare_micros: 0,
         };
@@ -201,7 +212,11 @@ impl LowRankIntegralRenderer {
                 self.gl.tex_image_3d(
                     glow::TEXTURE_2D_ARRAY,
                     0,
-                    glow::RGBA32F as i32,
+                    if self.half_float {
+                        glow::RGBA16F as i32
+                    } else {
+                        glow::RGBA32F as i32
+                    },
                     PREFIX as i32,
                     2,
                     layers as i32,
@@ -212,7 +227,8 @@ impl LowRankIntegralRenderer {
                 );
             }
         }
-        self.texture_bytes = (low.len() + high.len()) * size_of::<f32>();
+        self.texture_bytes =
+            (low.len() + high.len()) * if self.half_float { 2 } else { size_of::<f32>() };
     }
 
     pub fn update_scene(&mut self, scene: &GlyphScene) {
@@ -299,6 +315,56 @@ impl LowRankIntegralRenderer {
             triangles: self.instances.len() * 2,
             gpu_bytes: self.ledger.gpu_bytes(),
         }
+    }
+}
+
+/// Stores the same rank-eight prefix factors in half-float textures.
+pub struct HalfLowRankIntegralRenderer(LowRankIntegralRenderer);
+
+impl HalfLowRankIntegralRenderer {
+    pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Ok(Self(LowRankIntegralRenderer::new_with_storage(
+            gl, font, layout, true,
+        )?))
+    }
+
+    pub fn info() -> RendererInfo {
+        RendererInfo {
+            name: "Half low-rank integral",
+            description: "Half-float rank-eight separable prefix coverage factors",
+            resolution_independent: false,
+        }
+    }
+
+    pub fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        self.0.prepare(font, layout)
+    }
+
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        self.0.update_scene(scene);
+    }
+
+    pub fn render(&self, viewport: [f32; 2]) -> FrameMetrics {
+        self.0.render(viewport)
+    }
+
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
+        self.0.render_frame(frame)
+    }
+}
+
+impl Renderer for HalfLowRankIntegralRenderer {
+    fn info(&self) -> RendererInfo {
+        Self::info()
+    }
+    fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        Self::prepare(self, font, layout)
+    }
+    fn update_scene(&mut self, scene: &GlyphScene) {
+        Self::update_scene(self, scene);
+    }
+    fn render(&mut self, frame: RenderFrame) -> FrameMetrics {
+        self.render_frame(frame)
     }
 }
 

@@ -24,6 +24,7 @@ eframe = { version = "0.35", default-features = false, features = ["default_font
 egui_glow = "0.35"
 glow.workspace = true
 gradient-sdf-renderer = { path = "../approaches/gradient-sdf" }
+half-low-rank-integral-renderer = { path = "../approaches/half-low-rank-integral" }
 glutin = "0.32"
 glutin-winit = "0.5"
 hybrid-renderer = { path = "../approaches/hybrid" }

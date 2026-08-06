@@ -1103,6 +1103,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "half-low-rank-integral-renderer"
+version = "0.1.0"
+dependencies = [
+ "low-rank-integral-renderer",
+]
+
+[[package]]
 name = "harfrust"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2758,6 +2765,7 @@ dependencies = [
  "glutin",
  "glutin-winit",
  "gradient-sdf-renderer",
+ "half-low-rank-integral-renderer",
  "hybrid-renderer",
  "implicit-quadratic-renderer",
  "implicit-quadrature-renderer",

@@ -110,6 +110,13 @@ texture bytes per unique glyph. Build time is 25–27 ms. Like other finite
 fields it fails magnification: 192–768 px edge MAE is 26.241–30.690. A rotated
 48 px case scores 15.226 because the current query integrates the axis-aligned
 UV bound rather than the true pixel parallelogram.
+Half-float prefix factors improve the low-rank result without a detectable
+quality penalty. The six-font corpus changes from 8.956/89 to 8.904/88, while
+8 px GPU p50 falls from 0.203 to 0.115 ms and ordinary p50 from 0.470 to
+0.214 ms. Per-glyph factor storage halves from 4,160 to 2,080 bytes; total
+ordinary allocation falls only from 955.0 to 906.2 KiB because the shared
+transform/color instance stream dominates. Prefix subtraction is therefore
+not precision-limited at the tested minification scales.
 
 ## Methods compared
 
@@ -147,6 +154,7 @@ UV bound rather than the true pixel parallelogram.
 32. **Cubic-moment grid:** stores all ten Cartesian moments through total degree three in `RGB8 + RGB8 + RGBA8`. A complete orthogonal cubic density is integrated in closed form over each pixel/cell intersection using the same bounded 5×5 query.
 33. **Spectral glyph:** stores a conjugate half-plane of low-frequency complex Fourier coefficients for covered area. The shader multiplies each mode by the exact sinc response of the two local pixel derivative axes, directly evaluating average energy under affine scale and rotation.
 34. **Low-rank integral:** factorizes an exact 64×64 coverage matrix into eight separable components, prefix-integrates both axes, and packs the resulting 1D functions into two `RGBA32F` arrays. Eight filtered reads recover an axis-aligned rectangular average.
+35. **Half low-rank integral:** stores the identical rank-eight prefix factors and uses the identical query in `RGBA16F`. It isolates bandwidth/storage gains from half-float cancellation error.
 
 ## Large-text benchmark
 
@@ -250,6 +258,7 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 28. Higher polynomial order helps minification but is not monotonic progress. The cubic grid is the best moment-family result on the six-font 8 px corpus, yet its unconstrained density rings around a resolved step and roughly doubles the quadratic grid's error at 768 px. Exact regional moments do not uniquely determine sub-cell topology; adding coefficients can amplify that ambiguity.
 29. A global frequency basis is an unusually compact minification representation. Six bands beat the coverage pyramid's tiny-font aggregate with only 680 coefficient bytes per glyph and naturally filter affine footprints, but shader cost scales with retained modes and magnification exposes its hard bandwidth ceiling. It is a useful direct-energy point, not a replacement for original-curve rendering.
 30. Low-rank factorization finds a better speed/quality point for axis-aligned minification. Eight separable components retain near-SAT cross-font quality at 0.203 ms, showing that glyph coverage matrices have substantial low-rank structure even for decorative and CJK outlines. The representation is less geometrically natural under rotation, where a parallelogram is not a Cartesian product of intervals.
+31. Half-float is sufficient for these prefix factors at tiny and ordinary scales. It unexpectedly improves throughput by roughly 2× in addition to halving factor bytes, while corpus error moves by less than one tenth of an alpha level. Full-float prefix storage is not justified on the tested GPU.
 
 ## Practical selection
 
@@ -267,6 +276,7 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 | Best moment-grid tiny-text score | Cubic-moment grid | Three fetches per cell; cubic ringing at extreme zoom |
 | Compact transform-friendly minification | Spectral glyph | 84-mode shader loop and poor magnification |
 | Fast compact axis-aligned minification | Low-rank integral | Rank/64-cell ceiling and approximate rotated footprints |
+| Best low-rank storage/throughput | Half low-rank integral | Same rank and transformed-footprint limits |
 | Maximum tiny/extreme accuracy | Analytic scanline strips | Detailed outlines can create many strips |
 | Faster exact original-curve integration | Interval-indexed strips | Extra index memory; rough outlines remain expensive |
 | One sampled representation across minification and zoom | Combined SDF + SAT | Roughly 3× scalar-SDF VRAM |
