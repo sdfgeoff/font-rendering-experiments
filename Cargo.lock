@@ -1585,6 +1585,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "moment-grid-renderer"
+version = "0.1.0"
+dependencies = [
+ "analytic-outline",
+ "anyhow",
+ "bytemuck",
+ "gl-timer",
+ "glow",
+ "text-render-core",
+]
+
+[[package]]
 name = "moxcms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2684,6 +2696,7 @@ dependencies = [
  "lod-renderer",
  "mesh-renderer",
  "moment-area-tree-renderer",
+ "moment-grid-renderer",
  "outline-bvh-renderer",
  "packed-sdf-sat-renderer",
  "reference-renderer",
