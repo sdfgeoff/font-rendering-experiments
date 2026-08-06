@@ -6,10 +6,9 @@ region is the two-dimensional prefix sum of coverage derived from that field.
 This avoids fetching an unused channel on every lookup.
 
 The fragment shader measures its source-texel footprint. Magnification and
-near-native sampling use derivative-antialiased SDF reconstruction. Minified
-text uses four green-channel reads to recover the rectangular average, with a
-smooth transition from 0.8 to 1.5 source texels per screen pixel. Coherent
-branches prevent the inactive reconstruction from executing outside that band.
+native sampling use derivative-antialiased SDF reconstruction. Above one source
+texel per screen pixel, it makes a hard cutover to four SAT reads that recover
+the rectangular average. Only one reconstruction path executes per fragment.
 
 Against the independent 32× CPU reference, the four-size `S` aggregate is
 41.095 MAE / 255 maximum-error sum, versus the coverage pyramid's 42.457/359

@@ -37,16 +37,9 @@ void main() {
     vec2 safe_point = clamp(point, cell.xy + vec2(0.5), cell.zw - vec2(0.5));
     vec2 raw_footprint = abs(dFdx(point)) + abs(dFdy(point));
     float minification = max(raw_footprint.x, raw_footprint.y);
-    float coverage;
-    if (minification >= 1.5) {
-        coverage = satCoverage(point, max(raw_footprint, vec2(1)), combined_size, base_size, cell);
-    } else if (minification <= 0.8) {
-        coverage = sdfCoverage(safe_point, combined_size);
-    } else {
-        float sdf = sdfCoverage(safe_point, combined_size);
-        float sat = satCoverage(point, max(raw_footprint, vec2(1)), combined_size, base_size, cell);
-        coverage = mix(sdf, sat, smoothstep(0.8, 1.5, minification));
-    }
+    float coverage = minification > 1.0
+        ? satCoverage(point, raw_footprint, combined_size, base_size, cell)
+        : sdfCoverage(safe_point, combined_size);
     float alpha = coverage * v_color.a;
     color = vec4(v_color.rgb * alpha, alpha);
 }
