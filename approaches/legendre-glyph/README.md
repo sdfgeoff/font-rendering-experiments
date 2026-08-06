@@ -1,13 +1,14 @@
 # Legendre glyph
 
-This experiment projects exact 64 by 64 cell coverage onto the complete tensor
-product of shifted Legendre polynomials through degree twelve. Orthogonality
-gives 169 real coefficients. X modes are packed four at a time into 52
-`RGBA16F` texels (416 bytes per unique glyph), cutting the shader to 52 fetches
-with three full `dot` products and one scalar tail per y mode. The GPU evaluates
-closed-form polynomial antiderivatives at each edge of the derivative-derived
-pixel rectangle, so every coefficient contributes its average energy over the
-full pixel rather than a point sample.
+This experiment projects exact 64 by 64 cell coverage onto shifted Legendre
+polynomials with total degree at most seventeen. The triangular truncation
+stores 171 real coefficients: it reaches degree seventeen along either axis
+while omitting expensive high-x/high-y corner modes. Packed four at a time,
+the ragged rows fit exactly into 50 `RGBA16F` texels (400 bytes per unique
+glyph) and require 50 fetches. The GPU evaluates closed-form polynomial
+antiderivatives at each edge of the derivative-derived pixel rectangle, so
+every coefficient contributes its average energy over the full pixel rather
+than a point sample.
 
 The representation is a global volumetric approximation: query cost and
 storage do not depend on outline complexity, and it requires neither distance
@@ -16,22 +17,22 @@ ringing near discontinuous glyph boundaries, especially under magnification.
 
 ## Result
 
-Degree twelve is consistently cheaper than the Fourier experiment on the test
-Radeon: dense 16 px text takes 0.923 ms GPU p50 versus 2.42 ms, and dense 8 px
-text takes 0.425 ms versus 1.13 ms. Total ordinary allocation remains close at
-867.2 versus 873.4 KiB because the shared instance stream dominates. A
-separable tensor projection makes construction slightly faster too, at 14.1
-versus 16.4 ms in the latest tiny-text run.
+The triangular basis is consistently cheaper than the Fourier experiment on
+the test Radeon: dense 16 px text takes 1.13 ms GPU p50 versus 2.45 ms, and
+dense 8 px text takes 0.497 ms versus 1.13 ms. Total ordinary allocation is
+866.9 versus 873.4 KiB. A separable projection keeps construction comparable;
+the most recent tiny workload measured 12.6 versus 17.7 ms.
 
 Accuracy does not win the equal-storage comparison. Across six fonts at 8 px,
-Legendre totals 18.164 MAE / 209 maximum-alpha sum versus Fourier's
-13.464 / 203. It is competitive on ordinary Latin and Dancing Script, but the
-degree-twelve global basis under-resolves the dense CJK sample (9.799 MAE), and
-ringing expands the nonzero fringe. This establishes a useful result: real
-orthogonal polynomials provide cheaper analytically filtered energy than
-Fourier modes, but allocate degrees of freedom poorly for complex glyph edges.
+Legendre totals 15.896 MAE / 207 maximum-alpha sum versus Fourier's
+13.464 / 203. Rotated 48 px `S` scores 30.026 / 138 versus Fourier's
+30.638 / 105. It remains a global approximation and ringing expands the
+nonzero fringe, but triangular allocation is materially better than the
+same-storage 13 by 13 tensor basis, which scored 18.164 corpus MAE and 34.120
+rotated MAE while rendering only 0.21 ms faster.
 
-Half precision is effectively lossless at this degree. Relative to the packed
-`RGBA32F` control, it changes six-font corpus MAE from 18.127 to 18.164, rotated
-48 px MAE from 34.145 to 34.120, and the six 192--768 px A/S edge scores by at
-most 0.032. GPU time is unchanged while the coefficient payload is halved.
+The triangular representation was also measured directly in both precisions.
+Relative to `RGBA32F`, half precision changed six-font corpus MAE by 0.016,
+rotated 48 px MAE by 0.021, and six 192--768 px A/S edge scores by at most
+0.014. It therefore retains half-float storage while spending its unchanged
+payload on higher one-axis degrees.

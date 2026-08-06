@@ -23,9 +23,9 @@ const MAX_FREQUENCY: i32 = 6;
 const MODE_COUNT: usize =
     MAX_FREQUENCY as usize + MAX_FREQUENCY as usize * (2 * MAX_FREQUENCY as usize + 1);
 const COEFFICIENT_COUNT: usize = MODE_COUNT + 1;
-const LEGENDRE_DEGREE: usize = 12;
-const LEGENDRE_COEFFICIENT_COUNT: usize = (LEGENDRE_DEGREE + 1) * (LEGENDRE_DEGREE + 1);
-const LEGENDRE_PACKED_WIDTH: usize = (LEGENDRE_DEGREE + 4) / 4;
+const LEGENDRE_DEGREE: usize = 17;
+const LEGENDRE_COEFFICIENT_COUNT: usize = (LEGENDRE_DEGREE + 1) * (LEGENDRE_DEGREE + 2) / 2;
+const LEGENDRE_PACKED_TEXELS: usize = 50;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Basis {
@@ -196,15 +196,18 @@ impl SpectralGlyphRenderer {
     fn upload(&mut self) {
         let rows = self.coefficients.len().max(1);
         if self.basis == Basis::Legendre {
-            let mut texels =
-                vec![0.0_f32; LEGENDRE_PACKED_WIDTH * (LEGENDRE_DEGREE + 1) * rows * 4];
+            let mut texels = vec![0.0_f32; LEGENDRE_PACKED_TEXELS * rows * 4];
             for (row, coefficients) in self.coefficients.iter().enumerate() {
-                for (column, coefficient) in coefficients.iter().enumerate() {
-                    let degree_y = column / (LEGENDRE_DEGREE + 1);
-                    let degree_x = column % (LEGENDRE_DEGREE + 1);
-                    let texel = (row * (LEGENDRE_DEGREE + 1) + degree_y) * LEGENDRE_PACKED_WIDTH
-                        + degree_x / 4;
-                    texels[texel * 4 + degree_x % 4] = coefficient[0];
+                let mut coefficient_index = 0;
+                let mut texel_index = row * LEGENDRE_PACKED_TEXELS;
+                for degree_y in 0..=LEGENDRE_DEGREE {
+                    let count = LEGENDRE_DEGREE + 1 - degree_y;
+                    for degree_x in 0..count {
+                        texels[(texel_index + degree_x / 4) * 4 + degree_x % 4] =
+                            coefficients[coefficient_index][0];
+                        coefficient_index += 1;
+                    }
+                    texel_index += count.div_ceil(4);
                 }
             }
             unsafe {
@@ -215,8 +218,8 @@ impl SpectralGlyphRenderer {
                     glow::TEXTURE_2D,
                     0,
                     glow::RGBA16F as i32,
-                    LEGENDRE_PACKED_WIDTH as i32,
-                    (rows * (LEGENDRE_DEGREE + 1)) as i32,
+                    LEGENDRE_PACKED_TEXELS as i32,
+                    rows as i32,
                     0,
                     glow::RGBA,
                     glow::FLOAT,
@@ -547,13 +550,15 @@ fn build_legendre_coefficients(area: &GlyphArea, rect: [f64; 4]) -> Vec<[f32; 2]
         }
     }
     let mut coefficients = vec![[0.0_f32; 2]; LEGENDRE_COEFFICIENT_COUNT];
+    let mut coefficient_index = 0;
     for degree_y in 0..=LEGENDRE_DEGREE {
-        for degree_x in 0..=LEGENDRE_DEGREE {
+        for degree_x in 0..=LEGENDRE_DEGREE - degree_y {
             let projection: f64 = (0..SOURCE_GRID)
                 .map(|x| vertical[degree_y * SOURCE_GRID + x] * cell_integrals[x][degree_x])
                 .sum();
-            coefficients[degree_y * (LEGENDRE_DEGREE + 1) + degree_x][0] =
+            coefficients[coefficient_index][0] =
                 (projection * (2 * degree_x + 1) as f64 * (2 * degree_y + 1) as f64) as f32;
+            coefficient_index += 1;
         }
     }
     coefficients
@@ -629,27 +634,28 @@ in vec2 v_uv;
 in vec4 v_color;
 flat in int v_row;
 out vec4 color;
-const int DEGREE=12;
-void legendre(float x,out float values[14]){
+const int DEGREE=17;
+void legendre(float x,out float values[19]){
     float t=2.0*x-1.0;values[0]=1.0;values[1]=t;
     for(int n=1;n<=DEGREE;n++)values[n+1]=(float(2*n+1)*t*values[n]-float(n)*values[n-1])/float(n+1);
 }
-void averagedBasis(float lo,float hi,float fullExtent,out float values[13]){
-    float atLo[14],atHi[14];legendre(lo,atLo);legendre(hi,atHi);
+void averagedBasis(float lo,float hi,float fullExtent,out float values[18]){
+    float atLo[19],atHi[19];legendre(lo,atLo);legendre(hi,atHi);
     float denominator=max(fullExtent,1e-9);values[0]=(hi-lo)/denominator;
     for(int n=1;n<=DEGREE;n++)values[n]=(atHi[n+1]-atHi[n-1]-atLo[n+1]+atLo[n-1])/(2.0*float(2*n+1)*denominator);
 }
 void main(){
     vec2 footprint=abs(dFdx(v_uv))+abs(dFdy(v_uv));
     vec2 lo=max(v_uv-0.5*footprint,vec2(0.0)),hi=min(v_uv+0.5*footprint,vec2(1.0));
-    float bx[13],by[13];averagedBasis(lo.x,hi.x,footprint.x,bx);averagedBasis(lo.y,hi.y,footprint.y,by);
-    float alpha=0.0;
+    float bx[18],by[18];averagedBasis(lo.x,hi.x,footprint.x,bx);averagedBasis(lo.y,hi.y,footprint.y,by);
+    float alpha=0.0;int offset=0;
     for(int y=0;y<=DEGREE;y++){
-        int row=v_row*13+y;float horizontal=0.0;
-        horizontal+=dot(texelFetch(u_coefficients,ivec2(0,row),0),vec4(bx[0],bx[1],bx[2],bx[3]));
-        horizontal+=dot(texelFetch(u_coefficients,ivec2(1,row),0),vec4(bx[4],bx[5],bx[6],bx[7]));
-        horizontal+=dot(texelFetch(u_coefficients,ivec2(2,row),0),vec4(bx[8],bx[9],bx[10],bx[11]));
-        horizontal+=texelFetch(u_coefficients,ivec2(3,row),0).x*bx[12];alpha+=horizontal*by[y];
+        int count=DEGREE+1-y,groups=(count+3)/4;float horizontal=0.0;
+        for(int group=0;group<5;group++){if(group>=groups)break;int base=group*4;
+            vec4 weights=vec4(bx[base],base+1<count?bx[base+1]:0.0,base+2<count?bx[base+2]:0.0,base+3<count?bx[base+3]:0.0);
+            horizontal+=dot(texelFetch(u_coefficients,ivec2(offset+group,v_row),0),weights);
+        }
+        alpha+=horizontal*by[y];offset+=groups;
     }
     alpha=clamp(alpha,0.0,1.0)*v_color.a;color=vec4(v_color.rgb*alpha,alpha);
 }"#;
@@ -738,6 +744,18 @@ mod tests {
                 .iter()
                 .all(|coefficient| coefficient[0].abs() < 1.0e-5)
         );
+    }
+
+    #[test]
+    fn triangular_legendre_rows_fit_the_packed_texture() {
+        let coefficients: usize = (0..=LEGENDRE_DEGREE)
+            .map(|degree_y| LEGENDRE_DEGREE + 1 - degree_y)
+            .sum();
+        let texels: usize = (0..=LEGENDRE_DEGREE)
+            .map(|degree_y| (LEGENDRE_DEGREE + 1 - degree_y).div_ceil(4))
+            .sum();
+        assert_eq!(coefficients, LEGENDRE_COEFFICIENT_COUNT);
+        assert_eq!(texels, LEGENDRE_PACKED_TEXELS);
     }
 
     #[test]
