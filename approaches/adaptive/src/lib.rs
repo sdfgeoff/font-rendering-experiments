@@ -15,7 +15,7 @@ use std::{
 };
 
 use analytic_outline::{GlyphOutline, OutlineStore, Segment};
-use anyhow::{Result, bail};
+use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use gl_timer::GpuTimer;
 use glow::{HasContext as _, PixelUnpackData};
@@ -596,98 +596,31 @@ impl Renderer for AdaptiveRenderer {
 }
 
 unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
-    let program = unsafe { gl.create_program().map_err(anyhow::Error::msg)? };
-    for (kind, source) in [
-        (glow::VERTEX_SHADER, VERTEX),
-        (glow::FRAGMENT_SHADER, FRAGMENT),
-    ] {
-        let shader = unsafe { gl.create_shader(kind).map_err(anyhow::Error::msg)? };
-        unsafe {
-            gl.shader_source(shader, source);
-            gl.compile_shader(shader);
-        }
-        if !unsafe { gl.get_shader_compile_status(shader) } {
-            let log = unsafe { gl.get_shader_info_log(shader) };
-            unsafe {
-                gl.delete_shader(shader);
-                gl.delete_program(program);
-            }
-            bail!("adaptive-band shader compilation failed: {log}");
-        }
-        unsafe {
-            gl.attach_shader(program, shader);
-            gl.delete_shader(shader);
-        }
+    unsafe {
+        gl_shader::create_program(
+            gl,
+            "adaptive bands",
+            &[
+                gl_shader::ShaderSource::new(
+                    glow::VERTEX_SHADER,
+                    "vertex",
+                    "approaches/adaptive/shaders/coverage.vert",
+                    VERTEX,
+                ),
+                gl_shader::ShaderSource::new(
+                    glow::FRAGMENT_SHADER,
+                    "fragment",
+                    "approaches/adaptive/shaders/coverage.frag",
+                    FRAGMENT,
+                ),
+            ],
+        )
     }
-    unsafe { gl.link_program(program) };
-    if !unsafe { gl.get_program_link_status(program) } {
-        let log = unsafe { gl.get_program_info_log(program) };
-        unsafe { gl.delete_program(program) };
-        bail!("adaptive-band shader link failed: {log}");
-    }
-    Ok(program)
 }
 
-const VERTEX: &str = r#"#version 330 core
-layout(location=0) in vec4 i_metadata;
-layout(location=1) in vec4 i_model0;layout(location=2) in vec4 i_model1;
-layout(location=3) in vec4 i_model2;layout(location=4) in vec4 i_model3;
-layout(location=5) in vec4 i_color;
-uniform sampler2D u_glyphs;
-uniform mat4 u_view;uniform mat4 u_projection;
-flat out ivec2 v_band_start;
-flat out ivec2 v_band_count;
-flat out int v_segment_start;
-flat out vec4 v_bounds;
-out vec2 v_point;
-out vec4 v_color;
-const vec2 C[6]=vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
-vec4 fetchGlyph(int i){ivec2 s=textureSize(u_glyphs,0);return texelFetch(u_glyphs,ivec2(i%s.x,i/s.x),0);}
-void main(){vec2 c=C[gl_VertexID];int metadata=int(i_metadata.x+0.5);vec4 bounds=fetchGlyph(metadata*3);vec4 bands=fetchGlyph(metadata*3+1);vec4 segmentInfo=fetchGlyph(metadata*3+2);
-vec2 localMin=bounds.xy-vec2(32);vec2 localSize=bounds.zw+vec2(64);
-vec2 local=vec2(localMin.x+c.x*localSize.x,localMin.y+(1.0-c.y)*localSize.y);mat4 model=mat4(i_model0,i_model1,i_model2,i_model3);
-gl_Position=u_projection*u_view*model*vec4(local,0,1);
-v_point=local;v_color=i_color;v_band_start=ivec2(bands.xy+0.5);v_band_count=ivec2(bands.zw+0.5);v_segment_start=int(segmentInfo.x+0.5);v_bounds=bounds;}
-"#;
+const VERTEX: &str = include_str!("../shaders/coverage.vert");
 
-const FRAGMENT: &str = r#"#version 330 core
-uniform sampler2D u_curves;
-uniform sampler2D u_bands;
-uniform usampler2D u_indices;
-flat in ivec2 v_band_start;
-flat in ivec2 v_band_count;
-flat in int v_segment_start;
-flat in vec4 v_bounds;
-in vec2 v_point;
-in vec4 v_color;
-out vec4 color;
-vec4 fetchCurve(int i){ivec2 s=textureSize(u_curves,0);return texelFetch(u_curves,ivec2(i%s.x,i/s.x),0);}
-vec2 fetchBand(int i){ivec2 s=textureSize(u_bands,0);return texelFetch(u_bands,ivec2(i%s.x,i/s.x),0).xy;}
-int fetchIndex(int i){ivec2 s=textureSize(u_indices,0);return int(texelFetch(u_indices,ivec2(i%s.x,i/s.x),0).x);}
-uint rootCode(float a,float b,float c){uint i1=floatBitsToUint(a)>>31u;uint i2=floatBitsToUint(b)>>30u;uint i3=floatBitsToUint(c)>>29u;
- uint shift=(i2&2u)|(i1&~2u);shift=(i3&4u)|(shift&~4u);return (0x2E74u>>shift)&0x0101u;}
-vec2 solveHorizontal(vec4 p12,vec2 p3){vec2 a=p12.xy-p12.zw*2.0+p3;vec2 b=p12.xy-p12.zw;float t1,t2;
- if(abs(a.y)<1.0/65536.0){t1=t2=abs(b.y)>1e-12?p12.y/(2.0*b.y):0.0;}else{float d=sqrt(max(b.y*b.y-a.y*p12.y,0.0));t1=(b.y-d)/a.y;t2=(b.y+d)/a.y;}
- return vec2((a.x*t1-b.x*2.0)*t1+p12.x,(a.x*t2-b.x*2.0)*t2+p12.x);}
-vec2 solveVertical(vec4 p12,vec2 p3){vec2 a=p12.xy-p12.zw*2.0+p3;vec2 b=p12.xy-p12.zw;float t1,t2;
- if(abs(a.x)<1.0/65536.0){t1=t2=abs(b.x)>1e-12?p12.x/(2.0*b.x):0.0;}else{float d=sqrt(max(b.x*b.x-a.x*p12.x,0.0));t1=(b.x-d)/a.x;t2=(b.x+d)/a.x;}
- return vec2((a.y*t1-b.y*2.0)*t1+p12.y,(a.y*t2-b.y*2.0)*t2+p12.y);}
-void main(){vec2 pixelsPerUnit=1.0/max(fwidth(v_point),vec2(1e-9));vec2 relative=(v_point-v_bounds.xy)/max(v_bounds.zw,vec2(1.0));
- int hband=clamp(int(floor(relative.y*float(v_band_count.x))),0,v_band_count.x-1);
- int vband=clamp(int(floor(relative.x*float(v_band_count.y))),0,v_band_count.y-1);
- vec2 h=fetchBand(v_band_start.x+hband);int hstart=int(h.x+0.5),hcount=int(h.y+0.5);float xcov=0.0,xwgt=0.0;
- for(int i=0;i<hcount;i++){int index=(v_segment_start+fetchIndex(hstart+i))*2;vec4 p12=fetchCurve(index)-v_point.xyxy;vec2 p3=fetchCurve(index+1).xy-v_point;
-  if(max(max(p12.x,p12.z),p3.x)*pixelsPerUnit.x < -0.5)break;uint code=rootCode(p12.y,p12.w,p3.y);if(code!=0u){vec2 r=solveHorizontal(p12,p3)*pixelsPerUnit.x;
-   if((code&1u)!=0u){xcov+=clamp(r.x+0.5,0.0,1.0);xwgt=max(xwgt,clamp(1.0-abs(r.x)*2.0,0.0,1.0));}
-   if(code>1u){xcov-=clamp(r.y+0.5,0.0,1.0);xwgt=max(xwgt,clamp(1.0-abs(r.y)*2.0,0.0,1.0));}}}
- vec2 v=fetchBand(v_band_start.y+vband);int vstart=int(v.x+0.5),vcount=int(v.y+0.5);float ycov=0.0,ywgt=0.0;
- for(int i=0;i<vcount;i++){int index=(v_segment_start+fetchIndex(vstart+i))*2;vec4 p12=fetchCurve(index)-v_point.xyxy;vec2 p3=fetchCurve(index+1).xy-v_point;
-  if(max(max(p12.y,p12.w),p3.y)*pixelsPerUnit.y < -0.5)break;uint code=rootCode(p12.x,p12.z,p3.x);if(code!=0u){vec2 r=solveVertical(p12,p3)*pixelsPerUnit.y;
-   if((code&1u)!=0u){ycov-=clamp(r.x+0.5,0.0,1.0);ywgt=max(ywgt,clamp(1.0-abs(r.x)*2.0,0.0,1.0));}
-   if(code>1u){ycov+=clamp(r.y+0.5,0.0,1.0);ywgt=max(ywgt,clamp(1.0-abs(r.y)*2.0,0.0,1.0));}}}
- float coverage=max(abs(xcov*xwgt+ycov*ywgt)/max(xwgt+ywgt,1.0/65536.0),min(abs(xcov),abs(ycov)));
- float alpha=clamp(coverage,0.0,1.0)*v_color.a;color=vec4(v_color.rgb*alpha,alpha);}
-"#;
+const FRAGMENT: &str = include_str!("../shaders/coverage.frag");
 
 #[cfg(test)]
 mod tests {

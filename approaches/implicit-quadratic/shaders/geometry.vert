@@ -1,0 +1,5 @@
+#version 330 core
+layout(location=0) in vec2 i_position;layout(location=2) in vec2 i_implicit;layout(location=3) in vec2 i_normal;layout(location=4) in float i_side;
+layout(location=5) in vec4 i_model0;layout(location=6) in vec4 i_model1;layout(location=7) in vec4 i_model2;layout(location=8) in vec4 i_model3;layout(location=9) in vec4 i_color;
+uniform vec2 u_viewport;uniform mat4 u_view;uniform mat4 u_projection;out vec2 v_implicit;out float v_side;out vec4 v_color;
+void main(){mat4 model=mat4(i_model0,i_model1,i_model2,i_model3);vec4 clip=u_projection*u_view*model*vec4(i_position,0,1);vec4 nclip=u_projection*u_view*model*vec4(i_position+i_normal,0,1);vec2 d=(nclip.xy/nclip.w-clip.xy/clip.w)*u_viewport;if(length(d)>1e-5)clip.xy+=normalize(d)*i_side*vec2(1.5/u_viewport.x,1.5/u_viewport.y)*clip.w;gl_Position=clip;v_implicit=i_implicit;v_side=i_side;v_color=i_color;}

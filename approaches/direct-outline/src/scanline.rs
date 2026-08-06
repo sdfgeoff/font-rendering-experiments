@@ -5,7 +5,7 @@ use std::{
     time::Instant,
 };
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use gl_timer::GpuTimer;
 use glow::HasContext as _;
 use text_render_core::{
@@ -491,47 +491,20 @@ impl Drop for ScanlineStripRenderer {
     }
 }
 
-const VERTEX: &str = r#"#version 330 core
-layout(location=0) in vec4 i_transform;uniform vec2 u_viewport;uniform sampler2D u_strips;uniform int u_strip_start;
-out vec2 v_font_pos;out float v_scale;flat out vec4 v_l0;flat out vec4 v_l1;flat out vec4 v_r0;flat out vec4 v_r1;flat out vec4 v_bounds;
-vec4 loadTexel(int n){int width=textureSize(u_strips,0).x;return texelFetch(u_strips,ivec2(n%width,n/width),0);}
-void main(){int local=gl_VertexID;int strip=u_strip_start+local/6;int id=local%6;int base=strip*5;v_l0=loadTexel(base);v_l1=loadTexel(base+1);v_r0=loadTexel(base+2);v_r1=loadTexel(base+3);v_bounds=loadTexel(base+4);
-vec2 c;if(id==0||id==3)c=vec2(0);else if(id==1)c=vec2(1,0);else if(id==2||id==4)c=vec2(1);else c=vec2(0,1);vec2 expansion=vec2(0.75/max(i_transform.z,1e-8));vec2 lo=vec2(v_bounds.z,v_bounds.x)-expansion,hi=vec2(v_bounds.w,v_bounds.y)+expansion;
-v_font_pos=mix(lo,hi,c);vec2 p=vec2(i_transform.x+v_font_pos.x*i_transform.z,i_transform.y-v_font_pos.y*i_transform.z);gl_Position=vec4(p.x/u_viewport.x*2.0-1.0,1.0-p.y/u_viewport.y*2.0,0,1);v_scale=i_transform.z;}"#;
+const VERTEX: &str = include_str!("../shaders/scanline.vert");
 
-const FRAGMENT: &str = r#"#version 330 core
-in vec2 v_font_pos;in float v_scale;flat in vec4 v_l0;flat in vec4 v_l1;flat in vec4 v_r0;flat in vec4 v_r1;flat in vec4 v_bounds;out vec4 color;
-vec2 quadratic(vec2 a,vec2 b,vec2 c,float t){return mix(mix(a,b,t),mix(b,c,t),t);}
-float curveX(vec4 q0,vec4 q1,float y){vec2 a=q0.xy,b=q0.zw,c=q1.xy;if(q1.z<0.5){float t=(y-a.y)/(c.y-a.y);return mix(a,c,t).x;}float qa=a.y-2.0*b.y+c.y,qb=2.0*(b.y-a.y),qc=a.y-y;float t;if(abs(qa)<1e-7)t=-qc/qb;else{float root=sqrt(max(qb*qb-4.0*qa*qc,0.0));float t0=(-qb-root)/(2.0*qa),t1=(-qb+root)/(2.0*qa);t=(t0>=-0.0001&&t0<=1.0001)?t0:t1;}return quadratic(a,b,c,t).x;}
-float horizontalCoverage(float y,float pixelLeft){float xl=curveX(v_l0,v_l1,y),xr=curveX(v_r0,v_r1,y);if(xl>xr){float swap=xl;xl=xr;xr=swap;}return max(clamp((xr-pixelLeft)*v_scale,0.0,1.0)-clamp((xl-pixelLeft)*v_scale,0.0,1.0),0.0);}
-void main(){float halfPixel=0.5/v_scale;float lo=max(v_font_pos.y-halfPixel,v_bounds.x),hi=min(v_font_pos.y+halfPixel,v_bounds.y);float alpha=0.0;if(hi>lo){float mid=(lo+hi)*0.5,halfRange=(hi-lo)*0.5;float delta=halfRange*0.57735026919;float pixelLeft=v_font_pos.x-halfPixel;alpha=(hi-lo)*v_scale*0.5*(horizontalCoverage(mid-delta,pixelLeft)+horizontalCoverage(mid+delta,pixelLeft));}color=vec4(vec3(0.92)*alpha,alpha);}"#;
+const FRAGMENT: &str = include_str!("../shaders/scanline.frag");
 
 unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
     unsafe {
-        let program = gl.create_program().map_err(anyhow::Error::msg)?;
-        for (kind, source) in [
-            (glow::VERTEX_SHADER, VERTEX),
-            (glow::FRAGMENT_SHADER, FRAGMENT),
-        ] {
-            let shader = gl.create_shader(kind).map_err(anyhow::Error::msg)?;
-            gl.shader_source(shader, source);
-            gl.compile_shader(shader);
-            if !gl.get_shader_compile_status(shader) {
-                let log = gl.get_shader_info_log(shader);
-                gl.delete_shader(shader);
-                gl.delete_program(program);
-                bail!("scanline-strip shader compilation failed: {log}");
-            }
-            gl.attach_shader(program, shader);
-            gl.delete_shader(shader);
-        }
-        gl.link_program(program);
-        if !gl.get_program_link_status(program) {
-            let log = gl.get_program_info_log(program);
-            gl.delete_program(program);
-            bail!("scanline-strip shader link failed: {log}");
-        }
-        Ok(program)
+        crate::create_shader_program(
+            gl,
+            "scanline strips",
+            "approaches/direct-outline/shaders/scanline.vert",
+            VERTEX,
+            "approaches/direct-outline/shaders/scanline.frag",
+            FRAGMENT,
+        )
     }
 }
 

@@ -13,7 +13,7 @@ use std::{
 };
 
 use analytic_outline::{GlyphOutline, OutlineStore, Segment};
-use anyhow::{Result, bail};
+use anyhow::Result;
 use bytemuck::{Pod, Zeroable};
 use gl_timer::GpuTimer;
 use glow::{HasContext as _, PixelUnpackData};
@@ -552,155 +552,60 @@ impl Renderer for CellAxialRenderer {
 }
 
 unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
-    let program = unsafe { gl.create_program().map_err(anyhow::Error::msg)? };
-    for (kind, source) in [
-        (glow::VERTEX_SHADER, VERTEX),
-        (glow::FRAGMENT_SHADER, FRAGMENT),
-    ] {
-        let shader = unsafe { gl.create_shader(kind).map_err(anyhow::Error::msg)? };
-        unsafe {
-            gl.shader_source(shader, source);
-            gl.compile_shader(shader);
-        }
-        if !unsafe { gl.get_shader_compile_status(shader) } {
-            let log = unsafe { gl.get_shader_info_log(shader) };
-            unsafe {
-                gl.delete_shader(shader);
-                gl.delete_program(program);
-            }
-            bail!("CSAC shader compilation failed: {log}");
-        }
-        unsafe {
-            gl.attach_shader(program, shader);
-            gl.delete_shader(shader);
-        }
+    unsafe {
+        create_named_program(
+            gl,
+            "cell-seeded analytic coverage",
+            "approaches/hybrid/shaders/csac.frag",
+            FRAGMENT,
+        )
     }
-    unsafe { gl.link_program(program) };
-    if !unsafe { gl.get_program_link_status(program) } {
-        let log = unsafe { gl.get_program_info_log(program) };
-        unsafe { gl.delete_program(program) };
-        bail!("CSAC shader link failed: {log}");
-    }
-    Ok(program)
 }
 
 unsafe fn create_axial_program(gl: &glow::Context) -> Result<glow::Program> {
-    let program = unsafe { gl.create_program().map_err(anyhow::Error::msg)? };
-    for (kind, source) in [
-        (glow::VERTEX_SHADER, VERTEX),
-        (glow::FRAGMENT_SHADER, CELL_AXIAL_FRAGMENT),
-    ] {
-        let shader = unsafe { gl.create_shader(kind).map_err(anyhow::Error::msg)? };
-        unsafe {
-            gl.shader_source(shader, source);
-            gl.compile_shader(shader);
-        }
-        if !unsafe { gl.get_shader_compile_status(shader) } {
-            let log = unsafe { gl.get_shader_info_log(shader) };
-            unsafe {
-                gl.delete_shader(shader);
-                gl.delete_program(program);
-            }
-            bail!("cell-axial shader compilation failed: {log}");
-        }
-        unsafe {
-            gl.attach_shader(program, shader);
-            gl.delete_shader(shader);
-        }
+    unsafe {
+        create_named_program(
+            gl,
+            "cell-axial coverage",
+            "approaches/hybrid/shaders/cell-axial.frag",
+            CELL_AXIAL_FRAGMENT,
+        )
     }
-    unsafe { gl.link_program(program) };
-    if !unsafe { gl.get_program_link_status(program) } {
-        let log = unsafe { gl.get_program_info_log(program) };
-        unsafe { gl.delete_program(program) };
-        bail!("cell-axial shader link failed: {log}");
-    }
-    Ok(program)
 }
 
-const VERTEX: &str = r#"#version 330 core
-layout(location=0) in vec4 i_metadata;layout(location=1) in vec4 i_model0;layout(location=2) in vec4 i_model1;
-layout(location=3) in vec4 i_model2;layout(location=4) in vec4 i_model3;layout(location=5) in vec4 i_color;uniform sampler2D u_glyphs;
-uniform mat4 u_view;uniform mat4 u_projection;flat out int v_cellStart;
-flat out vec2 v_boundsMin;flat out vec2 v_boundsSize;out vec2 v_point;
-out vec4 v_color;
-const vec2 C[6]=vec2[6](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
-vec4 fetchAt(int i){ivec2 s=textureSize(u_glyphs,0);return texelFetch(u_glyphs,ivec2(i%s.x,i/s.x),0);}
-void main(){vec2 c=C[gl_VertexID];int metadata=int(i_metadata.x+0.5);vec4 bounds=fetchAt(metadata*2);vec4 acceleration=fetchAt(metadata*2+1);
-v_boundsMin=bounds.xy;v_boundsSize=bounds.zw;v_cellStart=int(acceleration.x+0.5);
-vec2 localMin=bounds.xy-vec2(32);vec2 localSize=bounds.zw+vec2(64);vec2 local=vec2(localMin.x+c.x*localSize.x,localMin.y+(1.0-c.y)*localSize.y);
-mat4 model=mat4(i_model0,i_model1,i_model2,i_model3);gl_Position=u_projection*u_view*model*vec4(local,0,1);
-v_point=local;v_color=i_color;}
-"#;
+unsafe fn create_named_program(
+    gl: &glow::Context,
+    name: &str,
+    fragment_path: &str,
+    fragment: &str,
+) -> Result<glow::Program> {
+    unsafe {
+        gl_shader::create_program(
+            gl,
+            name,
+            &[
+                gl_shader::ShaderSource::new(
+                    glow::VERTEX_SHADER,
+                    "vertex",
+                    "approaches/hybrid/shaders/coverage.vert",
+                    VERTEX,
+                ),
+                gl_shader::ShaderSource::new(
+                    glow::FRAGMENT_SHADER,
+                    "fragment",
+                    fragment_path,
+                    fragment,
+                ),
+            ],
+        )
+    }
+}
 
-const FRAGMENT: &str = r#"#version 330 core
-uniform sampler2D u_segments,u_cells,u_indices;
-flat in int v_cellStart;flat in vec2 v_boundsMin,v_boundsSize;
-in vec2 v_point;in vec4 v_color;out vec4 color;const float PI=3.141592653589793;const int GRID=4;
-vec4 fetchAt(sampler2D t,int i){ivec2 s=textureSize(t,0);return texelFetch(t,ivec2(i%s.x,i/s.x),0);}
-float fetchScalar(sampler2D t,int i){vec4 v=fetchAt(t,i/4);return v[i%4];}
-float cross2(vec2 a,vec2 b){return a.x*b.y-a.y*b.x;}
-float cbrtSigned(float x){return sign(x)*pow(abs(x),1.0/3.0);}
-int quadraticRoots(float a,float b,float c,out vec2 roots){if(abs(a)<1e-8){if(abs(b)<1e-8)return 0;roots=vec2(-c/b);return 1;}
-float d=b*b-4.0*a*c;if(d<0.0)return 0;float sd=sqrt(max(d,0.0));float q=-0.5*(b+sign(b==0.0?1.0:b)*sd);roots=vec2(q/a,c/q);return d<1e-8?1:2;}
-int cubicRoots(float a,float b,float c,float d,out vec3 roots){if(abs(a)<1e-8){vec2 q;int n=quadraticRoots(b,c,d,q);roots=vec3(q,0);return n;}
-b/=a;c/=a;d/=a;float p=c-b*b/3.0;float q=2.0*b*b*b/27.0-b*c/3.0+d;float disc=q*q/4.0+p*p*p/27.0;
-if(disc>=0.0){float s=sqrt(disc);roots.x=cbrtSigned(-q/2.0+s)+cbrtSigned(-q/2.0-s)-b/3.0;return 1;}
-float r=2.0*sqrt(-p/3.0);float angle=acos(clamp((3.0*q/(2.0*p))*sqrt(-3.0/p),-1.0,1.0))/3.0;
-roots=vec3(r*cos(angle),r*cos(angle-2.0*PI/3.0),r*cos(angle-4.0*PI/3.0))-vec3(b/3.0);return 3;}
-float lineDistance(vec2 p,vec2 a,vec2 b){vec2 ab=b-a;float t=clamp(dot(p-a,ab)/max(dot(ab,ab),1e-12),0.0,1.0);return length(p-(a+t*ab));}
-float quadDistance(vec2 p,vec2 p0,vec2 p1,vec2 p2){vec2 a=p0-2.0*p1+p2,b=2.0*(p1-p0),c=p0-p;vec3 roots;
-int n=cubicRoots(2.0*dot(a,a),3.0*dot(a,b),dot(b,b)+2.0*dot(a,c),dot(b,c),roots);float best=min(length(p-p0),length(p-p2));
-for(int j=0;j<3;j++){if(j>=n)break;float t=roots[j];if(t>0.0&&t<1.0){vec2 q=(a*t+b)*t+p0;best=min(best,length(p-q));}}return best;}
-void pathCross(float t,vec2 p0,vec2 p1,vec2 p2,vec2 center,vec2 path,inout int winding){if(t<0.0||t>=1.0)return;
-vec2 q=mix(mix(p0,p1,t),mix(p1,p2,t),t);float along=dot(q-center,path)/max(dot(path,path),1e-12);vec2 tangent=2.0*mix(p1-p0,p2-p1,t);
-float orientation=cross2(path,tangent);if(along>0.0&&along<=1.0&&abs(orientation)>1e-7)winding-=orientation>0.0?1:-1;}
-void main(){vec2 normalized=clamp((v_point-v_boundsMin)/max(v_boundsSize,vec2(1e-5)),vec2(0),vec2(0.999999));
-ivec2 cellCoord=ivec2(floor(normalized*float(GRID)));int cellIndex=v_cellStart+cellCoord.y*GRID+cellCoord.x;vec4 cell=fetchAt(u_cells,cellIndex);
-int winding=int(round(cell.x));int listStart=int(cell.y+0.5),listCount=int(cell.z+0.5);vec2 center=v_boundsMin+(vec2(cellCoord)+0.5)*v_boundsSize/float(GRID);
-vec2 path=v_point-center;float distanceToEdge=1e30;
-for(int i=0;i<listCount;i++){int segmentIndex=int(fetchScalar(u_indices,listStart+i)+0.5);vec4 a=fetchAt(u_segments,segmentIndex*2);vec4 b=fetchAt(u_segments,segmentIndex*2+1);vec2 p0=a.xy,p1=a.zw,p2=b.xy;
-if(b.z<0.5){vec2 edge=p2-p0;float denominator=cross2(edge,path);if(abs(denominator)>1e-8){float t=cross2(center-p0,path)/denominator;pathCross(t,p0,(p0+p2)*0.5,p2,center,path,winding);}distanceToEdge=min(distanceToEdge,lineDistance(v_point,p0,p2));}
-else{vec2 qa=p0-2.0*p1+p2,qb=2.0*(p1-p0),qc=p0-center;vec2 roots;int n=quadraticRoots(cross2(qa,path),cross2(qb,path),cross2(qc,path),roots);
-pathCross(roots.x,p0,p1,p2,center,path,winding);if(n>1)pathCross(roots.y,p0,p1,p2,center,path,winding);distanceToEdge=min(distanceToEdge,quadDistance(v_point,p0,p1,p2));}}
-float footprint=max(length(dFdx(v_point))+length(dFdy(v_point)),1e-6);float signedPixels=(winding!=0?1.0:-1.0)*distanceToEdge/footprint;float coverage=clamp(signedPixels+0.5,0.0,1.0);float alpha=coverage*v_color.a;color=vec4(v_color.rgb*alpha,alpha);}
-"#;
+const VERTEX: &str = include_str!("../shaders/coverage.vert");
 
-const CELL_AXIAL_FRAGMENT: &str = r#"#version 330 core
-uniform sampler2D u_segments,u_cells,u_indices;
-flat in int v_cellStart;flat in vec2 v_boundsMin,v_boundsSize;
-in vec2 v_point;in vec4 v_color;out vec4 color;const int GRID=4;
-vec4 fetchAt(sampler2D t,int i){ivec2 s=textureSize(t,0);return texelFetch(t,ivec2(i%s.x,i/s.x),0);}
-float fetchScalar(sampler2D t,int i){vec4 v=fetchAt(t,i/4);return v[i%4];}
-float cross2(vec2 a,vec2 b){return a.x*b.y-a.y*b.x;}
-int quadraticRoots(float a,float b,float c,out vec2 roots){if(abs(a)<1e-8){if(abs(b)<1e-8)return 0;roots=vec2(-c/b);return 1;}
- float d=b*b-4.0*a*c;if(d<0.0)return 0;float sd=sqrt(max(d,0.0));float q=-0.5*(b+sign(b==0.0?1.0:b)*sd);
- roots=vec2(q/a,abs(q)>1e-12?c/q:(-b+sd)/(2.0*a));return d<1e-8?1:2;}
-void pathCross(float t,vec2 p0,vec2 p1,vec2 p2,vec2 center,vec2 path,inout int winding){if(t<0.0||t>=1.0)return;
- vec2 q=mix(mix(p0,p1,t),mix(p1,p2,t),t);float along=dot(q-center,path)/max(dot(path,path),1e-12);
- vec2 tangent=2.0*mix(p1-p0,p2-p1,t);float orientation=cross2(path,tangent);
- if(along>0.0&&along<=1.0&&abs(orientation)>1e-7)winding-=orientation>0.0?1:-1;}
-void axialCross(float t,vec2 p0,vec2 p1,vec2 p2,bool horizontal,inout float before,inout float remaining,inout float weight){
- if(t<0.0||t>=1.0)return;vec2 q=mix(mix(p0,p1,t),mix(p1,p2,t),t);vec2 tangent=2.0*mix(p1-p0,p2-p1,t);
- float derivative=horizontal?tangent.y:tangent.x;if(abs(derivative)<1e-7)return;
- float pixelsPerUnit=1.0/max(horizontal?fwidth(v_point.x):fwidth(v_point.y),1e-9);float r=(horizontal?q.x-v_point.x:q.y-v_point.y)*pixelsPerUnit;if(r<=-0.5||r>=0.5)return;
- float delta=horizontal?-sign(tangent.y):sign(tangent.x);if(r<0.0)before+=delta;
- remaining+=delta*(0.5-r);weight=max(weight,1.0-2.0*abs(r));}
-void main(){vec2 normalized=clamp((v_point-v_boundsMin)/max(v_boundsSize,vec2(1e-5)),vec2(0),vec2(0.999999));
- ivec2 cellCoord=ivec2(floor(normalized*float(GRID)));int cellIndex=v_cellStart+cellCoord.y*GRID+cellCoord.x;vec4 cell=fetchAt(u_cells,cellIndex);
- int winding=int(round(cell.x));int listStart=int(cell.y+0.5),listCount=int(cell.z+0.5);
- vec2 center=v_boundsMin+(vec2(cellCoord)+0.5)*v_boundsSize/float(GRID);vec2 path=v_point-center;
- float hBefore=0.0,hRemaining=0.0,hWeight=0.0,vBefore=0.0,vRemaining=0.0,vWeight=0.0;
- for(int i=0;i<listCount;i++){int segmentIndex=int(fetchScalar(u_indices,listStart+i)+0.5);vec4 a=fetchAt(u_segments,segmentIndex*2);vec4 b=fetchAt(u_segments,segmentIndex*2+1);
-  vec2 p0=a.xy,p1=b.z<0.5?(a.xy+b.xy)*0.5:a.zw,p2=b.xy;vec2 qa=p0-2.0*p1+p2,qb=2.0*(p1-p0),qc=p0-center;vec2 roots;
-  int n=quadraticRoots(cross2(qa,path),cross2(qb,path),cross2(qc,path),roots);
-  pathCross(roots.x,p0,p1,p2,center,path,winding);if(n>1)pathCross(roots.y,p0,p1,p2,center,path,winding);
-  n=quadraticRoots(qa.y,qb.y,p0.y-v_point.y,roots);axialCross(roots.x,p0,p1,p2,true,hBefore,hRemaining,hWeight);if(n>1)axialCross(roots.y,p0,p1,p2,true,hBefore,hRemaining,hWeight);
-  n=quadraticRoots(qa.x,qb.x,p0.x-v_point.x,roots);axialCross(roots.x,p0,p1,p2,false,vBefore,vRemaining,vWeight);if(n>1)axialCross(roots.y,p0,p1,p2,false,vBefore,vRemaining,vWeight);}
- float hArea=float(winding)-hBefore+hRemaining;float vArea=float(winding)-vBefore+vRemaining;
- float hc=clamp(abs(hArea),0.0,1.0),vc=clamp(abs(vArea),0.0,1.0);
- float weighted=(hc*hWeight+vc*vWeight)/max(hWeight+vWeight,1.0/65536.0);
- float coverage=max(weighted,min(hc,vc));float alpha=clamp(coverage,0.0,1.0)*v_color.a;color=vec4(v_color.rgb*alpha,alpha);}
-"#;
+const FRAGMENT: &str = include_str!("../shaders/csac.frag");
+
+const CELL_AXIAL_FRAGMENT: &str = include_str!("../shaders/cell-axial.frag");
 
 #[cfg(test)]
 mod tests {

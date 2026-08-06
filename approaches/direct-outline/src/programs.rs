@@ -5,7 +5,7 @@ use std::{
     time::Instant,
 };
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use gl_timer::GpuTimer;
 use glow::HasContext as _;
 use text_render_core::{
@@ -444,46 +444,20 @@ fn upload_rgba(gl: &glow::Context, texture: glow::Texture, data: &[f32]) -> Resu
     Ok(())
 }
 
-const VERTEX: &str = r#"#version 330 core
-layout(location=0) in vec4 i_bounds;layout(location=1) in vec4 i_metadata;layout(location=2) in vec4 i_model0;layout(location=3) in vec4 i_model1;layout(location=4) in vec4 i_model2;layout(location=5) in vec4 i_model3;layout(location=6) in vec4 i_color;uniform mat4 u_view;uniform mat4 u_projection;
-out vec2 v_font_pos;out vec4 v_color;flat out vec4 v_bounds;flat out int v_cell_start;
-void main(){int id=gl_VertexID;vec2 c;if(id==0||id==3)c=vec2(0);else if(id==1)c=vec2(1,0);else if(id==2||id==4)c=vec2(1);else c=vec2(0,1);
-vec2 lo=i_bounds.xy-vec2(32),hi=i_bounds.zw+vec2(32);v_font_pos=mix(lo,hi,c);mat4 model=mat4(i_model0,i_model1,i_model2,i_model3);gl_Position=u_projection*u_view*model*vec4(v_font_pos,0,1);v_color=i_color;v_bounds=i_bounds;v_cell_start=int(i_metadata.x+0.5);}"#;
+const VERTEX: &str = include_str!("../shaders/strip-cells.vert");
 
-const FRAGMENT: &str = r#"#version 330 core
-in vec2 v_font_pos;in vec4 v_color;flat in vec4 v_bounds;flat in int v_cell_start;uniform sampler2D u_strips;uniform sampler2D u_cells;uniform sampler2D u_indices;out vec4 color;
-vec4 loadTexel(sampler2D source,int n){int width=textureSize(source,0).x;return texelFetch(source,ivec2(n%width,n/width),0);}
-vec2 quadratic(vec2 a,vec2 b,vec2 c,float t){return mix(mix(a,b,t),mix(b,c,t),t);}
-float curveX(vec4 q0,vec4 q1,float y){vec2 a=q0.xy,b=q0.zw,c=q1.xy;if(q1.z<0.5){float t=(y-a.y)/(c.y-a.y);return mix(a,c,t).x;}float qa=a.y-2.0*b.y+c.y,qb=2.0*(b.y-a.y),qc=a.y-y;float t;if(abs(qa)<1e-7)t=-qc/qb;else{float root=sqrt(max(qb*qb-4.0*qa*qc,0.0));float t0=(-qb-root)/(2.0*qa),t1=(-qb+root)/(2.0*qa);t=(t0>=-0.0001&&t0<=1.0001)?t0:t1;}return quadratic(a,b,c,t).x;}
-float insidePoint(vec2 p){vec2 normalized=clamp((p-v_bounds.xy)/max(v_bounds.zw-v_bounds.xy,vec2(1e-5)),vec2(0),vec2(0.999999));ivec2 cell=ivec2(floor(normalized*8.0));vec4 program=loadTexel(u_cells,v_cell_start+cell.y*8+cell.x);int offset=int(program.x+0.5),count=int(program.y+0.5);float inside=0.0;for(int i=0;i<count;i++){int strip=int(loadTexel(u_indices,offset+i).x+0.5),base=strip*5;vec4 limits=loadTexel(u_strips,base+4);if(p.y<limits.x||p.y>limits.y||p.x<limits.z||p.x>limits.w)continue;vec4 l0=loadTexel(u_strips,base),l1=loadTexel(u_strips,base+1),r0=loadTexel(u_strips,base+2),r1=loadTexel(u_strips,base+3);float xl=curveX(l0,l1,p.y),xr=curveX(r0,r1,p.y);if(xl>xr){float swap=xl;xl=xr;xr=swap;}inside=max(inside,float(p.x>=xl&&p.x<=xr));}return inside;}
-void main(){vec2 dx=dFdx(v_font_pos),dy=dFdy(v_font_pos);float alpha=0.0;for(int y=0;y<4;y++)for(int x=0;x<4;x++){vec2 o=(vec2(x,y)+.5)/4.0-.5;alpha+=insidePoint(v_font_pos+dx*o.x+dy*o.y);}alpha=alpha/16.0*v_color.a;color=vec4(v_color.rgb*alpha,alpha);}"#;
+const FRAGMENT: &str = include_str!("../shaders/strip-cells.frag");
 
 unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
     unsafe {
-        let program = gl.create_program().map_err(anyhow::Error::msg)?;
-        for (kind, source) in [
-            (glow::VERTEX_SHADER, VERTEX),
-            (glow::FRAGMENT_SHADER, FRAGMENT),
-        ] {
-            let shader = gl.create_shader(kind).map_err(anyhow::Error::msg)?;
-            gl.shader_source(shader, source);
-            gl.compile_shader(shader);
-            if !gl.get_shader_compile_status(shader) {
-                let log = gl.get_shader_info_log(shader);
-                gl.delete_shader(shader);
-                gl.delete_program(program);
-                bail!("strip-cell shader compilation failed: {log}");
-            }
-            gl.attach_shader(program, shader);
-            gl.delete_shader(shader);
-        }
-        gl.link_program(program);
-        if !gl.get_program_link_status(program) {
-            let log = gl.get_program_info_log(program);
-            gl.delete_program(program);
-            bail!("strip-cell shader link failed: {log}");
-        }
-        Ok(program)
+        crate::create_shader_program(
+            gl,
+            "strip cells",
+            "approaches/direct-outline/shaders/strip-cells.vert",
+            VERTEX,
+            "approaches/direct-outline/shaders/strip-cells.frag",
+            FRAGMENT,
+        )
     }
 }
 

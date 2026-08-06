@@ -7,7 +7,7 @@ use std::{
     time::Instant,
 };
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use gl_timer::GpuTimer;
 use glow::HasContext as _;
 use lyon_path::{Path, math::point};
@@ -324,7 +324,7 @@ pub struct ImplicitQuadraticRenderer {
 
 impl ImplicitQuadraticRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
-        Self::new_with_curve_shader(gl, font, layout, CURVE_FRAGMENT)
+        Self::new_with_curve_shader(gl, font, layout, CURVE_FRAGMENT, "curve.frag")
     }
 
     fn new_with_curve_shader(
@@ -332,6 +332,7 @@ impl ImplicitQuadraticRenderer {
         font: &FontData,
         layout: &Layout,
         curve_fragment: &str,
+        curve_fragment_name: &str,
     ) -> Result<Self> {
         let (
             fill_program,
@@ -343,10 +344,10 @@ impl ImplicitQuadraticRenderer {
             index_buffer,
             instance_buffer,
         ) = unsafe {
-            let fill = create_program(&gl, FILL_FRAGMENT)?;
-            let curve = create_program(&gl, curve_fragment)?;
-            let line_add = create_program(&gl, LINE_ADD_FRAGMENT)?;
-            let line_subtract = create_program(&gl, LINE_SUBTRACT_FRAGMENT)?;
+            let fill = create_program(&gl, "fill.frag", FILL_FRAGMENT)?;
+            let curve = create_program(&gl, curve_fragment_name, curve_fragment)?;
+            let line_add = create_program(&gl, "line-add.frag", LINE_ADD_FRAGMENT)?;
+            let line_subtract = create_program(&gl, "line-subtract.frag", LINE_SUBTRACT_FRAGMENT)?;
             let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
             let vb = gl.create_buffer().map_err(anyhow::Error::msg)?;
             let ib = gl.create_buffer().map_err(anyhow::Error::msg)?;
@@ -637,6 +638,7 @@ impl QuadratureImplicitRenderer {
             font,
             layout,
             QUADRATURE_CURVE_FRAGMENT,
+            "quadrature-curve.frag",
         )?))
     }
 
@@ -707,22 +709,12 @@ impl Renderer for ImplicitQuadraticRenderer {
     }
 }
 
-const VERTEX_SHADER: &str = r#"#version 330 core
-layout(location=0) in vec2 i_position;layout(location=2) in vec2 i_implicit;layout(location=3) in vec2 i_normal;layout(location=4) in float i_side;
-layout(location=5) in vec4 i_model0;layout(location=6) in vec4 i_model1;layout(location=7) in vec4 i_model2;layout(location=8) in vec4 i_model3;layout(location=9) in vec4 i_color;
-uniform vec2 u_viewport;uniform mat4 u_view;uniform mat4 u_projection;out vec2 v_implicit;out float v_side;out vec4 v_color;
-void main(){mat4 model=mat4(i_model0,i_model1,i_model2,i_model3);vec4 clip=u_projection*u_view*model*vec4(i_position,0,1);vec4 nclip=u_projection*u_view*model*vec4(i_position+i_normal,0,1);vec2 d=(nclip.xy/nclip.w-clip.xy/clip.w)*u_viewport;if(length(d)>1e-5)clip.xy+=normalize(d)*i_side*vec2(1.5/u_viewport.x,1.5/u_viewport.y)*clip.w;gl_Position=clip;v_implicit=i_implicit;v_side=i_side;v_color=i_color;}"#;
-const FILL_FRAGMENT: &str = r#"#version 330 core
-in vec4 v_color;out vec4 color;void main(){color=vec4(v_color.rgb*v_color.a,v_color.a);}"#;
-const CURVE_FRAGMENT: &str = r#"#version 330 core
-in vec2 v_implicit;in vec4 v_color;out vec4 color;void main(){float f=v_implicit.x*v_implicit.x-v_implicit.y;float a=clamp(0.5-f/max(fwidth(f),1e-6),0.0,1.0)*v_color.a;color=vec4(v_color.rgb*a,a);}"#;
-const QUADRATURE_CURVE_FRAGMENT: &str = r#"#version 330 core
-in vec2 v_implicit;in vec4 v_color;out vec4 color;
-void main(){vec2 dx=dFdx(v_implicit),dy=dFdy(v_implicit);float a=0.0;for(int iy=0;iy<4;iy++){for(int ix=0;ix<4;ix++){vec2 offset=(vec2(ix,iy)+vec2(0.5))/4.0-vec2(0.5);vec2 uv=v_implicit+dx*offset.x+dy*offset.y;a+=float(uv.x*uv.x-uv.y<=0.0);}}a=a/16.0*v_color.a;color=vec4(v_color.rgb*a,a);}"#;
-const LINE_ADD_FRAGMENT: &str = r#"#version 330 core
-in float v_side;in vec4 v_color;out vec4 color;void main(){float a=clamp(0.5+v_side/max(fwidth(v_side),1e-6),0.0,1.0)*v_color.a;color=vec4(v_color.rgb*a,a);}"#;
-const LINE_SUBTRACT_FRAGMENT: &str = r#"#version 330 core
-in float v_side;in vec4 v_color;out vec4 color;void main(){float a=clamp(0.5-v_side/max(fwidth(v_side),1e-6),0.0,1.0)*v_color.a;color=vec4(v_color.rgb*a,a);}"#;
+const VERTEX_SHADER: &str = include_str!("../shaders/geometry.vert");
+const FILL_FRAGMENT: &str = include_str!("../shaders/fill.frag");
+const CURVE_FRAGMENT: &str = include_str!("../shaders/curve.frag");
+const QUADRATURE_CURVE_FRAGMENT: &str = include_str!("../shaders/quadrature-curve.frag");
+const LINE_ADD_FRAGMENT: &str = include_str!("../shaders/line-add.frag");
+const LINE_SUBTRACT_FRAGMENT: &str = include_str!("../shaders/line-subtract.frag");
 
 unsafe fn set_frame(gl: &glow::Context, program: glow::Program, frame: RenderFrame) {
     unsafe {
@@ -744,31 +736,30 @@ unsafe fn set_frame(gl: &glow::Context, program: glow::Program, frame: RenderFra
     }
 }
 
-unsafe fn create_program(gl: &glow::Context, fragment: &str) -> Result<glow::Program> {
+unsafe fn create_program(
+    gl: &glow::Context,
+    fragment_name: &str,
+    fragment: &str,
+) -> Result<glow::Program> {
     unsafe {
-        let program = gl.create_program().map_err(anyhow::Error::msg)?;
-        for (kind, source) in [
-            (glow::VERTEX_SHADER, VERTEX_SHADER),
-            (glow::FRAGMENT_SHADER, fragment),
-        ] {
-            let shader = gl.create_shader(kind).map_err(anyhow::Error::msg)?;
-            gl.shader_source(shader, source);
-            gl.compile_shader(shader);
-            if !gl.get_shader_compile_status(shader) {
-                let log = gl.get_shader_info_log(shader);
-                gl.delete_shader(shader);
-                gl.delete_program(program);
-                bail!("implicit-quadratic shader compilation failed: {log}");
-            }
-            gl.attach_shader(program, shader);
-            gl.delete_shader(shader);
-        }
-        gl.link_program(program);
-        if !gl.get_program_link_status(program) {
-            let log = gl.get_program_info_log(program);
-            gl.delete_program(program);
-            bail!("implicit-quadratic shader link failed: {log}");
-        }
-        Ok(program)
+        let fragment_path = format!("approaches/implicit-quadratic/shaders/{fragment_name}");
+        gl_shader::create_program(
+            gl,
+            "implicit quadratic",
+            &[
+                gl_shader::ShaderSource::new(
+                    glow::VERTEX_SHADER,
+                    "vertex",
+                    "approaches/implicit-quadratic/shaders/geometry.vert",
+                    VERTEX_SHADER,
+                ),
+                gl_shader::ShaderSource::new(
+                    glow::FRAGMENT_SHADER,
+                    "fragment",
+                    &fragment_path,
+                    fragment,
+                ),
+            ],
+        )
     }
 }

@@ -1,0 +1,6 @@
+#version 330 core
+in vec2 v_font_pos;in float v_scale;flat in vec4 v_l0;flat in vec4 v_l1;flat in vec4 v_r0;flat in vec4 v_r1;flat in vec4 v_bounds;out vec4 color;
+vec2 quadratic(vec2 a,vec2 b,vec2 c,float t){return mix(mix(a,b,t),mix(b,c,t),t);}
+float curveX(vec4 q0,vec4 q1,float y){vec2 a=q0.xy,b=q0.zw,c=q1.xy;if(q1.z<0.5){float t=(y-a.y)/(c.y-a.y);return mix(a,c,t).x;}float qa=a.y-2.0*b.y+c.y,qb=2.0*(b.y-a.y),qc=a.y-y;float t;if(abs(qa)<1e-7)t=-qc/qb;else{float root=sqrt(max(qb*qb-4.0*qa*qc,0.0));float t0=(-qb-root)/(2.0*qa),t1=(-qb+root)/(2.0*qa);t=(t0>=-0.0001&&t0<=1.0001)?t0:t1;}return quadratic(a,b,c,t).x;}
+float horizontalCoverage(float y,float pixelLeft){float xl=curveX(v_l0,v_l1,y),xr=curveX(v_r0,v_r1,y);if(xl>xr){float swap=xl;xl=xr;xr=swap;}return max(clamp((xr-pixelLeft)*v_scale,0.0,1.0)-clamp((xl-pixelLeft)*v_scale,0.0,1.0),0.0);}
+void main(){float halfPixel=0.5/v_scale;float lo=max(v_font_pos.y-halfPixel,v_bounds.x),hi=min(v_font_pos.y+halfPixel,v_bounds.y);float alpha=0.0;if(hi>lo){float mid=(lo+hi)*0.5,halfRange=(hi-lo)*0.5;float delta=halfRange*0.57735026919;float pixelLeft=v_font_pos.x-halfPixel;alpha=(hi-lo)*v_scale*0.5*(horizontalCoverage(mid-delta,pixelLeft)+horizontalCoverage(mid+delta,pixelLeft));}color=vec4(vec3(0.92)*alpha,alpha);}
