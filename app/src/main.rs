@@ -15,6 +15,7 @@ use coverage_pyramid_renderer::CoveragePyramidRenderer;
 use cubic_moment_grid_renderer::CubicMomentGridRenderer;
 use cubic_sdf_renderer::CubicSdfRenderer;
 use curvature_sdf_renderer::CurvatureSdfRenderer;
+use curve_residual_tree_renderer::CurveResidualTreeRenderer;
 use direct_outline_renderer::DirectOutlineRenderer;
 use eframe::{egui, glow, glow::HasContext as _};
 use exact_strip_renderer::ExactAreaStripRenderer;
@@ -793,6 +794,9 @@ fn approach_summary(id: &str) -> &'static str {
         "area-quadtree" => {
             "Traverses a sparse analytic energy quadtree against each derivative-sized pixel rectangle. Contained cells contribute stored area immediately while only partial boundary cells descend, trading substantial shader work for accurate minification and low storage."
         }
+        "curve-residual-tree" => {
+            "Stores exact area in a sparse hierarchy, but retains original line and quadratic curves at its finest boundary cells. Large footprints consume whole nodes cheaply; magnified boundary pixels analytically integrate the source outline instead of revealing a fixed grid."
+        }
         "moment-area-tree" => {
             "Adds exact first moments to every analytic area-tree cell, encoding where its covered energy lies as well as how much it contains. Cutoff cells reconstruct and integrate a linear density matching both area and centroid, testing a more informative volumetric residual without evaluating curves per fragment."
         }
@@ -911,6 +915,7 @@ fn technique_registry() -> Vec<TechniqueEntry> {
     add!("coverage-pyramid", CoveragePyramidRenderer);
     add!("analytic-haar", AnalyticHaarRenderer);
     add!("area-quadtree", IntegratedAreaTreeRenderer);
+    add!("curve-residual-tree", CurveResidualTreeRenderer);
     add!("moment-area-tree", MomentAreaTreeRenderer);
     add!("moment-grid", MomentGridRenderer);
     add!("moment-edge-grid", MomentEdgeGridRenderer);
@@ -1261,7 +1266,7 @@ mod tests {
     #[test]
     fn technique_registry_is_lazy() {
         let registry = technique_registry();
-        assert_eq!(registry.len(), 37);
+        assert_eq!(registry.len(), 38);
         assert_eq!(registry.iter().filter(|entry| entry.visible).count(), 2);
         assert!(registry.iter().all(|entry| entry.renderer.is_none()));
     }

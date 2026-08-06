@@ -15,6 +15,7 @@ use coverage_pyramid_renderer::CoveragePyramidRenderer;
 use cubic_moment_grid_renderer::CubicMomentGridRenderer;
 use cubic_sdf_renderer::CubicSdfRenderer;
 use curvature_sdf_renderer::CurvatureSdfRenderer;
+use curve_residual_tree_renderer::CurveResidualTreeRenderer;
 use direct_outline_renderer::DirectOutlineRenderer;
 use exact_strip_renderer::ExactAreaStripRenderer;
 use fontdue::{Font as CpuFont, FontSettings};
@@ -173,6 +174,15 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     });
     assert_visible_output("integrated area tree", &area_quadtree_pixels);
     assert_gpu_timer(&gl, || area_quadtree.render([WIDTH as f32, HEIGHT as f32]));
+
+    let curve_residual_tree = CurveResidualTreeRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let curve_residual_pixels = render_and_read(&gl, || {
+        curve_residual_tree.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("curve-residual area tree", &curve_residual_pixels);
+    assert_gpu_timer(&gl, || {
+        curve_residual_tree.render([WIDTH as f32, HEIGHT as f32])
+    });
 
     let moment_area_tree = MomentAreaTreeRenderer::new(gl.clone(), &font, &layout).unwrap();
     let moment_area_tree_pixels = render_and_read(&gl, || {
@@ -471,6 +481,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         Box::new(pyramid),
         Box::new(analytic_haar),
         Box::new(area_quadtree),
+        Box::new(curve_residual_tree),
         Box::new(moment_area_tree),
         Box::new(moment_grid),
         Box::new(moment_edge_grid),
@@ -871,6 +882,7 @@ fn validate_exact_strip_area(gl: &Arc<glow::Context>) {
     for (font_name, sample, glyph_px) in [
         ("DejaVuSans.ttf", 'S', 8.0),
         ("DejaVuSans.ttf", 'S', 48.0),
+        ("DejaVuSans.ttf", 'S', 384.0),
         ("DancingScript[wght].ttf", 'g', 48.0),
         ("RubikDirt-Regular.ttf", 'R', 8.0),
         ("ipag.ttf", '語', 8.0),
@@ -887,11 +899,21 @@ fn validate_exact_strip_area(gl: &Arc<glow::Context>) {
             glyphs: vec![glyph],
             ..Layout::default()
         };
-        let cpu_grid = if font_name == "ipag.ttf" { 64 } else { 32 };
+        let cpu_grid = if font_name == "ipag.ttf" {
+            64
+        } else if glyph_px >= 192.0 {
+            8
+        } else {
+            32
+        };
         let cpu = cpu_outline_sampled_glyph(&font, &glyph, cpu_grid);
         let exact = ExactAreaStripRenderer::new(gl.clone(), &font, &layout).unwrap();
         let exact_pixels = render_and_read(gl, || {
             exact.render([WIDTH as f32, HEIGHT as f32]);
+        });
+        let residual = CurveResidualTreeRenderer::new(gl.clone(), &font, &layout).unwrap();
+        let residual_pixels = render_and_read(gl, || {
+            residual.render([WIDTH as f32, HEIGHT as f32]);
         });
         let interval = IntervalStripRenderer::new(gl.clone(), &font, &layout).unwrap();
         let interval_pixels = render_and_read(gl, || {
@@ -921,13 +943,27 @@ fn validate_exact_strip_area(gl: &Arc<glow::Context>) {
         let sampled_mae = alpha_mean_absolute_difference_in_rect(&sampled_pixels, &cpu, rect);
         let exact_max = alpha_maximum_difference_in_rect(&exact_pixels, &cpu, rect);
         let sampled_max = alpha_maximum_difference_in_rect(&sampled_pixels, &cpu, rect);
+        let residual_mae = alpha_mean_absolute_difference_in_rect(&residual_pixels, &cpu, rect);
+        let residual_max = alpha_maximum_difference_in_rect(&residual_pixels, &cpu, rect);
+        let residual_exact_mae =
+            alpha_mean_absolute_difference_in_rect(&residual_pixels, &exact_pixels, rect);
+        let residual_exact_max =
+            alpha_maximum_difference_in_rect(&residual_pixels, &exact_pixels, rect);
         eprintln!(
-            "{font_name} {sample} {glyph_px}px exact/sample CPU{cpu_grid} MAE/max: {exact_mae:.6}/{exact_max}, {sampled_mae:.6}/{sampled_max}"
+            "{font_name} {sample} {glyph_px}px exact/residual-tree/sample CPU{cpu_grid} MAE/max: {exact_mae:.6}/{exact_max}, {residual_mae:.6}/{residual_max}, {sampled_mae:.6}/{sampled_max}; residual/exact {residual_exact_mae:.6}/{residual_exact_max}"
         );
-        assert!(
-            exact_mae * 3.0 < sampled_mae && exact_max <= 3,
-            "exact integration did not improve {font_name} {sample} at {glyph_px}px: exact {exact_mae:.6}, sampled {sampled_mae:.6}"
-        );
+        if glyph_px < 192.0 {
+            assert!(
+                exact_mae * 3.0 < sampled_mae && exact_max <= 3,
+                "exact integration did not improve {font_name} {sample} at {glyph_px}px: exact {exact_mae:.6}, sampled {sampled_mae:.6}"
+            );
+        }
+        if glyph_px >= 48.0 {
+            assert!(
+                residual_exact_mae <= 0.02 && residual_exact_max <= 1,
+                "curve residuals did not converge to exact strips for {font_name} {sample}: {residual_exact_mae:.6}/{residual_exact_max}"
+            );
+        }
     }
 }
 

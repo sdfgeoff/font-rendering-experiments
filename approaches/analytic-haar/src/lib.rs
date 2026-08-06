@@ -7,7 +7,7 @@ use std::{
     time::Instant,
 };
 
-use analytic_outline::{AreaMoments, GlyphArea, OutlineStore};
+use analytic_outline::{AreaMoments, AreaStrip, GlyphArea, OutlineStore, Segment};
 use anyhow::{Result, bail};
 use bytemuck::{Pod, Zeroable};
 use gl_timer::GpuTimer;
@@ -18,12 +18,16 @@ use text_render_core::{
 };
 
 const MAX_DEPTH: u32 = 8;
+const CURVE_RESIDUAL_DEPTH: u32 = 6;
 const NODE_TEXTURE_WIDTH: usize = 2048;
 const INDEX_BITS: u32 = 21;
 const INDEX_MASK: u32 = (1 << INDEX_BITS) - 1;
 const COVERAGE_SHIFT: u32 = INDEX_BITS;
 const COVERAGE_MASK: u32 = (1 << 10) - 1;
 const LEAF_BIT: u32 = 1 << 31;
+const RESIDUAL_START_BITS: u32 = 22;
+const RESIDUAL_START_MASK: u32 = (1 << RESIDUAL_START_BITS) - 1;
+const RESIDUAL_COUNT_MAX: usize = (1 << (32 - RESIDUAL_START_BITS)) - 1;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
@@ -37,6 +41,7 @@ enum QueryMode {
     Haar,
     Integrated,
     Moments,
+    CurveResidual,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -62,7 +67,12 @@ pub struct AnalyticHaarRenderer {
     instance_buffer: glow::Buffer,
     node_texture: glow::Texture,
     moment_texture: Option<glow::Texture>,
+    residual_index_texture: Option<glow::Texture>,
+    strip_texture: Option<glow::Texture>,
     nodes: Vec<Node>,
+    residual_ranges: Vec<u32>,
+    residual_indices: Vec<u32>,
+    strip_texels: Vec<[f32; 4]>,
     glyphs: HashMap<u16, GlyphTree>,
     built_glyphs: HashSet<u16>,
     instances: Vec<Instance>,
@@ -84,12 +94,27 @@ impl AnalyticHaarRenderer {
         layout: &Layout,
         query_mode: QueryMode,
     ) -> Result<Self> {
-        let (program, vao, instance_buffer, node_texture, moment_texture) = unsafe {
+        let (
+            program,
+            vao,
+            instance_buffer,
+            node_texture,
+            moment_texture,
+            residual_index_texture,
+            strip_texture,
+        ) = unsafe {
             let program = create_program(&gl, query_mode)?;
             let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
             let instance_buffer = gl.create_buffer().map_err(anyhow::Error::msg)?;
             let node_texture = gl.create_texture().map_err(anyhow::Error::msg)?;
             let moment_texture = (query_mode == QueryMode::Moments)
+                .then(|| gl.create_texture().map_err(anyhow::Error::msg))
+                .transpose()?;
+            let curve_residual = query_mode == QueryMode::CurveResidual;
+            let residual_index_texture = curve_residual
+                .then(|| gl.create_texture().map_err(anyhow::Error::msg))
+                .transpose()?;
+            let strip_texture = curve_residual
                 .then(|| gl.create_texture().map_err(anyhow::Error::msg))
                 .transpose()?;
             gl.bind_vertex_array(Some(vao));
@@ -107,7 +132,11 @@ impl AnalyticHaarRenderer {
                 );
                 gl.vertex_attrib_divisor(location, 1);
             }
-            for texture in std::iter::once(node_texture).chain(moment_texture) {
+            for texture in std::iter::once(node_texture)
+                .chain(moment_texture)
+                .chain(residual_index_texture)
+                .chain(strip_texture)
+            {
                 gl.bind_texture(glow::TEXTURE_2D, Some(texture));
                 gl.tex_parameter_i32(
                     glow::TEXTURE_2D,
@@ -120,7 +149,15 @@ impl AnalyticHaarRenderer {
                     glow::NEAREST as i32,
                 );
             }
-            (program, vao, instance_buffer, node_texture, moment_texture)
+            (
+                program,
+                vao,
+                instance_buffer,
+                node_texture,
+                moment_texture,
+                residual_index_texture,
+                strip_texture,
+            )
         };
         let mut renderer = Self {
             timer: Mutex::new(GpuTimer::new(gl.clone())),
@@ -130,7 +167,12 @@ impl AnalyticHaarRenderer {
             instance_buffer,
             node_texture,
             moment_texture,
+            residual_index_texture,
+            strip_texture,
             nodes: Vec::new(),
+            residual_ranges: Vec::new(),
+            residual_indices: Vec::new(),
+            strip_texels: Vec::new(),
             glyphs: HashMap::new(),
             built_glyphs: HashSet::new(),
             instances: Vec::new(),
@@ -176,12 +218,27 @@ impl AnalyticHaarRenderer {
                     f64::from(outline.bounds[1] + outline.bounds[3]) + padding,
                 ];
                 let area = GlyphArea::from_store(&outlines, glyph_id);
+                let strip_base = self.strip_texels.len() / 5;
+                if self.strip_texture.is_some() {
+                    for strip in area.strips() {
+                        append_strip_texels(&mut self.strip_texels, *strip, rect);
+                    }
+                }
                 let root_coverage = coverage_in_rect(&area, rect);
                 let root = build_node(
                     &area,
                     rect,
                     0,
+                    if self.strip_texture.is_some() {
+                        CURVE_RESIDUAL_DEPTH
+                    } else {
+                        MAX_DEPTH
+                    },
                     self.moment_texture.is_some(),
+                    self.strip_texture.is_some(),
+                    strip_base,
+                    &mut self.residual_ranges,
+                    &mut self.residual_indices,
                     &mut self.nodes,
                 )?;
                 self.glyphs.insert(
@@ -207,6 +264,7 @@ impl AnalyticHaarRenderer {
     }
 
     fn upload_nodes(&mut self) {
+        self.node_texture_bytes = 0;
         let texel_count = self.nodes.len().max(1);
         let width = texel_count.min(NODE_TEXTURE_WIDTH);
         let height = texel_count.div_ceil(width);
@@ -246,8 +304,55 @@ impl AnalyticHaarRenderer {
                     PixelUnpackData::Slice(Some(bytemuck::cast_slice(&centroids))),
                 );
             }
+            if self.strip_texture.is_some() {
+                let range_count = self.residual_ranges.len();
+                let data_count = (range_count + self.residual_indices.len()).max(1);
+                let index_width = data_count.min(NODE_TEXTURE_WIDTH);
+                let index_height = data_count.div_ceil(index_width);
+                let mut indices = vec![0_u32; index_width * index_height];
+                for (target, packed) in indices.iter_mut().zip(&self.residual_ranges) {
+                    let start = (*packed & RESIDUAL_START_MASK) as usize + range_count;
+                    let count = *packed >> RESIDUAL_START_BITS;
+                    *target = start as u32 | (count << RESIDUAL_START_BITS);
+                }
+                indices[range_count..range_count + self.residual_indices.len()]
+                    .copy_from_slice(&self.residual_indices);
+                self.gl
+                    .bind_texture(glow::TEXTURE_2D, self.residual_index_texture);
+                self.gl.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::R32UI as i32,
+                    index_width as i32,
+                    index_height as i32,
+                    0,
+                    glow::RED_INTEGER,
+                    glow::UNSIGNED_INT,
+                    PixelUnpackData::Slice(Some(bytemuck::cast_slice(&indices))),
+                );
+
+                let strip_count = self.strip_texels.len().max(1);
+                let strip_width = strip_count.min(NODE_TEXTURE_WIDTH);
+                let strip_height = strip_count.div_ceil(strip_width);
+                let mut strips = vec![[0.0_f32; 4]; strip_width * strip_height];
+                strips[..self.strip_texels.len()].copy_from_slice(&self.strip_texels);
+                self.gl.bind_texture(glow::TEXTURE_2D, self.strip_texture);
+                self.gl.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::RGBA32F as i32,
+                    strip_width as i32,
+                    strip_height as i32,
+                    0,
+                    glow::RGBA,
+                    glow::FLOAT,
+                    PixelUnpackData::Slice(Some(bytemuck::cast_slice(&strips))),
+                );
+                self.node_texture_bytes +=
+                    indices.len() * size_of::<u32>() + strips.len() * size_of::<[f32; 4]>();
+            }
         }
-        self.node_texture_bytes = children.len()
+        self.node_texture_bytes += children.len()
             * size_of::<[u32; 4]>()
             * if self.moment_texture.is_some() { 2 } else { 1 };
     }
@@ -316,6 +421,19 @@ impl AnalyticHaarRenderer {
                     self.gl.uniform_1_i32(Some(&location), 1);
                 }
             }
+            if self.strip_texture.is_some() {
+                self.gl.active_texture(glow::TEXTURE1);
+                self.gl
+                    .bind_texture(glow::TEXTURE_2D, self.residual_index_texture);
+                if let Some(location) = self.gl.get_uniform_location(self.program, "u_indices") {
+                    self.gl.uniform_1_i32(Some(&location), 1);
+                }
+                self.gl.active_texture(glow::TEXTURE2);
+                self.gl.bind_texture(glow::TEXTURE_2D, self.strip_texture);
+                if let Some(location) = self.gl.get_uniform_location(self.program, "u_strips") {
+                    self.gl.uniform_1_i32(Some(&location), 2);
+                }
+            }
             for (name, matrix) in [
                 ("u_view", &frame.camera.view),
                 ("u_projection", &frame.camera.projection),
@@ -375,6 +493,12 @@ impl Drop for AnalyticHaarRenderer {
             self.gl.delete_buffer(self.instance_buffer);
             self.gl.delete_texture(self.node_texture);
             if let Some(texture) = self.moment_texture {
+                self.gl.delete_texture(texture);
+            }
+            if let Some(texture) = self.residual_index_texture {
+                self.gl.delete_texture(texture);
+            }
+            if let Some(texture) = self.strip_texture {
                 self.gl.delete_texture(texture);
             }
         }
@@ -501,6 +625,62 @@ impl Renderer for IntegratedAreaTreeRenderer {
     }
 }
 
+/// Sparse area hierarchy with exact original-curve integration at boundary leaves.
+pub struct CurveResidualTreeRenderer(AnalyticHaarRenderer);
+
+impl CurveResidualTreeRenderer {
+    pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Ok(Self(AnalyticHaarRenderer::new_with_query_mode(
+            gl,
+            font,
+            layout,
+            QueryMode::CurveResidual,
+        )?))
+    }
+
+    pub fn info() -> RendererInfo {
+        RendererInfo {
+            name: "Curve-residual area tree",
+            description: "Sparse exact-area tree; original curves resolve magnified boundary leaves",
+            resolution_independent: true,
+        }
+    }
+
+    pub fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        self.0.prepare(font, layout)
+    }
+
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        self.0.update_scene(scene);
+    }
+
+    pub fn render(&self, viewport: [f32; 2]) -> FrameMetrics {
+        self.0.render(viewport)
+    }
+
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
+        self.0.render_frame(frame)
+    }
+}
+
+impl Renderer for CurveResidualTreeRenderer {
+    fn info(&self) -> RendererInfo {
+        Self::info()
+    }
+
+    fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        Self::prepare(self, font, layout)
+    }
+
+    fn update_scene(&mut self, scene: &GlyphScene) {
+        Self::update_scene(self, scene);
+    }
+
+    fn render(&mut self, frame: RenderFrame) -> FrameMetrics {
+        self.render_frame(frame)
+    }
+}
+
 fn coverage_in_rect(area: &GlyphArea, rect: [f64; 4]) -> f32 {
     let rect_area = (rect[2] - rect[0]) * (rect[3] - rect[1]);
     if rect_area <= 0.0 {
@@ -570,7 +750,12 @@ fn build_node(
     area: &GlyphArea,
     rect: [f64; 4],
     depth: u32,
+    max_depth: u32,
     include_moments: bool,
+    include_curve_residuals: bool,
+    strip_base: usize,
+    residual_ranges: &mut Vec<u32>,
+    residual_indices: &mut Vec<u32>,
     nodes: &mut Vec<Node>,
 ) -> Result<u32> {
     if nodes.len() > INDEX_MASK as usize {
@@ -592,17 +777,45 @@ fn build_node(
         };
         centroids[quadrant] = centroid;
         let partial = coverage > 1.0e-7 && coverage < 1.0 - 1.0e-7;
-        let child = if partial && depth + 1 < MAX_DEPTH {
+        let child = if partial && depth + 1 < max_depth {
             Some(build_node(
                 area,
                 child_bounds,
                 depth + 1,
+                max_depth,
                 include_moments,
+                include_curve_residuals,
+                strip_base,
+                residual_ranges,
+                residual_indices,
                 nodes,
             )?)
         } else {
             None
         };
+        if include_curve_residuals && partial && child.is_none() {
+            let start = residual_indices.len();
+            for (strip_index, strip) in area.strips().iter().enumerate() {
+                if strip.y_max > child_bounds[1]
+                    && strip.y_min < child_bounds[3]
+                    && strip.x_max > child_bounds[0]
+                    && strip.x_min < child_bounds[2]
+                {
+                    residual_indices.push((strip_base + strip_index) as u32);
+                }
+            }
+            let count = residual_indices.len() - start;
+            if start > RESIDUAL_START_MASK as usize || count > RESIDUAL_COUNT_MAX {
+                bail!("curve residual index range exceeds packed metadata");
+            }
+            if residual_ranges.len() >= INDEX_MASK as usize {
+                bail!("curve residual range count exceeds leaf index");
+            }
+            let range_index = residual_ranges.len() as u32;
+            residual_ranges.push(start as u32 | ((count as u32) << RESIDUAL_START_BITS));
+            *code = encode_child(coverage, child) | (range_index + 1);
+            continue;
+        }
         *code = encode_child(coverage, child);
     }
     nodes[index as usize] = Node {
@@ -610,6 +823,30 @@ fn build_node(
         centroids,
     };
     Ok(index)
+}
+
+fn append_strip_texels(output: &mut Vec<[f32; 4]>, strip: AreaStrip, root: [f64; 4]) {
+    let normalize = |point: [f32; 2]| {
+        [
+            ((f64::from(point[0]) - root[0]) / (root[2] - root[0])) as f32,
+            ((f64::from(point[1]) - root[1]) / (root[3] - root[1])) as f32,
+        ]
+    };
+    let mut append_segment = |segment: Segment| {
+        let p0 = normalize(segment.p0());
+        let control = normalize(segment.control());
+        let p2 = normalize(segment.p2());
+        output.push([p0[0], p0[1], control[0], control[1]]);
+        output.push([p2[0], p2[1], f32::from(segment.is_quadratic()), 0.0]);
+    };
+    append_segment(strip.left);
+    append_segment(strip.right);
+    output.push([
+        ((strip.y_min - root[1]) / (root[3] - root[1])) as f32,
+        ((strip.y_max - root[1]) / (root[3] - root[1])) as f32,
+        ((strip.x_min - root[0]) / (root[2] - root[0])) as f32,
+        ((strip.x_max - root[0]) / (root[2] - root[0])) as f32,
+    ]);
 }
 
 unsafe fn create_program(gl: &glow::Context, query_mode: QueryMode) -> Result<glow::Program> {
@@ -640,6 +877,10 @@ uniform usampler2D u_nodes;
 #ifdef MOMENT_QUERY
 uniform usampler2D u_moments;
 #endif
+#ifdef CURVE_RESIDUAL_QUERY
+uniform usampler2D u_indices;
+uniform sampler2D u_strips;
+#endif
 in vec2 v_uv;
 in vec4 v_color;
 flat in uint v_root;
@@ -651,6 +892,10 @@ const uint LEAF_BIT=1u<<31u;
 uvec4 loadNode(uint index){uint width=uint(textureSize(u_nodes,0).x);return texelFetch(u_nodes,ivec2(index%width,index/width),0);}
 #ifdef MOMENT_QUERY
 uvec4 loadMoments(uint index){uint width=uint(textureSize(u_moments,0).x);return texelFetch(u_moments,ivec2(index%width,index/width),0);}
+#endif
+#ifdef CURVE_RESIDUAL_QUERY
+uint loadIndex(uint index){uint width=uint(textureSize(u_indices,0).x);return texelFetch(u_indices,ivec2(index%width,index/width),0).r;}
+vec4 loadStrip(uint index){uint width=uint(textureSize(u_strips,0).x);return texelFetch(u_strips,ivec2(index%width,index/width),0);}
 #endif
 uint selectChild(uvec4 node,uint quadrant){return quadrant==0u?node.x:(quadrant==1u?node.y:(quadrant==2u?node.z:node.w));}
 float coverageOf(uint code){return float((code>>21u)&COVERAGE_MASK)/float(COVERAGE_MASK);}
@@ -678,6 +923,40 @@ float filteredLevel(vec2 uv,int level){
 float intersectionArea(vec4 a,vec4 b){
     vec2 extent=max(min(a.zw,b.zw)-max(a.xy,b.xy),vec2(0.0));return extent.x*extent.y;
 }
+#ifdef CURVE_RESIDUAL_QUERY
+vec2 curvePoint(vec4 q0,vec4 q1,float t){vec2 a=q0.xy,c=q1.xy;if(q1.z<0.5)return mix(a,c,t);return mix(mix(a,q0.zw,t),mix(q0.zw,c,t),t);}
+float curveTAtY(vec4 q0,vec4 q1,float y){
+    vec2 a=q0.xy,b=q0.zw,c=q1.xy;if(q1.z<0.5)return clamp((y-a.y)/(c.y-a.y),0.0,1.0);
+    float qa=a.y-2.0*b.y+c.y,qb=2.0*(b.y-a.y),qc=a.y-y,t;
+    if(abs(qa)<1e-7)t=-qc/qb;else{float root=sqrt(max(qb*qb-4.0*qa*qc,0.0));float t0=(-qb-root)/(2.0*qa),t1=(-qb+root)/(2.0*qa);t=(t0>=-0.0001&&t0<=1.0001)?t0:t1;}
+    return clamp(t,0.0,1.0);
+}
+float curveX(vec4 q0,vec4 q1,float y){return curvePoint(q0,q1,curveTAtY(q0,q1,y)).x;}
+float integralXdyAt(vec4 q0,vec4 q1,float t){
+    vec2 p0=q0.xy,p2=q1.xy;if(q1.z<0.5){float dx=p2.x-p0.x,dy=p2.y-p0.y;return dy*(p0.x*t+0.5*dx*t*t);}
+    vec2 p1=q0.zw;float ax=p0.x-2.0*p1.x+p2.x,bx=2.0*(p1.x-p0.x),ay=p0.y-2.0*p1.y+p2.y,by=2.0*(p1.y-p0.y);
+    float c0=p0.x*by,c1=2.0*p0.x*ay+bx*by,c2=2.0*bx*ay+ax*by,c3=2.0*ax*ay,t2=t*t,t3=t2*t,t4=t2*t2;
+    return c0*t+0.5*c1*t2+(c2/3.0)*t3+0.25*c3*t4;
+}
+float integralXdy(vec4 q0,vec4 q1,float y0,float y1){float t0=curveTAtY(q0,q1,y0),t1=curveTAtY(q0,q1,y1);return integralXdyAt(q0,q1,t1)-integralXdyAt(q0,q1,t0);}
+void addCut(float y,float y0,float y1,inout float cuts[10],inout int count){if(y<=y0+1e-7||y>=y1-1e-7||count>=10)return;for(int i=0;i<count;i++)if(abs(cuts[i]-y)<1e-7)return;cuts[count++]=y;}
+void addXRoots(vec4 q0,vec4 q1,float edge,float y0,float y1,inout float cuts[10],inout int count){
+    vec2 p0=q0.xy,p1=q0.zw,p2=q1.xy;if(q1.z<0.5){float d=p2.x-p0.x;if(abs(d)>1e-7){float t=(edge-p0.x)/d;if(t>0.0&&t<1.0)addCut(curvePoint(q0,q1,t).y,y0,y1,cuts,count);}return;}
+    float a=p0.x-2.0*p1.x+p2.x,b=2.0*(p1.x-p0.x),c=p0.x-edge;if(abs(a)<1e-7){if(abs(b)>1e-7){float t=-c/b;if(t>0.0&&t<1.0)addCut(curvePoint(q0,q1,t).y,y0,y1,cuts,count);}return;}
+    float d=b*b-4.0*a*c;if(d<0.0)return;float root=sqrt(d),t0=(-b-root)/(2.0*a),t1=(-b+root)/(2.0*a);if(t0>0.0&&t0<1.0)addCut(curvePoint(q0,q1,t0).y,y0,y1,cuts,count);if(t1>0.0&&t1<1.0)addCut(curvePoint(q0,q1,t1).y,y0,y1,cuts,count);
+}
+float clampedCurveIntegral(vec4 q0,vec4 q1,float y0,float y1,float x0,float x1){float x=curveX(q0,q1,0.5*(y0+y1));if(x<=x0)return x0*(y1-y0);if(x>=x1)return x1*(y1-y0);return integralXdy(q0,q1,y0,y1);}
+float stripArea(vec4 l0,vec4 l1,vec4 r0,vec4 r1,float y0,float y1,float x0,float x1){
+    float cuts[10];int count=2;cuts[0]=y0;cuts[1]=y1;addXRoots(l0,l1,x0,y0,y1,cuts,count);addXRoots(l0,l1,x1,y0,y1,cuts,count);addXRoots(r0,r1,x0,y0,y1,cuts,count);addXRoots(r0,r1,x1,y0,y1,cuts,count);
+    for(int i=1;i<10;i++){if(i>=count)break;float value=cuts[i];int j=i-1;for(;j>=0;j--){if(cuts[j]<=value)break;cuts[j+1]=cuts[j];}cuts[j+1]=value;}
+    float area=0.0;for(int i=0;i<9;i++){if(i+1>=count)break;float ya=cuts[i],yb=cuts[i+1],ym=0.5*(ya+yb);vec4 left0=l0,left1=l1,right0=r0,right1=r1;if(curveX(left0,left1,ym)>curveX(right0,right1,ym)){left0=r0;left1=r1;right0=l0;right1=l1;}area+=max(clampedCurveIntegral(right0,right1,ya,yb,x0,x1)-clampedCurveIntegral(left0,left1,ya,yb,x0,x1),0.0);}return area;
+}
+float exactLeafArea(vec4 query,uint packedMeta){
+    uint start=packedMeta&((1u<<22u)-1u),count=packedMeta>>22u;float area=0.0;
+    for(uint i=0u;i<count;i++){uint base=loadIndex(start+i)*5u;vec4 bounds=loadStrip(base+4u);float y0=max(query.y,bounds.x),y1=min(query.w,bounds.y);if(y0>=y1||query.z<=bounds.z||query.x>=bounds.w)continue;area+=stripArea(loadStrip(base),loadStrip(base+1u),loadStrip(base+2u),loadStrip(base+3u),y0,y1,query.x,query.z);}
+    return area;
+}
+#endif
 float residualArea(vec4 query,vec4 bounds,float coverage,uint packedCentroid){
     vec2 extent=bounds.zw-bounds.xy;
     vec2 lo=clamp((query.xy-bounds.xy)/extent,vec2(0.0),vec2(1.0));
@@ -710,15 +989,25 @@ float integratedTree(vec2 center,vec2 footprint){
             vec4 childBounds=vec4(right?middle.x:bounds.x,top?middle.y:bounds.y,right?bounds.z:middle.x,top?bounds.w:middle.y);
             float overlap=intersectionArea(query,childBounds);if(overlap<=0.0)continue;
             uint code=selectChild(node,uint(quadrant));float coverage=coverageOf(code);
+            vec2 childExtent=childBounds.zw-childBounds.xy;float childArea=childExtent.x*childExtent.y;
+            bool contained=overlap>=childArea-1e-10,leaf=(code&LEAF_BIT)!=0u;
             uint encodedMoment=0u;
 #ifdef MOMENT_QUERY
             encodedMoment=selectChild(moments,uint(quadrant));
 #endif
-            vec2 childExtent=childBounds.zw-childBounds.xy;float childArea=childExtent.x*childExtent.y;
-            bool contained=overlap>=childArea-1e-10,leaf=(code&LEAF_BIT)!=0u;
+            uint encodedResidual=0u;
+#ifdef CURVE_RESIDUAL_QUERY
+            if(leaf&&(code&INDEX_MASK)!=0u)encodedResidual=loadIndex((code&INDEX_MASK)-1u);
+#endif
             bool subpixel=all(lessThanEqual(childExtent,footprint*0.5));
             if(contained)sum+=coverage*overlap;
+#ifdef CURVE_RESIDUAL_QUERY
+            else if(subpixel)sum+=residualArea(query,childBounds,coverage,encodedMoment);
+            else if(leaf&&encodedResidual!=0u)sum+=exactLeafArea(vec4(max(query.xy,childBounds.xy),min(query.zw,childBounds.zw)),encodedResidual);
+            else if(leaf||stackSize>=31||visit>=95)sum+=residualArea(query,childBounds,coverage,encodedMoment);
+#else
             else if(leaf||subpixel||stackSize>=31||visit>=95)sum+=residualArea(query,childBounds,coverage,encodedMoment);
+#endif
             else{nodeStack[stackSize]=code&INDEX_MASK;boundsStack[stackSize]=childBounds;stackSize++;}
         }
     }
@@ -726,7 +1015,7 @@ float integratedTree(vec2 center,vec2 footprint){
 }
 void main(){
     vec2 footprint=abs(dFdx(v_uv))+abs(dFdy(v_uv));
-#if defined(INTEGRATED_QUERY) || defined(MOMENT_QUERY)
+#if defined(INTEGRATED_QUERY) || defined(MOMENT_QUERY) || defined(CURVE_RESIDUAL_QUERY)
     float alpha=integratedTree(v_uv,footprint)*v_color.a;
 #else
     float level=clamp(-log2(max(max(footprint.x,footprint.y),1e-8))+1.0,0.0,8.0);
@@ -740,6 +1029,7 @@ void main(){
             QueryMode::Haar => "",
             QueryMode::Integrated => "\n#define INTEGRATED_QUERY",
             QueryMode::Moments => "\n#define MOMENT_QUERY",
+            QueryMode::CurveResidual => "\n#define CURVE_RESIDUAL_QUERY",
         };
         let fragment = FRAGMENT_SOURCE.replacen(
             "#version 330 core",
@@ -797,7 +1087,19 @@ mod tests {
             Segment::line([0.0, 1.0], [0.0, 0.0]),
         ]);
         let mut nodes = Vec::new();
-        build_node(&area, [-0.25, -0.25, 1.25, 1.25], 0, false, &mut nodes).unwrap();
+        build_node(
+            &area,
+            [-0.25, -0.25, 1.25, 1.25],
+            0,
+            MAX_DEPTH,
+            false,
+            false,
+            0,
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut nodes,
+        )
+        .unwrap();
         assert!(
             nodes.len() < 4096,
             "tree unexpectedly dense: {}",

@@ -16,6 +16,7 @@ use coverage_pyramid_renderer::CoveragePyramidRenderer;
 use cubic_moment_grid_renderer::CubicMomentGridRenderer;
 use cubic_sdf_renderer::CubicSdfRenderer;
 use curvature_sdf_renderer::CurvatureSdfRenderer;
+use curve_residual_tree_renderer::CurveResidualTreeRenderer;
 use direct_outline_renderer::DirectOutlineRenderer;
 use exact_strip_renderer::ExactAreaStripRenderer;
 use full_moment_grid_renderer::FullMomentGridRenderer;
@@ -540,6 +541,7 @@ fn benchmark_focused(
     focused: &str,
 ) -> Result<()> {
     let run_exact = focused.split(',').any(|name| name == "exact-strips");
+    let run_area_tree = focused.split(',').any(|name| name == "area-quadtree");
     let run_interval = focused.split(',').any(|name| name == "interval-strips");
     let run_full_moment = focused.split(',').any(|name| name == "full-moment-grid");
     let run_cubic_moment = focused.split(',').any(|name| name == "cubic-moment-grid");
@@ -548,22 +550,41 @@ fn benchmark_focused(
     let run_half_low_rank = focused
         .split(',')
         .any(|name| name == "half-low-rank-integral");
+    let run_curve_residual = focused.split(',').any(|name| name == "curve-residual-tree");
     if !run_exact
+        && !run_area_tree
         && !run_interval
         && !run_full_moment
         && !run_cubic_moment
         && !run_spectral
         && !run_low_rank
         && !run_half_low_rank
+        && !run_curve_residual
     {
         bail!(
-            "focused benchmark supports exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, spectral-glyph, low-rank-integral, and half-low-rank-integral"
+            "focused benchmark supports area-quadtree, exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, spectral-glyph, low-rank-integral, half-low-rank-integral, and curve-residual-tree"
         );
     }
     println!("Font: {} ({})", font.summary().family, font_path.display());
     println!("GPU: {gl_description}");
     println!("| Renderer | GPU p50 | GPU p95 | VRAM | Build |");
     println!("|---|---:|---:|---:|---:|");
+    if run_area_tree {
+        let started = Instant::now();
+        let renderer = IntegratedAreaTreeRenderer::new(gl.clone(), font, layout)?;
+        let build = started.elapsed();
+        let result = benchmark(gl, "Integrated area tree", || {
+            renderer.render([WIDTH as f32, HEIGHT as f32])
+        });
+        println!(
+            "| {} | {:.3} ms | {:.3} ms | {:.1} KiB | {:.3} ms |",
+            result.name,
+            millis(result.gpu_p50),
+            millis(result.gpu_p95),
+            result.metrics.gpu_bytes as f64 / 1024.0,
+            millis(build)
+        );
+    }
     if run_exact {
         let started = Instant::now();
         let renderer = ExactAreaStripRenderer::new(gl.clone(), font, layout)?;
@@ -665,6 +686,22 @@ fn benchmark_focused(
         let renderer = HalfLowRankIntegralRenderer::new(gl.clone(), font, layout)?;
         let build = started.elapsed();
         let result = benchmark(gl, "Half low-rank integral", || {
+            renderer.render([WIDTH as f32, HEIGHT as f32])
+        });
+        println!(
+            "| {} | {:.3} ms | {:.3} ms | {:.1} KiB | {:.3} ms |",
+            result.name,
+            millis(result.gpu_p50),
+            millis(result.gpu_p95),
+            result.metrics.gpu_bytes as f64 / 1024.0,
+            millis(build)
+        );
+    }
+    if run_curve_residual {
+        let started = Instant::now();
+        let renderer = CurveResidualTreeRenderer::new(gl.clone(), font, layout)?;
+        let build = started.elapsed();
+        let result = benchmark(gl, "Curve-residual area tree", || {
             renderer.render([WIDTH as f32, HEIGHT as f32])
         });
         println!(

@@ -516,6 +516,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "curve-residual-tree-renderer"
+version = "0.1.0"
+dependencies = [
+ "analytic-haar-renderer",
+]
+
+[[package]]
 name = "direct-outline-renderer"
 version = "0.1.0"
 dependencies = [
@@ -2755,6 +2762,7 @@ dependencies = [
  "cubic-moment-grid-renderer",
  "cubic-sdf-renderer",
  "curvature-sdf-renderer",
+ "curve-residual-tree-renderer",
  "direct-outline-renderer",
  "eframe",
  "egui_glow",
