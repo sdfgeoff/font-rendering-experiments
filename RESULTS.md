@@ -155,6 +155,8 @@ not precision-limited at the tested minification scales.
 33. **Spectral glyph:** stores a conjugate half-plane of low-frequency complex Fourier coefficients for covered area. The shader multiplies each mode by the exact sinc response of the two local pixel derivative axes, directly evaluating average energy under affine scale and rotation.
 34. **Low-rank integral:** factorizes an exact 64×64 coverage matrix into eight separable components, prefix-integrates both axes, and packs the resulting 1D functions into two `RGBA32F` arrays. Eight filtered reads recover an axis-aligned rectangular average.
 35. **Half low-rank integral:** stores the identical rank-eight prefix factors and uses the identical query in `RGBA16F`. It isolates bandwidth/storage gains from half-float cancellation error.
+36. **Curve-residual area tree:** stores exact area in a sparse quadtree, but retains original scanline strips at boundary leaves. Whole nodes answer coarse footprints while small boundary footprints fall through to exact curve integration.
+37. **Legendre glyph:** projects exact cell coverage into a 171-mode total-degree triangular shifted-Legendre basis. Fifty `RGBA16F` texels store each glyph; closed-form basis antiderivatives evaluate average energy over the derivative-derived pixel box.
 
 ## Large-text benchmark
 
@@ -168,7 +170,7 @@ Configuration:
 
 1. Font: DejaVu Sans TTF.
 2. Workload: 40 Lorem Ipsum paragraphs, 9,280 input glyph instances and 7,840 visible glyph quads.
-3. Target: windowless 1440×900 OpenGL pbuffer with 8 samples.
+3. Target: windowless 1440×900 single-sample OpenGL pbuffer.
 4. Build: optimized release profile with thin LTO.
 5. Sampling: eight warm-up frames and 40 measured frames per renderer.
 6. GPU: AMD Radeon Graphics (Renoir, radeonsi/ACO), OpenGL 4.6, Mesa 26.1.5.
@@ -223,6 +225,28 @@ The continuous SDF builder uses scanline winding and spatially binned distance
 candidates. It does not run during `render()`, and layout changes containing
 only already-seen glyphs do not rebuild it. Empty glyphs such as spaces are
 tracked explicitly so they cannot invalidate the cache.
+
+## Recent focused comparisons (2026-08-06)
+
+These focused runs use the same DejaVu Sans dense workload and single-sample
+headless context, but should be compared within each row group rather than
+against the older full-table run above.
+
+| Renderer | GPU p50 | VRAM | Build |
+|---|---:|---:|---:|
+| Integrated area tree | 3.49 ms | 1,401.5 KiB | 40.0 ms |
+| Exact area strips | 8.68 ms | 889.5 KiB | 8.0 ms |
+| Curve-residual area tree | 6.24 ms | 1,090.2 KiB | 14.5 ms |
+| Fourier spectral glyph | 2.43 ms | 873.4 KiB | 19.6 ms |
+| Legendre glyph | 1.11 ms | 866.9 KiB | 10.4 ms |
+
+The curve-residual tree is an intentional middle point: it is slower than a
+finite integrated tree but recovers original-curve accuracy when magnified.
+The Legendre basis is cheaper than Fourier, but the six-font 8 px corpus still
+favours Fourier at 13.464 MAE / 203 maximum-alpha sum versus Legendre's
+16.031 / 208. The rotated 48 px `S` comparison is nearly tied in mean error
+(30.638 Fourier, 30.060 Legendre), though Fourier has the lower maximum error
+(105 versus 139).
 
 For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 local indices. A fragment sees 5.7 candidate edges on average and 14 at worst.
 
