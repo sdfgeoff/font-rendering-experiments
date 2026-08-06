@@ -43,6 +43,7 @@ enum Reconstruction {
     Edge,
     Quadratic,
     FullQuadratic,
+    PackedFullQuadratic,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -210,7 +211,9 @@ impl MomentGridRenderer {
                     rect,
                     matches!(
                         self.reconstruction,
-                        Reconstruction::Quadratic | Reconstruction::FullQuadratic
+                        Reconstruction::Quadratic
+                            | Reconstruction::FullQuadratic
+                            | Reconstruction::PackedFullQuadratic
                     ),
                 ));
                 self.grids.insert(
@@ -242,6 +245,34 @@ impl MomentGridRenderer {
             self.gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
             for level in 0..LEVELS {
                 let size = GRID_SIZE >> level;
+                if self.reconstruction == Reconstruction::PackedFullQuadratic {
+                    let mut packed = vec![0_u16; size * size * layers * 3];
+                    for (layer, chain) in self.chains.iter().enumerate() {
+                        for (index, cell) in chain[level].iter().enumerate() {
+                            let target = (layer * size * size + index) * 3;
+                            packed[target] = u16::from(quantize(cell.coverage))
+                                | (u16::from(quantize(cell.centroid[0])) << 8);
+                            packed[target + 1] = u16::from(quantize(cell.centroid[1]))
+                                | (u16::from(quantize(cell.second[0] * 4.0)) << 8);
+                            packed[target + 2] = u16::from(quantize(cell.second[1] * 4.0))
+                                | (u16::from(quantize(cell.second[2] * 2.0 + 0.5)) << 8);
+                        }
+                    }
+                    self.gl.tex_image_3d(
+                        glow::TEXTURE_2D_ARRAY,
+                        level as i32,
+                        glow::RGB16UI as i32,
+                        size as i32,
+                        size as i32,
+                        layers as i32,
+                        0,
+                        glow::RGB_INTEGER,
+                        glow::UNSIGNED_SHORT,
+                        PixelUnpackData::Slice(Some(bytemuck::cast_slice(&packed))),
+                    );
+                    self.texture_bytes += packed.len() * size_of::<u16>();
+                    continue;
+                }
                 let channels = if self.reconstruction == Reconstruction::Quadratic {
                     4
                 } else {
@@ -369,6 +400,9 @@ impl MomentGridRenderer {
             self.gl
                 .bind_texture(glow::TEXTURE_2D_ARRAY, Some(self.texture));
             if let Some(location) = self.gl.get_uniform_location(self.program, "u_grid") {
+                self.gl.uniform_1_i32(Some(&location), 0);
+            }
+            if let Some(location) = self.gl.get_uniform_location(self.program, "u_packed_grid") {
                 self.gl.uniform_1_i32(Some(&location), 0);
             }
             if let Some(second_texture) = self.second_texture {
@@ -605,6 +639,62 @@ impl Renderer for FullMomentGridRenderer {
     }
 }
 
+/// Packs all six full-moment channels into one integer texture fetch.
+pub struct PackedMomentGridRenderer(MomentGridRenderer);
+
+impl PackedMomentGridRenderer {
+    pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Ok(Self(MomentGridRenderer::new_with_reconstruction(
+            gl,
+            font,
+            layout,
+            Reconstruction::PackedFullQuadratic,
+        )?))
+    }
+
+    pub fn info() -> RendererInfo {
+        RendererInfo {
+            name: "Packed full-moment grid",
+            description: "One-fetch RGB16UI encoding of the complete analytic moment tensor",
+            resolution_independent: false,
+        }
+    }
+
+    pub fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        self.0.prepare(font, layout)
+    }
+
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        self.0.update_scene(scene);
+    }
+
+    pub fn render(&self, viewport: [f32; 2]) -> FrameMetrics {
+        self.0.render(viewport)
+    }
+
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
+        self.0.render_frame(frame)
+    }
+}
+
+impl Renderer for PackedMomentGridRenderer {
+    fn info(&self) -> RendererInfo {
+        Self::info()
+    }
+
+    fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        Self::prepare(self, font, layout)
+    }
+
+    fn update_scene(&mut self, scene: &GlyphScene) {
+        Self::update_scene(self, scene);
+    }
+
+    fn render(&mut self, frame: RenderFrame) -> FrameMetrics {
+        self.render_frame(frame)
+    }
+}
+
 fn build_chain(area: &GlyphArea, rect: [f64; 4], include_second: bool) -> Vec<Vec<Cell>> {
     let width = rect[2] - rect[0];
     let height = rect[3] - rect[1];
@@ -726,7 +816,11 @@ void main(){
 }"#;
 
 const FRAGMENT: &str = r#"#version 330 core
+#ifdef PACKED_FULL_MOMENT
+uniform usampler2DArray u_packed_grid;
+#else
 uniform sampler2DArray u_grid;
+#endif
 #ifdef FULL_SECOND_MOMENT
 uniform sampler2DArray u_second;
 #endif
@@ -771,7 +865,13 @@ float intersectionMoment(vec4 query,ivec2 cell,int dimension,int level){
     vec2 hi=clamp((query.zw-bounds.xy)/extent,vec2(0.0),vec2(1.0));
     vec2 span=max(hi-lo,vec2(0.0));float area=span.x*span.y;
     if(area<=0.0)return 0.0;
+#ifdef PACKED_FULL_MOMENT
+    uvec3 packedValues=texelFetch(u_packed_grid,ivec3(cell,v_layer),level).rgb;
+    vec4 moments=vec4(float(packedValues.x&255u),float((packedValues.x>>8)&255u),float(packedValues.y&255u),0.0)/255.0;
+    vec3 second=vec3(0.25*float((packedValues.y>>8)&255u)/255.0,0.25*float(packedValues.z&255u)/255.0,0.5*float((packedValues.z>>8)&255u)/255.0-0.25);
+#else
     vec4 moments=texelFetch(u_grid,ivec3(cell,v_layer),level);
+#endif
 #ifdef EDGE_RECONSTRUCTION
     return halfPlaneResidual(lo,hi,moments)*extent.x*extent.y;
 #else
@@ -785,9 +885,11 @@ float intersectionMoment(vec4 query,ivec2 cell,int dimension,int level){
     float curvature=90.0*(0.5*moments.w-moments.x/6.0);
     estimate+=curvature*radialIntegral;
 #endif
+#if defined(FULL_SECOND_MOMENT) || defined(PACKED_FULL_MOMENT)
 #ifdef FULL_SECOND_MOMENT
     vec3 encodedSecond=texelFetch(u_second,ivec3(cell,v_layer),level).rgb;
     vec3 second=vec3(0.25*encodedSecond.xy,0.5*encodedSecond.z-0.25);
+#endif
     vec2 centeredLo=lo-vec2(0.5),centeredHi=hi-vec2(0.5);
     vec2 secondIntegral=(centeredHi*centeredHi*centeredHi-centeredLo*centeredLo*centeredLo)/3.0;
     vec2 quadraticIntegral=vec2(secondIntegral.x*span.y,secondIntegral.y*span.x)-area/12.0;
@@ -819,6 +921,7 @@ unsafe fn create_program(
             Reconstruction::Edge => "\n#define EDGE_RECONSTRUCTION",
             Reconstruction::Quadratic => "\n#define SECOND_MOMENT",
             Reconstruction::FullQuadratic => "\n#define FULL_SECOND_MOMENT",
+            Reconstruction::PackedFullQuadratic => "\n#define PACKED_FULL_MOMENT",
         };
         let fragment = FRAGMENT.replacen(
             "#version 330 core",

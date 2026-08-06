@@ -74,6 +74,11 @@ On Rubik Dirt it reduces 225.252 ms to 134.482 ms, but duplicated interval
 references raise storage from 2,585.5 to 3,521.5 KiB. Local rejection helps
 substantially, yet dense horizontal detail still leaves hundreds of candidates
 per pixel; indexing alone does not make pathological exact integration viable.
+Packing all six full-moment bytes into one `RGB16UI` texel preserves output and
+the 1,625.5 KiB logical allocation exactly, but is slower on this GPU. Normal
+GPU p50 rises from 1.276 to 1.377 ms and 8 px rises from 0.656 to 0.717 ms.
+Integer extraction costs more than the eliminated second normalized-texture
+fetch, so the simpler two-`RGB8` representation remains preferred.
 
 ## Methods compared
 
@@ -107,6 +112,7 @@ per pixel; indexing alone does not make pathological exact integration viable.
 28. **Second-moment grid:** stores exact radial spread in a fourth 8-bit channel. A quadratic density fitted to area, centroid, and radial second moment remains analytically integrable over the pixel rectangle with the same bounded 5×5 query.
 29. **Full-moment grid:** stores exact `xx`, `yy`, and `xy` moments in a second `RGB8` grid. A general anisotropic quadratic density matches the complete symmetric tensor and remains closed-form integrable with fixed bounded work.
 30. **Interval-indexed strips:** builds six conservative y-bin levels over exact curve strips. A derivative-selected bin contains every strip that can overlap the footprint, reducing exact integrations without changing the representation or coverage result.
+31. **Packed full-moment grid:** bit-packs the same six 8-bit moment channels into one `RGB16UI` texel. One integer fetch replaces two normalized fetches, after which shifts and masks recover the identical quadratic coefficients.
 
 ## Large-text benchmark
 
@@ -206,6 +212,7 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 24. A radial second moment is a safer refinement than forcing a surface model. It consistently improves the linear grid in the default, six-font, and extreme-zoom comparisons, and costs 24% more GPU time plus 10% more total storage on the normal workload. The modest quality gain suggests that the next useful test needs the full anisotropic second-moment tensor rather than higher isotropic polynomial order.
 25. The full tensor confirms that hypothesis. Cross-covariance and separate axial spread barely change already-good minification, but reduce focused magnification error by roughly 2–3× because a quadratic cell can preserve edge orientation and distinguish line-like from corner-like energy. At 1.283 ms it is still about 6.8× faster than exact strips on ordinary text. It beats strips in five of six focused zoom cases; strips retain the only representation without a finite grid ceiling and win the 768 px `A` case.
 26. Conservative interval bins prove that exact strip cost is partly avoidable search. They save 24% on ordinary DejaVu and 40% on Rubik Dirt with identical pixels, but the rough font remains two orders of magnitude slower than fixed-grid methods. One-dimensional locality cannot reject the many horizontally distinct features sharing the same y range.
+27. Fewer texture instructions are not automatically faster. The packed full-moment grid is 8–9% slower at unchanged logical storage, showing that native normalized conversion and independent texture fetch scheduling beat explicit integer unpacking on the tested Renoir GPU.
 
 ## Practical selection
 

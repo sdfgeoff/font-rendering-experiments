@@ -37,6 +37,7 @@ moment-area-tree-renderer = { path = "../approaches/moment-area-tree" }
 moment-edge-grid-renderer = { path = "../approaches/moment-edge-grid" }
 moment-grid-renderer = { path = "../approaches/moment-grid" }
 packed-sdf-sat-renderer = { path = "../approaches/packed-sdf-sat" }
+packed-moment-grid-renderer = { path = "../approaches/packed-moment-grid" }
 reference-renderer = { path = "../approaches/reference" }
 sdf-renderer = { path = "../approaches/sdf" }
 sdf-sat-renderer = { path = "../approaches/sdf-sat" }

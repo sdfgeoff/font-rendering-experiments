@@ -37,6 +37,7 @@ use moment_area_tree_renderer::MomentAreaTreeRenderer;
 use moment_edge_grid_renderer::MomentEdgeGridRenderer;
 use moment_grid_renderer::MomentGridRenderer;
 use outline_bvh_renderer::BvhOutlineRenderer;
+use packed_moment_grid_renderer::PackedMomentGridRenderer;
 use packed_sdf_sat_renderer::PackedSdfSatRenderer;
 use reference_renderer::ReferenceRenderer;
 use scale_cache_renderer::ScaleCacheRenderer;
@@ -210,6 +211,20 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert_visible_output("full-moment grid", &full_moment_grid_pixels);
     assert_gpu_timer(&gl, || {
         full_moment_grid.render([WIDTH as f32, HEIGHT as f32])
+    });
+
+    let packed_moment_grid = PackedMomentGridRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let packed_moment_grid_pixels = render_and_read(&gl, || {
+        packed_moment_grid.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("packed full-moment grid", &packed_moment_grid_pixels);
+    assert_eq!(
+        alpha_maximum_difference(&full_moment_grid_pixels, &packed_moment_grid_pixels),
+        0,
+        "packed integer cells must preserve full-moment coverage"
+    );
+    assert_gpu_timer(&gl, || {
+        packed_moment_grid.render([WIDTH as f32, HEIGHT as f32])
     });
 
     let summed_area_table = SummedAreaTableRenderer::new(gl.clone(), &font, &layout).unwrap();
@@ -425,6 +440,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         Box::new(moment_edge_grid),
         Box::new(second_moment_grid),
         Box::new(full_moment_grid),
+        Box::new(packed_moment_grid),
         Box::new(summed_area_table),
         Box::new(mesh),
         Box::new(sdf),
@@ -461,6 +477,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     let moment_edge_grid_covered = covered_pixel_count(&moment_edge_grid_pixels);
     let second_moment_grid_covered = covered_pixel_count(&second_moment_grid_pixels);
     let full_moment_grid_covered = covered_pixel_count(&full_moment_grid_pixels);
+    let packed_moment_grid_covered = covered_pixel_count(&packed_moment_grid_pixels);
     let mesh_covered = covered_pixel_count(&mesh_pixels);
     let sat_covered = covered_pixel_count(&sat_pixels);
     let sdf_covered = covered_pixel_count(&sdf_pixels);
@@ -523,6 +540,10 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         full_moment_grid_covered > bitmap_covered / 3
             && full_moment_grid_covered < bitmap_covered * 3,
         "full-moment-grid coverage {full_moment_grid_covered} is implausible versus bitmap coverage {bitmap_covered}"
+    );
+    assert_eq!(
+        packed_moment_grid_covered, full_moment_grid_covered,
+        "packed full moments changed covered-pixel count"
     );
     assert!(
         mesh_covered > bitmap_covered / 3 && mesh_covered < bitmap_covered * 3,
