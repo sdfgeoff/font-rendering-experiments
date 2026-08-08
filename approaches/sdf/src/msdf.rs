@@ -307,7 +307,9 @@ fn make_displacement_field(segments: &[Segment], bounds: [f32; 4], units_per_em:
             pixels.push([
                 (0.5 + (delta[0] * scale) as f32 / (2.0 * SPREAD as f32)).clamp(0.0, 1.0),
                 (0.5 + (delta[1] * scale) as f32 / (2.0 * SPREAD as f32)).clamp(0.0, 1.0),
-                if winding == 0 { 0.0 } else { 1.0 },
+                (0.5 + if winding == 0 { -1.0 } else { 1.0 } * distance.min(SPREAD as f64) as f32
+                    / (2.0 * SPREAD as f32))
+                    .clamp(0.0, 1.0),
             ]);
         }
     }
@@ -660,8 +662,8 @@ impl MsdfRenderer {
         let (texture_label, bytes_per_texel, instance_label) = match self.kind {
             FieldKind::Msdf => ("continuous-outline MSDF RGB8 atlas", 3, "MSDF instances"),
             FieldKind::Displacement => (
-                "signed displacement RGB16F atlas",
-                6,
+                "signed displacement RGB10 atlas",
+                4,
                 "signed displacement instances",
             ),
         };
@@ -755,7 +757,7 @@ impl DisplacementFieldRenderer {
     pub fn info() -> RendererInfo {
         RendererInfo {
             name: "Signed displacement field",
-            description: "Transform-aware RGB16F closest-outline vector atlas",
+            description: "Transform-aware RGB10 closest-outline vector atlas",
             resolution_independent: false,
         }
     }
@@ -832,7 +834,7 @@ unsafe fn upload(gl: &glow::Context, atlas: &Atlas, kind: FieldKind) {
             FieldKind::Displacement => gl.tex_image_2d(
                 glow::TEXTURE_2D,
                 0,
-                glow::RGB16F as i32,
+                glow::RGB10 as i32,
                 atlas.width as i32,
                 atlas.height as i32,
                 0,
@@ -930,7 +932,7 @@ mod tests {
             ((dx * dx + dy * dy).sqrt() - 0.5).abs() < 1.0e-5,
             "unexpected displacement [{dx}, {dy}]"
         );
-        assert_eq!(sample[2], 1.0);
+        assert!(sample[2] > 0.5);
         assert_eq!(field.pixels[0], [1.0, 0.5, 0.0]);
     }
 }

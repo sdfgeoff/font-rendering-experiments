@@ -19,15 +19,18 @@ void main() {
     vec2 displacement = (field.rg - 0.5) * (2.0 * SPREAD);
     displacement.y = -displacement.y;
 
-    // J maps a one-pixel screen displacement to atlas design pixels. Its
-    // inverse therefore maps the closest-boundary vector into screen pixels.
+    // J maps a one-pixel screen displacement to atlas design pixels. A signed
+    // distance gradient transforms covariantly as transpose(J) * normal, so
+    // dividing design distance by that gradient length gives a locally exact
+    // screen distance for a straight edge under any affine transform.
     vec2 atlas_position = v_uv * atlas_size;
     mat2 jacobian = mat2(dFdx(atlas_position), dFdy(atlas_position));
-    float determinant = determinant(jacobian);
-    vec2 screen_displacement = abs(determinant) > 1.0e-8
-        ? inverse(jacobian) * displacement
-        : vec2(0.0);
-    float signed_distance = length(screen_displacement)
+    float design_distance = length(displacement);
+    vec2 normal = design_distance > 1.0e-8
+        ? displacement / design_distance
+        : vec2(1.0, 0.0);
+    float gradient_length = length(transpose(jacobian) * normal);
+    float signed_distance = design_distance / max(gradient_length, 1.0e-8)
         * (field.b >= 0.5 ? 1.0 : -1.0);
     float coverage = clamp(signed_distance + 0.5, 0.0, 1.0);
     float alpha = coverage * v_color.a;

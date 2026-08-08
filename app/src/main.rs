@@ -850,7 +850,7 @@ fn approach_summary(id: &str) -> &'static str {
             "Colours smooth outline spans across three distance channels so the two edges meeting at a sharp corner remain independently reconstructible. One filtered RGB8 lookup and a channel median retain SDF-like speed while reducing scalar distance-field corner rounding."
         }
         "signed-displacement-field" => {
-            "Stores the full closest-outline displacement vector and winding sign in an RGB16F atlas. The shader maps that vector through the inverse local screen-to-atlas Jacobian, recovering transform-aware distance under rotation, anisotropic scaling, and locally affine perspective."
+            "Stores the full closest-outline displacement vector and signed distance in a packed RGB10 atlas. The vector supplies a local boundary normal, which the shader transforms covariantly through the screen-to-atlas Jacobian for rotation, anisotropic scaling, and locally affine perspective."
         }
         "sdf-sat" => {
             "Packs an SDF and a coverage Summed Area Table into one spatial atlas. The shader uses SDF reconstruction for enlargement and switches to integrated coverage for reduction."

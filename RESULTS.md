@@ -159,6 +159,29 @@ not precision-limited at the tested minification scales.
 37. **Legendre glyph:** integrates original line and quadratic contours directly into a 171-mode total-degree triangular shifted-Legendre basis using Green's theorem. Fifty `RGBA16F` texels store each glyph; closed-form basis antiderivatives evaluate average energy over the derivative-derived pixel box.
 38. **Spline area tree:** treats exact sparse dyadic cell averages as compact linear B-spline coefficients. The shader integrates every overlapping tent over the derivative-sized pixel box at two adjacent scales.
 39. **Multi-channel SDF:** colours smooth outline spans cyan, magenta, and yellow, stores exact line/quadratic distances in `RGB8`, and reconstructs the boundary from the median. Dense decorative and CJK outlines use conservative all-channel scalar encoding to avoid colour collisions.
+40. **Signed displacement field:** stores normalized closest-outline `dx`, `dy`, and signed distance in packed `RGB10`. The shader uses the vector as a local normal, transforms it by the transposed screen-to-atlas Jacobian, and converts design distance to a locally screen-correct distance.
+
+### Signed displacement-field experiment
+
+The covariant-normal reconstruction substantially improved mean edge error
+under transformed text. Against the CPU 32× reference, a rotated similarity
+transform improved from scalar SDF's 17.614 MAE to 7.677; a severe rotated
+anisotropic transform improved from 18.083 to 9.227. Worst pixels were worse
+(40→108 and 94→118), exposing discontinuities where bilinear interpolation
+mixes vectors belonging to different nearest outline features.
+
+The improvement also held at 8 px across the font corpus: DejaVu `S`
+21.296→14.607, Dancing Script `g` 64.062→37.375, Rubik Dirt `R`
+45.902→26.073, and IPA Gothic `語` 46.878→27.500. At 192 px the result was
+mixed: DejaVu and Rubik improved, while Dancing Script was approximately even
+and IPA Gothic worsened from 11.912 to 18.119.
+
+Three repeated DejaVu Sans runs measured 0.174–0.192 ms median GPU time versus
+0.153–0.170 ms for scalar SDF. Reported GPU storage was 1,881.5 KiB versus
+1,369.5 KiB, and builds were slightly faster at about 40–42 ms versus 45–46
+ms. Packed `RGB10` retained essentially the same mean quality as the initial
+`RGB16F` experiment while avoiding its roughly 0.31 ms median and 2,393.5 KiB
+storage cost.
 
 ### Multi-channel SDF experiment
 

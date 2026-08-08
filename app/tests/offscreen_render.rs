@@ -532,6 +532,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         Box::new(mesh),
         Box::new(sdf),
         Box::new(msdf),
+        Box::new(displacement),
         Box::new(sdf_sat),
         Box::new(packed_sdf_sat),
         Box::new(cubic_sdf),
@@ -931,6 +932,8 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     validate_matched_reference_32x(&gl, &font);
     validate_exact_strip_area(&gl);
     validate_rotated_exact_strip_area(&gl);
+    validate_signed_displacement_transform(&gl);
+    validate_signed_displacement_scales(&gl);
     validate_direct_outline(&gl);
     validate_complex_cjk_ttf(&gl);
     validate_rough_decorative_ttf(&gl);
@@ -1124,6 +1127,146 @@ fn validate_rotated_exact_strip_area(gl: &Arc<glow::Context>) {
         exact_mae < sampled_mae && exact_mae < 0.3 && exact_max <= 3,
         "rotated exact integration did not improve sampled strips: exact {exact_mae:.6}/{exact_max}, sampled {sampled_mae:.6}/{sampled_max}"
     );
+}
+
+fn validate_signed_displacement_transform(gl: &Arc<glow::Context>) {
+    let font = FontData::load(corpus_font("DejaVuSans.ttf"), 0).unwrap();
+    let glyph_id = font.face().glyph_index('S').unwrap().0;
+    let units = f32::from(font.summary().units_per_em);
+    let base_scale = 72.0 / units;
+    let similarity = measure_signed_displacement_transform(
+        gl,
+        &font,
+        glyph_id,
+        base_scale * 1.35,
+        base_scale * 1.35,
+    );
+    let anisotropic = measure_signed_displacement_transform(
+        gl,
+        &font,
+        glyph_id,
+        base_scale * 2.4,
+        base_scale * 0.34,
+    );
+    eprintln!(
+        "rotated similarity SDF/displacement CPU32 edge MAE/max: {:.3}/{}, {:.3}/{}",
+        similarity.0, similarity.1, similarity.2, similarity.3
+    );
+    eprintln!(
+        "anisotropic rotated SDF/displacement CPU32 edge MAE/max: {:.3}/{}, {:.3}/{}",
+        anisotropic.0, anisotropic.1, anisotropic.2, anisotropic.3
+    );
+    assert!(
+        similarity.2 < 40.0 && anisotropic.2 < 35.0,
+        "signed displacement reconstruction became implausible"
+    );
+}
+
+fn measure_signed_displacement_transform(
+    gl: &Arc<glow::Context>,
+    font: &FontData,
+    glyph_id: u16,
+    scale_x: f32,
+    scale_y: f32,
+) -> (f32, u8, f32, u8) {
+    let units = f32::from(font.summary().units_per_em);
+    let base_scale = 72.0 / units;
+    let (sin, cos) = 0.61_f32.sin_cos();
+    let scene_glyph = SceneGlyph {
+        glyph_id,
+        model: [
+            cos * scale_x,
+            sin * scale_x,
+            0.0,
+            0.0,
+            sin * scale_y,
+            -cos * scale_y,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            base_scale,
+            0.0,
+            190.25,
+            260.375,
+            0.0,
+            1.0,
+        ],
+        color: [1.0; 4],
+        order: 0,
+    };
+    let scene = GlyphScene {
+        glyphs: vec![scene_glyph],
+    };
+    let layout = Layout {
+        glyphs: vec![GlyphInstance {
+            glyph_id,
+            x: 190.25,
+            baseline_y: 260.375,
+            px: 72.0,
+        }],
+        ..Layout::default()
+    };
+    let cpu = cpu_outline_sampled_scene_glyph(font, &scene_glyph, 32);
+    let mut scalar = SdfRenderer::new(gl.clone(), font, &layout).unwrap();
+    Renderer::update_scene(&mut scalar, &scene);
+    let scalar_pixels = render_and_read(gl, || {
+        scalar.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    let mut displacement = DisplacementFieldRenderer::new(gl.clone(), font, &layout).unwrap();
+    Renderer::update_scene(&mut displacement, &scene);
+    let displacement_pixels = render_and_read(gl, || {
+        displacement.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    let scalar_mae = alpha_edge_mean_absolute_difference(&scalar_pixels, &cpu);
+    let displacement_mae = alpha_edge_mean_absolute_difference(&displacement_pixels, &cpu);
+    let scalar_max = alpha_maximum_difference(&scalar_pixels, &cpu);
+    let displacement_max = alpha_maximum_difference(&displacement_pixels, &cpu);
+    (scalar_mae, scalar_max, displacement_mae, displacement_max)
+}
+
+fn validate_signed_displacement_scales(gl: &Arc<glow::Context>) {
+    for (font_name, sample) in [
+        ("DejaVuSans.ttf", 'S'),
+        ("DancingScript[wght].ttf", 'g'),
+        ("RubikDirt-Regular.ttf", 'R'),
+        ("ipag.ttf", '語'),
+    ] {
+        let font = FontData::load(corpus_font(font_name), 0).unwrap();
+        let glyph_id = font.face().glyph_index(sample).unwrap().0;
+        for glyph_px in [8.0_f32, 192.0] {
+            let layout = Layout {
+                glyphs: vec![GlyphInstance {
+                    glyph_id,
+                    x: 96.25,
+                    baseline_y: 350.375,
+                    px: glyph_px,
+                }],
+                ..Layout::default()
+            };
+            let reference = gpu_reference(gl, &font, &layout);
+            let scalar = SdfRenderer::new(gl.clone(), &font, &layout).unwrap();
+            let scalar_pixels = render_and_read(gl, || {
+                scalar.render([WIDTH as f32, HEIGHT as f32]);
+            });
+            let displacement = DisplacementFieldRenderer::new(gl.clone(), &font, &layout).unwrap();
+            let displacement_pixels = render_and_read(gl, || {
+                displacement.render([WIDTH as f32, HEIGHT as f32]);
+            });
+            let scalar_mae = alpha_edge_mean_absolute_difference(&scalar_pixels, &reference);
+            let displacement_mae =
+                alpha_edge_mean_absolute_difference(&displacement_pixels, &reference);
+            let scalar_max = alpha_maximum_difference(&scalar_pixels, &reference);
+            let displacement_max = alpha_maximum_difference(&displacement_pixels, &reference);
+            eprintln!(
+                "displacement {font_name} {sample} {glyph_px}px scalar/vector edge MAE/max: {scalar_mae:.3}/{scalar_max}, {displacement_mae:.3}/{displacement_max}"
+            );
+            assert!(
+                displacement_mae < 90.0,
+                "signed displacement reconstruction failed for {font_name} at {glyph_px}px"
+            );
+        }
+    }
 }
 
 fn validate_spline_area_tree(gl: &Arc<glow::Context>) {
