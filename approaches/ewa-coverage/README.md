@@ -19,6 +19,6 @@ error rose from 83 to 92. Axis-aligned 8 px results were mixed or neutral, so
 the method is retained specifically as an anisotropic filter.
 
 Three DejaVu runs measured 0.072–0.080 ms median GPU time versus
-0.069–0.070 ms for ordinary trilinear mip sampling, with identical 2,222.8
+0.069–0.070 ms for ordinary trilinear mip sampling, with identical 2,100.3
 KiB storage. Rubik Dirt measured 0.087–0.094 ms versus 0.076–0.088 ms, again
 with identical storage.
