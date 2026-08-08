@@ -1,0 +1,121 @@
+#version 330 core
+uniform sampler2D u_segments;
+in vec2 v_font_pos;
+in vec4 v_color;
+flat in int v_segment_start;
+flat in int v_segment_count;
+out vec4 color;
+
+vec4 load_texel(int index) {
+    int width = textureSize(u_segments, 0).x;
+    return texelFetch(u_segments, ivec2(index % width, index / width), 0);
+}
+
+float cross2(vec2 a, vec2 b) {
+    return a.x * b.y - a.y * b.x;
+}
+
+vec2 curve_point(vec2 p0, vec2 p1, vec2 p2, float t) {
+    return mix(mix(p0, p1, t), mix(p1, p2, t), t);
+}
+
+void add_cut(float t, inout float cuts[10], inout int count) {
+    if (t <= 1.0e-6 || t >= 1.0 - 1.0e-6 || count >= 10) return;
+    for (int i = 0; i < 10; ++i) {
+        if (i >= count) break;
+        if (abs(cuts[i] - t) < 1.0e-5) return;
+    }
+    cuts[count++] = t;
+}
+
+void add_roots(float p0, float p1, float p2, float edge,
+               inout float cuts[10], inout int count) {
+    float a = p0 - 2.0 * p1 + p2;
+    float b = 2.0 * (p1 - p0);
+    float c = p0 - edge;
+    if (abs(a) < 1.0e-8) {
+        if (abs(b) > 1.0e-8) add_cut(-c / b, cuts, count);
+        return;
+    }
+    float discriminant = b * b - 4.0 * a * c;
+    if (discriminant < 0.0) return;
+    float root = sqrt(discriminant);
+    add_cut((-b - root) / (2.0 * a), cuts, count);
+    add_cut((-b + root) / (2.0 * a), cuts, count);
+}
+
+float flux_primitive(vec2 p0, vec2 p1, vec2 p2, float t) {
+    vec2 a = p0 - 2.0 * p1 + p2;
+    vec2 b = 2.0 * (p1 - p0);
+    vec2 c = p0;
+    float t2 = t * t;
+    float t3 = t2 * t;
+    float t4 = t2 * t2;
+    return 0.5 * a.x * a.y * t4
+         + (a.x * b.y + 2.0 * b.x * a.y) * t3 / 3.0
+         + (0.5 * b.x * b.y + (c.x + 0.5) * a.y) * t2
+         + (c.x + 0.5) * b.y * t;
+}
+
+float segment_flux(vec2 p0, vec2 p1, vec2 p2) {
+    float cuts[10];
+    int count = 2;
+    cuts[0] = 0.0;
+    cuts[1] = 1.0;
+    add_roots(p0.x, p1.x, p2.x, -0.5, cuts, count);
+    add_roots(p0.x, p1.x, p2.x, 0.5, cuts, count);
+    add_roots(p0.y, p1.y, p2.y, -0.5, cuts, count);
+    add_roots(p0.y, p1.y, p2.y, 0.5, cuts, count);
+    for (int i = 1; i < 10; ++i) {
+        if (i >= count) break;
+        float value = cuts[i];
+        int j = i - 1;
+        for (; j >= 0; --j) {
+            if (cuts[j] <= value) break;
+            cuts[j + 1] = cuts[j];
+        }
+        cuts[j + 1] = value;
+    }
+
+    float flux = 0.0;
+    for (int i = 0; i < 9; ++i) {
+        if (i + 1 >= count) break;
+        float t0 = cuts[i];
+        float t1 = cuts[i + 1];
+        vec2 midpoint = curve_point(p0, p1, p2, 0.5 * (t0 + t1));
+        if (midpoint.y <= -0.5 || midpoint.y >= 0.5 || midpoint.x <= -0.5) continue;
+        if (midpoint.x >= 0.5) {
+            flux += curve_point(p0, p1, p2, t1).y
+                  - curve_point(p0, p1, p2, t0).y;
+        } else {
+            flux += flux_primitive(p0, p1, p2, t1)
+                  - flux_primitive(p0, p1, p2, t0);
+        }
+    }
+    return flux;
+}
+
+void main() {
+    vec2 dx = dFdx(v_font_pos);
+    vec2 dy = dFdy(v_font_pos);
+    float determinant = cross2(dx, dy);
+    float inverse_determinant = 1.0 / determinant;
+    float flux = 0.0;
+    for (int i = 0; i < v_segment_count; ++i) {
+        int base = (v_segment_start + i) * 2;
+        vec4 first = load_texel(base);
+        vec4 second = load_texel(base + 1);
+        vec2 q0 = first.xy - v_font_pos;
+        vec2 q1 = first.zw - v_font_pos;
+        vec2 q2 = second.xy - v_font_pos;
+        vec2 p0 = vec2(cross2(q0, dy), cross2(dx, q0)) * inverse_determinant;
+        vec2 p1 = vec2(cross2(q1, dy), cross2(dx, q1)) * inverse_determinant;
+        vec2 p2 = vec2(cross2(q2, dy), cross2(dx, q2)) * inverse_determinant;
+        if (second.z < 0.5) p1 = 0.5 * (p0 + p2);
+        float min_y = min(p0.y, min(p1.y, p2.y));
+        float max_y = max(p0.y, max(p1.y, p2.y));
+        if (max_y > -0.5 && min_y < 0.5) flux += segment_flux(p0, p1, p2);
+    }
+    float alpha = clamp(abs(flux), 0.0, 1.0) * v_color.a;
+    color = vec4(v_color.rgb * alpha, alpha);
+}
