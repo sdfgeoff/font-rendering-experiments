@@ -19,6 +19,7 @@ use curvature_sdf_renderer::CurvatureSdfRenderer;
 use curve_residual_tree_renderer::CurveResidualTreeRenderer;
 use direct_outline_renderer::DirectOutlineRenderer;
 use eframe::{egui, glow, glow::HasContext as _};
+use ewa_coverage_renderer::EwaCoverageRenderer;
 use exact_strip_renderer::ExactAreaStripRenderer;
 use full_moment_grid_renderer::FullMomentGridRenderer;
 use gradient_sdf_renderer::GradientSdfRenderer;
@@ -794,6 +795,9 @@ fn approach_summary(id: &str) -> &'static str {
         "coverage-pyramid" => {
             "Stores ordinary glyph coverage together with a complete mip pyramid. Trilinear sampling selects prefiltered coverage for small text, while magnification remains limited by the source bitmap."
         }
+        "ewa-coverage" => {
+            "Filters a 192 px coverage mip pyramid over the derivative-derived source-space pixel ellipse. A minor-axis mip choice plus bounded Gaussian major-axis samples preserves average energy under rotation, anisotropic scale, and perspective."
+        }
         "analytic-haar" => {
             "Stores analytically integrated glyph energy in a sparse Haar quadtree that refines only boundary cells. At two adjacent derivative-selected depths, four queries reconstruct neighbouring dyadic cell averages before the levels are blended."
         }
@@ -937,6 +941,7 @@ fn technique_registry() -> Vec<TechniqueEntry> {
     add!("bitmap", BitmapRenderer);
     add!("scale-cache", ScaleCacheRenderer);
     add!("coverage-pyramid", CoveragePyramidRenderer);
+    add!("ewa-coverage", EwaCoverageRenderer);
     add!("analytic-haar", AnalyticHaarRenderer);
     add!("spline-area-tree", SplineAreaTreeRenderer);
     add!("area-quadtree", IntegratedAreaTreeRenderer);
@@ -1284,7 +1289,7 @@ mod tests {
     #[test]
     fn technique_registry_is_lazy() {
         let registry = technique_registry();
-        assert_eq!(registry.len(), 44);
+        assert_eq!(registry.len(), 45);
         assert_eq!(registry.iter().filter(|entry| entry.visible).count(), 2);
         assert!(registry.iter().all(|entry| entry.renderer.is_none()));
     }

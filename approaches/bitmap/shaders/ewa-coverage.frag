@@ -25,7 +25,10 @@ void main() {
     float minor_squared = max(0.5 * (a + c - discriminant), 1.0e-8);
     float major_length = sqrt(major_squared);
     float minor_length = sqrt(minor_squared);
-    float lod = max(log2(max(minor_length, 1.0)), 0.0);
+    // The source atlas already contains antialiased coverage, so match the
+    // coverage pyramid's one-level sharpening bias instead of filtering that
+    // source footprint twice.
+    float lod = max(log2(max(minor_length, 1.0)) - 1.0, 0.0);
 
     vec2 major_axis = abs(b) > 1.0e-8
         ? normalize(vec2(b, major_squared - a))

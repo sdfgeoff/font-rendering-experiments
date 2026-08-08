@@ -18,6 +18,7 @@ use cubic_sdf_renderer::CubicSdfRenderer;
 use curvature_sdf_renderer::CurvatureSdfRenderer;
 use curve_residual_tree_renderer::CurveResidualTreeRenderer;
 use direct_outline_renderer::DirectOutlineRenderer;
+use ewa_coverage_renderer::EwaCoverageRenderer;
 use exact_strip_renderer::ExactAreaStripRenderer;
 use fontdue::{Font as CpuFont, FontSettings};
 use full_moment_grid_renderer::FullMomentGridRenderer;
@@ -166,6 +167,13 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     });
     assert_visible_output("coverage pyramid", &pyramid_pixels);
     assert_gpu_timer(&gl, || pyramid.render([WIDTH as f32, HEIGHT as f32]));
+
+    let ewa = EwaCoverageRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let ewa_pixels = render_and_read(&gl, || {
+        ewa.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("EWA coverage", &ewa_pixels);
+    assert_gpu_timer(&gl, || ewa.render([WIDTH as f32, HEIGHT as f32]));
 
     let analytic_haar = AnalyticHaarRenderer::new(gl.clone(), &font, &layout).unwrap();
     let analytic_haar_pixels = render_and_read(&gl, || {
@@ -529,6 +537,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         Box::new(bitmap) as Box<dyn Renderer>,
         Box::new(scale_cache),
         Box::new(pyramid),
+        Box::new(ewa),
         Box::new(analytic_haar),
         Box::new(spline_area_tree),
         Box::new(area_quadtree),
@@ -952,6 +961,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     validate_rotated_exact_strip_area(&gl);
     validate_signed_displacement_transform(&gl);
     validate_signed_displacement_scales(&gl);
+    validate_ewa_quality(&gl);
     validate_direct_outline(&gl);
     validate_complex_cjk_ttf(&gl);
     validate_rough_decorative_ttf(&gl);
@@ -1344,6 +1354,104 @@ fn validate_signed_displacement_scales(gl: &Arc<glow::Context>) {
                 "unit-normal SDF reconstruction failed for {font_name} at {glyph_px}px"
             );
         }
+    }
+}
+
+fn validate_ewa_quality(gl: &Arc<glow::Context>) {
+    let font = FontData::load(corpus_font("DejaVuSans.ttf"), 0).unwrap();
+    let glyph_id = font.face().glyph_index('S').unwrap().0;
+    let units = f32::from(font.summary().units_per_em);
+    let base_scale = 9.0 / units;
+    let (sin, cos) = 0.57_f32.sin_cos();
+    let scene_glyph = SceneGlyph {
+        glyph_id,
+        model: [
+            cos * base_scale * 3.8,
+            sin * base_scale * 3.8,
+            0.0,
+            0.0,
+            sin * base_scale * 0.45,
+            -cos * base_scale * 0.45,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            base_scale,
+            0.0,
+            190.25,
+            260.375,
+            0.0,
+            1.0,
+        ],
+        color: [1.0; 4],
+        order: 0,
+    };
+    let scene = GlyphScene {
+        glyphs: vec![scene_glyph],
+    };
+    let layout = Layout {
+        glyphs: vec![GlyphInstance {
+            glyph_id,
+            x: 190.25,
+            baseline_y: 260.375,
+            px: 9.0,
+        }],
+        ..Layout::default()
+    };
+    let cpu = cpu_outline_sampled_scene_glyph(&font, &scene_glyph, 32);
+    let mut pyramid = CoveragePyramidRenderer::new(gl.clone(), &font, &layout).unwrap();
+    Renderer::update_scene(&mut pyramid, &scene);
+    let pyramid_pixels = render_and_read(gl, || {
+        pyramid.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    let mut ewa = EwaCoverageRenderer::new(gl.clone(), &font, &layout).unwrap();
+    Renderer::update_scene(&mut ewa, &scene);
+    let ewa_pixels = render_and_read(gl, || {
+        ewa.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    let pyramid_mae = alpha_edge_mean_absolute_difference(&pyramid_pixels, &cpu);
+    let ewa_mae = alpha_edge_mean_absolute_difference(&ewa_pixels, &cpu);
+    let pyramid_max = alpha_maximum_difference(&pyramid_pixels, &cpu);
+    let ewa_max = alpha_maximum_difference(&ewa_pixels, &cpu);
+    eprintln!(
+        "anisotropic tiny coverage pyramid/EWA CPU32 edge MAE/max: {pyramid_mae:.3}/{pyramid_max}, {ewa_mae:.3}/{ewa_max}"
+    );
+    assert!(ewa_mae < 60.0, "EWA reconstruction became implausible");
+
+    for (font_name, sample) in [
+        ("DejaVuSans.ttf", 'S'),
+        ("DancingScript[wght].ttf", 'g'),
+        ("RubikDirt-Regular.ttf", 'R'),
+        ("ipag.ttf", '語'),
+    ] {
+        let font = FontData::load(corpus_font(font_name), 0).unwrap();
+        let glyph_id = font.face().glyph_index(sample).unwrap().0;
+        let layout = Layout {
+            glyphs: vec![GlyphInstance {
+                glyph_id,
+                x: 120.25,
+                baseline_y: 220.375,
+                px: 8.0,
+            }],
+            ..Layout::default()
+        };
+        let reference = gpu_reference(gl, &font, &layout);
+        let pyramid = CoveragePyramidRenderer::new(gl.clone(), &font, &layout).unwrap();
+        let pyramid_pixels = render_and_read(gl, || {
+            pyramid.render([WIDTH as f32, HEIGHT as f32]);
+        });
+        let ewa = EwaCoverageRenderer::new(gl.clone(), &font, &layout).unwrap();
+        let ewa_pixels = render_and_read(gl, || {
+            ewa.render([WIDTH as f32, HEIGHT as f32]);
+        });
+        let pyramid_mae = alpha_edge_mean_absolute_difference(&pyramid_pixels, &reference);
+        let ewa_mae = alpha_edge_mean_absolute_difference(&ewa_pixels, &reference);
+        let pyramid_max = alpha_maximum_difference(&pyramid_pixels, &reference);
+        let ewa_max = alpha_maximum_difference(&ewa_pixels, &reference);
+        eprintln!(
+            "EWA {font_name} {sample} 8px pyramid/EWA edge MAE/max: {pyramid_mae:.3}/{pyramid_max}, {ewa_mae:.3}/{ewa_max}"
+        );
+        assert!(ewa_mae < 90.0, "EWA failed for {font_name}");
     }
 }
 

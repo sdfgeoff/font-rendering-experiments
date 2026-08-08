@@ -800,6 +800,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ewa-coverage-renderer"
+version = "0.1.0"
+dependencies = [
+ "bitmap-renderer",
+]
+
+[[package]]
 name = "exact-strip-renderer"
 version = "0.1.0"
 dependencies = [
@@ -2823,6 +2830,7 @@ dependencies = [
  "direct-outline-renderer",
  "eframe",
  "egui_glow",
+ "ewa-coverage-renderer",
  "exact-strip-renderer",
  "fontdue",
  "full-moment-grid-renderer",

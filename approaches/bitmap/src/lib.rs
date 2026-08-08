@@ -778,5 +778,6 @@ mod tests {
         assert!((recovered_major - major).abs() < 1.0e-5);
         assert!((recovered_minor - minor).abs() < 1.0e-5);
         assert!((recovered_minor.log2() - 1.0).abs() < 1.0e-5);
+        assert!((recovered_minor.log2() - 1.0).max(0.0) < 1.0e-5);
     }
 }

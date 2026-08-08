@@ -19,6 +19,7 @@ use cubic_sdf_renderer::CubicSdfRenderer;
 use curvature_sdf_renderer::CurvatureSdfRenderer;
 use curve_residual_tree_renderer::CurveResidualTreeRenderer;
 use direct_outline_renderer::DirectOutlineRenderer;
+use ewa_coverage_renderer::EwaCoverageRenderer;
 use exact_strip_renderer::ExactAreaStripRenderer;
 use full_moment_grid_renderer::FullMomentGridRenderer;
 use glow::{HasContext as _, PixelPackData};
@@ -129,6 +130,9 @@ fn main() -> Result<()> {
     let started = Instant::now();
     let pyramid = CoveragePyramidRenderer::new(gl.clone(), &font, &layout)?;
     let pyramid_build = started.elapsed();
+    let started = Instant::now();
+    let ewa = EwaCoverageRenderer::new(gl.clone(), &font, &layout)?;
+    let ewa_build = started.elapsed();
     let started = Instant::now();
     let analytic_haar = AnalyticHaarRenderer::new(gl.clone(), &font, &layout)?;
     let analytic_haar_build = started.elapsed();
@@ -262,6 +266,9 @@ fn main() -> Result<()> {
         }),
         benchmark(&gl, "Coverage pyramid", || {
             pyramid.render([WIDTH as f32, HEIGHT as f32])
+        }),
+        benchmark(&gl, "EWA coverage", || {
+            ewa.render([WIDTH as f32, HEIGHT as f32])
         }),
         benchmark(&gl, "Analytic Haar tree", || {
             analytic_haar.render([WIDTH as f32, HEIGHT as f32])
@@ -462,6 +469,7 @@ fn main() -> Result<()> {
         ("Bitmap atlas", bitmap_build),
         ("Scale-keyed raster cache", scale_cache_build),
         ("Coverage pyramid", pyramid_build),
+        ("EWA coverage", ewa_build),
         ("Analytic Haar tree", analytic_haar_build),
         ("Spline area tree", spline_area_tree_build),
         ("Integrated area tree", area_quadtree_build),
@@ -610,6 +618,8 @@ fn benchmark_focused(
     focused: &str,
 ) -> Result<()> {
     let run_exact = focused.split(',').any(|name| name == "exact-strips");
+    let run_ewa = focused.split(',').any(|name| name == "ewa-coverage");
+    let run_pyramid = focused.split(',').any(|name| name == "coverage-pyramid");
     let run_area_tree = focused.split(',').any(|name| name == "area-quadtree");
     let run_spline = focused.split(',').any(|name| name == "spline-area-tree");
     let run_msdf = focused.split(',').any(|name| name == "msdf");
@@ -630,6 +640,8 @@ fn benchmark_focused(
         .any(|name| name == "half-low-rank-integral");
     let run_curve_residual = focused.split(',').any(|name| name == "curve-residual-tree");
     if !run_exact
+        && !run_ewa
+        && !run_pyramid
         && !run_area_tree
         && !run_spline
         && !run_msdf
@@ -647,13 +659,45 @@ fn benchmark_focused(
         && !run_curve_residual
     {
         bail!(
-            "focused benchmark supports sdf, msdf, signed-displacement-field, covariant-sdf, unit-normal-sdf, spline-area-tree, area-quadtree, exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, spectral-glyph, legendre-glyph, low-rank-integral, half-low-rank-integral, and curve-residual-tree"
+            "focused benchmark supports coverage-pyramid, ewa-coverage, sdf, msdf, signed-displacement-field, covariant-sdf, unit-normal-sdf, spline-area-tree, area-quadtree, exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, spectral-glyph, legendre-glyph, low-rank-integral, half-low-rank-integral, and curve-residual-tree"
         );
     }
     println!("Font: {} ({})", font.summary().family, font_path.display());
     println!("GPU: {gl_description}");
     println!("| Renderer | GPU p50 | GPU p95 | VRAM | Build |");
     println!("|---|---:|---:|---:|---:|");
+    if run_pyramid {
+        let started = Instant::now();
+        let renderer = CoveragePyramidRenderer::new(gl.clone(), font, layout)?;
+        let build = started.elapsed();
+        let result = benchmark(gl, "Coverage pyramid", || {
+            renderer.render([WIDTH as f32, HEIGHT as f32])
+        });
+        println!(
+            "| {} | {:.3} ms | {:.3} ms | {:.1} KiB | {:.3} ms |",
+            result.name,
+            millis(result.gpu_p50),
+            millis(result.gpu_p95),
+            result.metrics.gpu_bytes as f64 / 1024.0,
+            millis(build)
+        );
+    }
+    if run_ewa {
+        let started = Instant::now();
+        let renderer = EwaCoverageRenderer::new(gl.clone(), font, layout)?;
+        let build = started.elapsed();
+        let result = benchmark(gl, "EWA coverage", || {
+            renderer.render([WIDTH as f32, HEIGHT as f32])
+        });
+        println!(
+            "| {} | {:.3} ms | {:.3} ms | {:.1} KiB | {:.3} ms |",
+            result.name,
+            millis(result.gpu_p50),
+            millis(result.gpu_p95),
+            result.metrics.gpu_bytes as f64 / 1024.0,
+            millis(build)
+        );
+    }
     if run_sdf {
         let started = Instant::now();
         let renderer = SdfRenderer::new(gl.clone(), font, layout)?;
