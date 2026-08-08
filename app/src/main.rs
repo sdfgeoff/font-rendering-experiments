@@ -923,7 +923,7 @@ fn approach_summary(id: &str) -> &'static str {
             "Quantizes all six control-point coordinates to ten bits relative to each glyph's bounds and packs an edge into one RG32UI texel. The shader reconstructs the line or quadratic and performs the same analytic flux integral with one quarter of the original segment storage."
         }
         "flux-bvh" => {
-            "Organizes original outline edges into a stackless bounding-volume hierarchy. Fragments reject subtrees outside the derivative-defined pixel and consume wholly accepted right-side nodes through summed endpoint flux, descending only where the boundary remains relevant."
+            "Organizes original outline edges into a stackless bounding-volume hierarchy with exact boundary moments. Fragments reject subtrees outside the derivative-defined pixel, consume right-side nodes through summed endpoint flux, and integrate wholly interior nodes from their moments without descending."
         }
         "polygon-flux" => {
             "Resolves the TTF nonzero fill into a directed polygon-union boundary, discarding all interior tessellation edges. The edge-flux shader integrates that topology-correct boundary over the derivative-defined pixel without retaining interior triangles."

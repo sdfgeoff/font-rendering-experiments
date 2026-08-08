@@ -103,6 +103,11 @@ void main() {
     vec2 dx = dFdx(v_font_pos);
     vec2 dy = dFdy(v_font_pos);
     float inverse_determinant = 1.0 / cross2(dx, dy);
+    float transform_a = dy.y * inverse_determinant;
+    float transform_b = -dy.x * inverse_determinant;
+    float transform_d = -dx.y * inverse_determinant;
+    float transform_e = dx.x * inverse_determinant;
+    float transform_c = -transform_a * v_font_pos.x - transform_b * v_font_pos.y;
     float flux = 0.0;
     int node = v_start;
     while (node < v_end) {
@@ -122,8 +127,19 @@ void main() {
             continue;
         }
         bool leaf = tail.w >= 0.5;
+        if (!leaf && low.x >= -0.5 && high.x <= 0.5 &&
+            low.y >= -0.5 && high.y <= 0.5) {
+            flux += transform_a * transform_d * middle.x
+                  + transform_a * transform_e * middle.y
+                  + transform_b * transform_d * middle.z
+                  + transform_b * transform_e * middle.w
+                  + (transform_c + 0.5) *
+                    (transform_d * tail.x + transform_e * tail.y);
+            node = escape;
+            continue;
+        }
         if (!leaf && low.x >= 0.5 && low.y >= -0.5 && high.y <= 0.5) {
-            flux += cross2(dx, middle.xy) * inverse_determinant;
+            flux += transform_d * tail.x + transform_e * tail.y;
             node = escape;
             continue;
         }

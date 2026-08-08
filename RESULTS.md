@@ -178,11 +178,14 @@ font cases, at 192 px and 768 px, and under 32 px rotation. Its conservative
 transformed node bounds therefore preserve the original analytic calculation;
 subtree acceptance changes traversal work, not the coverage model.
 
-On tiny Rubik Dirt it measured 81.268 ms and 2,937.5 KiB versus 144.988 ms and
-1,561.5 KiB for linear edge iteration: a 44% speedup on the dense decorative
-outline. The extra traversal loses on simpler workloads: DejaVu measured 7.148
-ms versus 5.536 ms, Dancing Script 11.223 ms versus 9.095 ms, and IPA Gothic's
-Latin lorem glyphs 4.624 ms versus 3.443 ms. This is a strong dense-outline
+After adding six exact boundary moments to each already allocated node, tiny
+Rubik Dirt measured 68.621 ms and 2,937.5 KiB versus 144.988 ms and 1,561.5 KiB
+for linear edge iteration: a 53% speedup on the dense decorative outline.
+Wholly interior nodes now contribute their transformed Green-theorem integral
+without descending. The extra tests and traversal lose on simpler workloads:
+DejaVu measured 7.922 ms versus 5.536 ms; the earlier endpoint-only traversal
+also measured 11.223 ms versus 9.095 ms on Dancing Script and 4.624 ms versus
+3.443 ms on IPA Gothic's Latin lorem glyphs. This is a strong dense-outline
 specialist, with the expected hierarchy memory and ordinary-font overhead.
 
 ### Packed edge flux experiment

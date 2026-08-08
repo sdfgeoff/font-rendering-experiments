@@ -18,7 +18,7 @@ use crate::{Segment, collect_segments};
 #[derive(Clone, Copy)]
 struct Node {
     bounds: [f32; 4],
-    delta: [f32; 2],
+    moments: [f32; 6],
     escape: usize,
     segment: Option<Segment>,
 }
@@ -70,12 +70,11 @@ fn emit_nodes(nodes: &mut Vec<Node>, segments: &[Segment], indices: &mut [usize]
     let bounds = union_bounds(segments, indices);
     nodes.push(Node {
         bounds,
-        delta: indices.iter().fold([0.0; 2], |sum, &index| {
-            let segment = segments[index];
-            [
-                sum[0] + segment.p2[0] - segment.p0[0],
-                sum[1] + segment.p2[1] - segment.p0[1],
-            ]
+        moments: indices.iter().fold([0.0; 6], |mut sum, &index| {
+            for (total, value) in sum.iter_mut().zip(segment_moments(segments[index])) {
+                *total += value;
+            }
+            sum
         }),
         escape: 0,
         segment: None,
@@ -98,6 +97,37 @@ fn emit_nodes(nodes: &mut Vec<Node>, segments: &[Segment], indices: &mut [usize]
     emit_nodes(nodes, segments, left);
     emit_nodes(nodes, segments, right);
     nodes[root].escape = nodes.len();
+}
+
+fn segment_moments(segment: Segment) -> [f32; 6] {
+    let p1 = if segment.quadratic {
+        segment.p1
+    } else {
+        [
+            0.5 * (segment.p0[0] + segment.p2[0]),
+            0.5 * (segment.p0[1] + segment.p2[1]),
+        ]
+    };
+    let a = [
+        segment.p0[0] - 2.0 * p1[0] + segment.p2[0],
+        segment.p0[1] - 2.0 * p1[1] + segment.p2[1],
+    ];
+    let b = [2.0 * (p1[0] - segment.p0[0]), 2.0 * (p1[1] - segment.p0[1])];
+    let c = segment.p0;
+    let ixy = 0.5 * a[0] * a[1]
+        + (a[0] * b[1] + 2.0 * b[0] * a[1]) / 3.0
+        + 0.5 * b[0] * b[1]
+        + c[0] * a[1]
+        + c[0] * b[1];
+    let endpoint_product = segment.p2[0] * segment.p2[1] - c[0] * c[1];
+    [
+        0.5 * (segment.p2[0] * segment.p2[0] - c[0] * c[0]),
+        ixy,
+        endpoint_product - ixy,
+        0.5 * (segment.p2[1] * segment.p2[1] - c[1] * c[1]),
+        segment.p2[0] - c[0],
+        segment.p2[1] - c[1],
+    ]
 }
 
 fn build_nodes(segments: &[Segment]) -> Vec<Node> {
@@ -265,7 +295,6 @@ impl BvhOutlineRenderer {
         for (index, node) in self.nodes.iter().enumerate() {
             let base = index * 12;
             data[base..base + 4].copy_from_slice(&node.bounds);
-            data[base + 4..base + 6].copy_from_slice(&node.delta);
             if let Some(segment) = node.segment {
                 data[base + 4..base + 8].copy_from_slice(&[
                     segment.p0[0],
@@ -280,6 +309,8 @@ impl BvhOutlineRenderer {
                     if segment.quadratic { 2.0 } else { 1.0 },
                 ]);
             } else {
+                data[base + 4..base + 8].copy_from_slice(&node.moments[..4]);
+                data[base + 8..base + 10].copy_from_slice(&node.moments[4..]);
                 data[base + 10] = node.escape as f32;
             }
         }
@@ -509,5 +540,16 @@ mod tests {
             nodes.iter().filter(|node| node.segment.is_some()).count(),
             4
         );
+    }
+
+    #[test]
+    fn line_moments_match_closed_form_integrals() {
+        let moments = segment_moments(Segment {
+            p0: [2.0, 3.0],
+            p1: [5.0, 7.0],
+            p2: [5.0, 7.0],
+            quadratic: false,
+        });
+        assert_eq!(moments, [10.5, 14.0, 15.0, 20.0, 3.0, 4.0]);
     }
 }
