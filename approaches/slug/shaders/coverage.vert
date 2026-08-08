@@ -1,10 +1,9 @@
 #version 330 core
 layout(location=0) in vec4 i_metadata;
-layout(location=1) in vec4 i_model0;
-layout(location=2) in vec4 i_model1;
-layout(location=3) in vec4 i_model2;
-layout(location=4) in vec4 i_model3;
-layout(location=5) in vec4 i_color;
+layout(location=1) in vec4 i_model_row0;
+layout(location=2) in vec4 i_model_row1;
+layout(location=3) in vec4 i_model_row2;
+layout(location=4) in vec4 i_color;
 uniform sampler2D u_glyphs;
 uniform mat4 u_view;
 uniform mat4 u_projection;
@@ -18,5 +17,5 @@ vec4 fetchGlyph(int i){ivec2 s=textureSize(u_glyphs,0);return texelFetch(u_glyph
 void main(){vec2 c=C[gl_VertexID];int metadata=int(i_metadata.x+0.5);vec4 bounds=fetchGlyph(metadata*2);vec4 bands=fetchGlyph(metadata*2+1);
 vec2 localMin=bounds.xy-vec2(32.0);vec2 localSize=bounds.zw+vec2(64.0);
 vec2 local=vec2(localMin.x+c.x*localSize.x,localMin.y+(1.0-c.y)*localSize.y);
-mat4 model=mat4(i_model0,i_model1,i_model2,i_model3);gl_Position=u_projection*u_view*model*vec4(local,0,1);
+mat4 model=transpose(mat4(i_model_row0,i_model_row1,i_model_row2,vec4(0,0,0,1)));gl_Position=u_projection*u_view*model*vec4(local,0,1);
 v_point=local;v_color=i_color;v_band_start=ivec2(bands.xy+0.5);v_band_count=int(bands.z+0.5);v_bounds=bounds;}

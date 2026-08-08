@@ -13,7 +13,7 @@ use gl_timer::GpuTimer;
 use glow::HasContext as _;
 use text_render_core::{
     FontData, FrameMetrics, GlyphScene, Layout, RenderFrame, Renderer, RendererInfo, ResourceKind,
-    ResourceLedger, layout_scene, orthographic_camera,
+    ResourceLedger, affine_model_rows, layout_scene, orthographic_camera,
 };
 
 pub const SAMPLE_GRID: usize = 8;
@@ -30,7 +30,7 @@ struct GlyphRange {
 struct Instance {
     bounds: [f32; 4],
     range: [f32; 4],
-    model: [f32; 16],
+    model_rows: [f32; 12],
     color: [f32; 4],
 }
 
@@ -75,7 +75,7 @@ impl ReferenceRenderer {
             gl.bind_vertex_array(Some(vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
             let stride = size_of::<Instance>() as i32;
-            for location in 0..7 {
+            for location in 0..6 {
                 gl.enable_vertex_attrib_array(location);
                 gl.vertex_attrib_pointer_f32(
                     location,
@@ -162,7 +162,7 @@ impl ReferenceRenderer {
             self.instances.push(Instance {
                 bounds: range.bounds,
                 range: [range.offset as f32, range.count as f32, 0.0, 0.0],
-                model: glyph.model,
+                model_rows: affine_model_rows(glyph.model),
                 color: glyph.color,
             });
         }

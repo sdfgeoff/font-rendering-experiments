@@ -14,7 +14,7 @@ use lyon_path::{Path, math::point};
 use lyon_tessellation::{BuffersBuilder, FillOptions, FillTessellator, FillVertex, VertexBuffers};
 use text_render_core::{
     FontData, FrameMetrics, GlyphScene, Layout, RenderFrame, Renderer, RendererInfo, ResourceKind,
-    ResourceLedger, layout_scene, orthographic_camera,
+    ResourceLedger, affine_model_rows, layout_scene, orthographic_camera,
 };
 use ttf_parser::OutlineBuilder;
 
@@ -63,7 +63,7 @@ struct Vertex {
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Instance {
-    model: [f32; 16],
+    model_rows: [f32; 12],
     color: [f32; 4],
 }
 
@@ -364,7 +364,7 @@ impl ImplicitQuadraticRenderer {
             gl.enable_vertex_attrib_array(4);
             gl.vertex_attrib_pointer_f32(4, 1, glow::FLOAT, false, size_of::<Vertex>() as i32, 24);
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(instances));
-            for location in 5..10 {
+            for location in 5..9 {
                 gl.enable_vertex_attrib_array(location);
                 gl.vertex_attrib_pointer_f32(
                     location,
@@ -445,7 +445,7 @@ impl ImplicitQuadraticRenderer {
             }
             let start = self.instances.len();
             self.instances.push(Instance {
-                model: glyph.model,
+                model_rows: affine_model_rows(glyph.model),
                 color: glyph.color,
             });
             self.rendered_glyphs += 1;
@@ -598,7 +598,7 @@ impl ImplicitQuadraticRenderer {
             unsafe {
                 self.gl
                     .bind_buffer(glow::ARRAY_BUFFER, Some(self.instance_buffer));
-                for location in 5..10 {
+                for location in 5..9 {
                     self.gl.vertex_attrib_pointer_f32(
                         location,
                         4,

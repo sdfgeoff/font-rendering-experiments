@@ -21,7 +21,7 @@ use gl_timer::GpuTimer;
 use glow::{HasContext as _, PixelUnpackData};
 use text_render_core::{
     FontData, FrameMetrics, GlyphScene, Layout, RenderFrame, Renderer, RendererInfo, ResourceKind,
-    ResourceLedger, layout_scene, orthographic_camera,
+    ResourceLedger, affine_model_rows, layout_scene, orthographic_camera,
 };
 
 const TEXTURE_WIDTH: usize = 1024;
@@ -194,7 +194,7 @@ fn is_axis_parallel(segment: Segment, axis: Axis) -> bool {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Instance {
     metadata: [f32; 4],
-    model: [f32; 16],
+    model_rows: [f32; 12],
     color: [f32; 4],
 }
 
@@ -226,7 +226,7 @@ impl SlugRenderer {
             ];
             gl.bind_vertex_array(Some(vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-            for location in 0..6 {
+            for location in 0..5 {
                 gl.enable_vertex_attrib_array(location);
                 gl.vertex_attrib_pointer_f32(
                     location,
@@ -349,7 +349,7 @@ impl SlugRenderer {
             };
             self.instances.push(Instance {
                 metadata: [banded.metadata_index as f32, 0.0, 0.0, 0.0],
-                model: glyph.model,
+                model_rows: affine_model_rows(glyph.model),
                 color: glyph.color,
             });
         }
