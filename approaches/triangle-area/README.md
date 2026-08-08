@@ -14,4 +14,5 @@ used a brute-force triangle list; measurement justified the spatial index. The
 resulting BVH preserves excellent accuracy but remains
 expensive: four 8 px fonts measured 0.125–2.808 CPU-32x edge MAE, while a
 rotated 32 px `S` measured 0.409. Tiny DejaVu text took 39.280–39.328 ms and
-1,129.5 KiB, versus 7.602–7.621 ms and 889.5 KiB for exact scanline strips.
+1,007.0 KiB, versus 7.598 ms and 767.0 KiB for exact scanline strips after
+compressing the common affine glyph-instance stream.

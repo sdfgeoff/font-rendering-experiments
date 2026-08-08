@@ -288,7 +288,7 @@ glyph volume is practical and transform-covariant.
 
 Performance is not competitive in this form. The BVH reduced a single 8 px
 DejaVu `S` from 0.518 ms to 0.340 ms, but repeated tiny-text runs measured
-39.280–39.328 ms median GPU time and 1,129.5 KiB. Exact scanline strips measured
+39.280–39.328 ms median GPU time and 1,007.0 KiB. Exact scanline strips measured
 7.598 ms and 767.0 KiB on the same workload. Triangle tessellation trades
 Bézier math for many overlapping spatial bounds, so a more specialized volume
 partition would be needed for production.
