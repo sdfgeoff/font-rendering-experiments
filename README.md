@@ -66,6 +66,7 @@ See [test-fonts/](test-fonts/) for the redistributable font corpus, including ro
 50. `approaches/half-edge-flux`: stores the original edge-flux control points in `RGBA16F`. It halves segment-texture storage while retaining the same closed-form shader and nearly the same measured coverage.
 51. `approaches/packed-edge-flux`: packs six glyph-relative 10-bit control-point coordinates and a curve flag into one `RG32UI` texel per edge. It quarters original segment storage at the cost of decode work and visible quantization under extreme enlargement.
 52. `approaches/flux-bvh`: bounds original edges in a stackless hierarchy, rejects nodes outside the transformed pixel, and consumes accepted subtrees through endpoint deltas or exact boundary moments. It preserves exact flux while accelerating very dense outlines.
+53. `approaches/compact-flux-bvh`: keeps flux geometry and moments at full precision while storing inflated conservative node bounds in `RGBA16F`. It reduces hierarchy VRAM without changing coverage, at some traversal/fetch cost.
 
 The comparison shell loads one TTF face, lays out realistic text, initializes a `glow` OpenGL context, and submits the same scene to every renderer through `GlyphScene`. Each glyph carries its ID, full 4×4 model transform, premultiplied-compatible RGBA colour, and ordering. A shared `RenderFrame` supplies the camera view/projection matrices and viewport. Techniques own font resources, geometry, shaders, and draw submission; the bench owns layout, scene animation, the framebuffer, depth testing, and common blending.
 

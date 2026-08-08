@@ -170,6 +170,16 @@ not precision-limited at the tested minification scales.
 48. **Half edge flux:** stores original directed line/quadratic edges in `RGBA16F` rather than `RGBA32F`, then executes the identical analytic flux shader. This isolates half-precision coordinate quantization from the area formulation.
 49. **Packed edge flux:** quantizes six control-point coordinates to ten bits relative to the glyph bounds and packs them plus the curve flag into one `RG32UI` texel. The shader reconstructs each edge before applying the same analytic area integral.
 50. **Flux BVH:** stores original edges in a stackless bounds hierarchy whose nodes aggregate endpoint delta. Fragments reject nodes outside the transformed pixel and consume a wholly right-side, vertically enclosed subtree as exact summed `dy` flux.
+51. **Compact flux BVH:** separates deliberately inflated `RGBA16F` node bounds from full-precision leaf geometry and boundary moments. Quantization can only make traversal more conservative, never change accepted coverage data.
+
+### Compact flux BVH experiment
+
+Compact and full Flux BVH produced identical pixels across all four 8 px
+glyphs, 192/768 px magnification, and rotation. On Rubik Dirt it measured
+70.472 ms and 2,617.5 KiB versus 60.645 ms and 2,937.5 KiB for full nodes.
+On DejaVu it measured 8.649 ms and 897.5 KiB versus 8.310 ms and 921.5 KiB.
+The split saves 320 KiB on the dense font while retaining full-quality edge
+data, but the second texture fetch costs throughput.
 
 ### Flux BVH experiment
 
