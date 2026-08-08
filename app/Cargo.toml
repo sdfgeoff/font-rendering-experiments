@@ -60,6 +60,7 @@ spline-area-tree-renderer = { path = "../approaches/spline-area-tree" }
 strip-cell-renderer = { path = "../approaches/strip-cells" }
 slug-renderer = { path = "../approaches/slug" }
 text-render-core = { path = "../crates/text-render-core" }
+triangle-area-renderer = { path = "../approaches/triangle-area" }
 unit-normal-sdf-renderer = { path = "../approaches/unit-normal-sdf" }
 winit = "0.30"
 

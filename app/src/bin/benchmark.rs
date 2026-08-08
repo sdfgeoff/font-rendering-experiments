@@ -63,6 +63,7 @@ use summed_area_table_renderer::SummedAreaTableRenderer;
 use text_render_core::{
     FontData, FrameMetrics, LayoutEngine, LayoutOptions, TextRun, Workload, WorkloadKind,
 };
+use triangle_area_renderer::TriangleAreaRenderer;
 use unit_normal_sdf_renderer::UnitNormalSdfRenderer;
 use winit::event_loop::EventLoop;
 #[cfg(target_os = "linux")]
@@ -188,6 +189,9 @@ fn main() -> Result<()> {
     let started = Instant::now();
     let mesh = MeshRenderer::new(gl.clone(), &font, &layout)?;
     let mesh_build = started.elapsed();
+    let started = Instant::now();
+    let triangle_area = TriangleAreaRenderer::new(gl.clone(), &font, &layout)?;
+    let triangle_area_build = started.elapsed();
     let started = Instant::now();
     let implicit = ImplicitQuadraticRenderer::new(gl.clone(), &font, &layout)?;
     let implicit_build = started.elapsed();
@@ -373,6 +377,9 @@ fn main() -> Result<()> {
         benchmark(&gl, "Tessellated mesh", || {
             mesh.render([WIDTH as f32, HEIGHT as f32])
         }),
+        benchmark(&gl, "Triangle area integration", || {
+            triangle_area.render([WIDTH as f32, HEIGHT as f32])
+        }),
         benchmark(&gl, "Implicit quadratics", || {
             implicit.render([WIDTH as f32, HEIGHT as f32])
         }),
@@ -495,6 +502,7 @@ fn main() -> Result<()> {
         ("Half low-rank integral", half_low_rank_integral_build),
         ("Summed Area Table", sat_build),
         ("Tessellated mesh", mesh_build),
+        ("Triangle area integration", triangle_area_build),
         ("Implicit quadratics", implicit_build),
         ("Implicit quadrature", implicit_quadrature_build),
         ("Direct outline", direct_build),
@@ -626,6 +634,7 @@ fn benchmark_focused(
     focused: &str,
 ) -> Result<()> {
     let run_exact = focused.split(',').any(|name| name == "exact-strips");
+    let run_triangle_area = focused.split(',').any(|name| name == "triangle-area");
     let run_ewa = focused.split(',').any(|name| name == "ewa-coverage");
     let run_affine = focused.split(',').any(|name| name == "affine-coverage");
     let run_pyramid = focused.split(',').any(|name| name == "coverage-pyramid");
@@ -649,6 +658,7 @@ fn benchmark_focused(
         .any(|name| name == "half-low-rank-integral");
     let run_curve_residual = focused.split(',').any(|name| name == "curve-residual-tree");
     if !run_exact
+        && !run_triangle_area
         && !run_ewa
         && !run_affine
         && !run_pyramid
@@ -669,13 +679,29 @@ fn benchmark_focused(
         && !run_curve_residual
     {
         bail!(
-            "focused benchmark supports coverage-pyramid, ewa-coverage, affine-coverage, sdf, msdf, signed-displacement-field, covariant-sdf, unit-normal-sdf, spline-area-tree, area-quadtree, exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, spectral-glyph, legendre-glyph, low-rank-integral, half-low-rank-integral, and curve-residual-tree"
+            "focused benchmark supports coverage-pyramid, ewa-coverage, affine-coverage, triangle-area, sdf, msdf, signed-displacement-field, covariant-sdf, unit-normal-sdf, spline-area-tree, area-quadtree, exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, spectral-glyph, legendre-glyph, low-rank-integral, half-low-rank-integral, and curve-residual-tree"
         );
     }
     println!("Font: {} ({})", font.summary().family, font_path.display());
     println!("GPU: {gl_description}");
     println!("| Renderer | GPU p50 | GPU p95 | VRAM | Build |");
     println!("|---|---:|---:|---:|---:|");
+    if run_triangle_area {
+        let started = Instant::now();
+        let renderer = TriangleAreaRenderer::new(gl.clone(), font, layout)?;
+        let build = started.elapsed();
+        let result = benchmark(gl, "Triangle area integration", || {
+            renderer.render([WIDTH as f32, HEIGHT as f32])
+        });
+        println!(
+            "| {} | {:.3} ms | {:.3} ms | {:.1} KiB | {:.3} ms |",
+            result.name,
+            millis(result.gpu_p50),
+            millis(result.gpu_p95),
+            result.metrics.gpu_bytes as f64 / 1024.0,
+            millis(build)
+        );
+    }
     if run_pyramid {
         let started = Instant::now();
         let renderer = CoveragePyramidRenderer::new(gl.clone(), font, layout)?;

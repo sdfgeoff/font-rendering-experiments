@@ -64,6 +64,7 @@ use text_render_core::{
     Camera, FontData, GlyphInstance, GlyphScene, Layout, LayoutEngine, LayoutOptions, RenderFrame,
     Renderer, SceneGlyph, Workload, layout_scene,
 };
+use triangle_area_renderer::TriangleAreaRenderer;
 use unit_normal_sdf_renderer::UnitNormalSdfRenderer;
 use winit::event_loop::EventLoop;
 #[cfg(target_os = "linux")]
@@ -327,6 +328,13 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert_visible_output("tessellated mesh", &mesh_pixels);
     assert_gpu_timer(&gl, || mesh.render([WIDTH as f32, HEIGHT as f32]));
 
+    let triangle_area = TriangleAreaRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let triangle_area_pixels = render_and_read(&gl, || {
+        triangle_area.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("triangle area integration", &triangle_area_pixels);
+    assert_gpu_timer(&gl, || triangle_area.render([WIDTH as f32, HEIGHT as f32]));
+
     let sdf = SdfRenderer::new(gl.clone(), &font, &layout).unwrap();
     let sdf_pixels = render_and_read(&gl, || {
         sdf.render([WIDTH as f32, HEIGHT as f32]);
@@ -564,6 +572,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         Box::new(half_low_rank),
         Box::new(summed_area_table),
         Box::new(mesh),
+        Box::new(triangle_area),
         Box::new(sdf),
         Box::new(msdf),
         Box::new(displacement),

@@ -56,6 +56,7 @@ use text_render_core::{
     Camera, FontData, FrameMetrics, GlyphScene, Layout, LayoutEngine, LayoutOptions, RenderFrame,
     Renderer, SceneGlyph, TextRun, Workload, WorkloadKind,
 };
+use triangle_area_renderer::TriangleAreaRenderer;
 use unit_normal_sdf_renderer::UnitNormalSdfRenderer;
 
 const DEFAULT_FONT_CANDIDATES: &[&str] = &[
@@ -901,6 +902,9 @@ fn approach_summary(id: &str) -> &'static str {
         "mesh" => {
             "Tessellates each outline into cached fill triangles and analytic fringe geometry. It is atlas-free and transform-friendly, but complex glyphs require many vertices and draw submissions."
         }
+        "triangle-area" => {
+            "Tessellates each glyph into non-overlapping fill triangles, then analytically clips those triangles against the derivative-derived pixel parallelogram. It directly evaluates average covered area under affine transforms without sampling a raster field or traversing Bézier outlines."
+        }
         "direct-outline" => {
             "Stores the original line and quadratic segments and searches them directly in each glyph-quad fragment. It is accurate and simple to prepare, but dense text makes the brute-force fragment loop expensive."
         }
@@ -980,6 +984,7 @@ fn technique_registry() -> Vec<TechniqueEntry> {
     add!("adaptive", AdaptiveRenderer);
     add!("lod", LodRenderer);
     add!("mesh", MeshRenderer);
+    add!("triangle-area", TriangleAreaRenderer);
     add!("direct-outline", DirectOutlineRenderer);
     add!("exact-strips", ExactAreaStripRenderer);
     add!("reference", ReferenceRenderer);
