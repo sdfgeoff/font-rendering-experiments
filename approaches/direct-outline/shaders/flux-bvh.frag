@@ -1,5 +1,8 @@
 #version 330 core
 uniform sampler2D u_nodes;
+#ifdef COMPACT_BOUNDS
+uniform sampler2D u_bounds;
+#endif
 in vec2 v_font_pos;
 in vec4 v_color;
 flat in int v_start;
@@ -10,6 +13,13 @@ vec4 load_texel(int index) {
     int width = textureSize(u_nodes, 0).x;
     return texelFetch(u_nodes, ivec2(index % width, index / width), 0);
 }
+
+#ifdef COMPACT_BOUNDS
+vec4 load_bounds(int index) {
+    int width = textureSize(u_bounds, 0).x;
+    return texelFetch(u_bounds, ivec2(index % width, index / width), 0);
+}
+#endif
 
 float cross2(vec2 a, vec2 b) {
     return a.x * b.y - a.y * b.x;
@@ -164,10 +174,17 @@ void main() {
     float flux = 0.0;
     int node = v_start;
     while (node < v_end) {
+#ifdef COMPACT_BOUNDS
+        int base = node * 2;
+        vec4 bounds = load_bounds(node);
+        vec4 middle = load_texel(base);
+        vec4 tail = load_texel(base + 1);
+#else
         int base = node * 3;
         vec4 bounds = load_texel(base);
         vec4 middle = load_texel(base + 1);
         vec4 tail = load_texel(base + 2);
+#endif
         vec2 c0 = pixel_position(bounds.xy, dx, dy, inverse_determinant);
         vec2 c1 = pixel_position(bounds.zy, dx, dy, inverse_determinant);
         vec2 c2 = pixel_position(bounds.zw, dx, dy, inverse_determinant);

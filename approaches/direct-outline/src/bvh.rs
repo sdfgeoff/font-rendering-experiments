@@ -146,6 +146,7 @@ pub struct BvhOutlineRenderer {
     vao: glow::VertexArray,
     instance_buffer: glow::Buffer,
     node_texture: glow::Texture,
+    bounds_texture: glow::Texture,
     ranges: HashMap<u16, GlyphRange>,
     nodes: Vec<Node>,
     instances: Vec<Instance>,
@@ -154,11 +155,12 @@ pub struct BvhOutlineRenderer {
     prepare_micros: u128,
     timer: Mutex<GpuTimer>,
     flux_mode: bool,
+    compact_bounds: bool,
 }
 
 impl BvhOutlineRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
-        Self::new_variant(gl, font, layout, false)
+        Self::new_variant(gl, font, layout, false, false)
     }
 
     fn new_variant(
@@ -166,12 +168,14 @@ impl BvhOutlineRenderer {
         font: &FontData,
         layout: &Layout,
         flux_mode: bool,
+        compact_bounds: bool,
     ) -> Result<Self> {
-        let (program, vao, instance_buffer, node_texture) = unsafe {
-            let program = create_program(&gl, flux_mode)?;
+        let (program, vao, instance_buffer, node_texture, bounds_texture) = unsafe {
+            let program = create_program(&gl, flux_mode, compact_bounds)?;
             let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
             let buffer = gl.create_buffer().map_err(anyhow::Error::msg)?;
             let texture = gl.create_texture().map_err(anyhow::Error::msg)?;
+            let bounds_texture = gl.create_texture().map_err(anyhow::Error::msg)?;
             gl.bind_vertex_array(Some(vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
             for location in 0..7 {
@@ -186,7 +190,7 @@ impl BvhOutlineRenderer {
                 );
                 gl.vertex_attrib_divisor(location, 1);
             }
-            (program, vao, buffer, texture)
+            (program, vao, buffer, texture, bounds_texture)
         };
         let mut result = Self {
             timer: Mutex::new(GpuTimer::new(gl.clone())),
@@ -195,6 +199,7 @@ impl BvhOutlineRenderer {
             vao,
             instance_buffer,
             node_texture,
+            bounds_texture,
             ranges: HashMap::new(),
             nodes: Vec::new(),
             instances: Vec::new(),
@@ -202,6 +207,7 @@ impl BvhOutlineRenderer {
             ledger: ResourceLedger::default(),
             prepare_micros: 0,
             flux_mode,
+            compact_bounds,
         };
         result.prepare(font, layout)?;
         Ok(result)
@@ -288,6 +294,9 @@ impl BvhOutlineRenderer {
     }
 
     fn upload_nodes(&mut self) -> Result<()> {
+        if self.flux_mode && self.compact_bounds {
+            return self.upload_flux_nodes();
+        }
         let texels = (self.nodes.len() * 3).max(1);
         let width = texels.next_power_of_two().min(2048);
         let height = texels.div_ceil(width);
@@ -341,12 +350,106 @@ impl BvhOutlineRenderer {
         }
         self.ledger.set(
             ResourceKind::Texture,
-            if self.flux_mode {
+            if self.compact_bounds {
                 "flux BVH nodes"
             } else {
                 "outline BVH nodes"
             },
             data.len() * size_of::<f32>(),
+        );
+        Ok(())
+    }
+
+    fn upload_flux_nodes(&mut self) -> Result<()> {
+        let data_texels = (self.nodes.len() * 2).max(1);
+        let data_width = data_texels.next_power_of_two().min(2048);
+        let data_height = data_texels.div_ceil(data_width);
+        let mut data = vec![0.0f32; data_width * data_height * 4];
+
+        let bounds_texels = self.nodes.len().max(1);
+        let bounds_width = bounds_texels.next_power_of_two().min(2048);
+        let bounds_height = bounds_texels.div_ceil(bounds_width);
+        let mut bounds_data = vec![0.0f32; bounds_width * bounds_height * 4];
+        for (index, node) in self.nodes.iter().enumerate() {
+            let largest = node
+                .bounds
+                .iter()
+                .copied()
+                .map(f32::abs)
+                .fold(1.0, f32::max);
+            let margin = largest / 512.0 + 1.0;
+            bounds_data[index * 4..index * 4 + 4].copy_from_slice(&[
+                node.bounds[0] - margin,
+                node.bounds[1] - margin,
+                node.bounds[2] + margin,
+                node.bounds[3] + margin,
+            ]);
+
+            let base = index * 8;
+            if let Some(segment) = node.segment {
+                data[base..base + 4].copy_from_slice(&[
+                    segment.p0[0],
+                    segment.p0[1],
+                    segment.p1[0],
+                    segment.p1[1],
+                ]);
+                data[base + 4..base + 8].copy_from_slice(&[
+                    segment.p2[0],
+                    segment.p2[1],
+                    node.escape as f32,
+                    if segment.quadratic { 2.0 } else { 1.0 },
+                ]);
+            } else {
+                data[base..base + 4].copy_from_slice(&node.moments[..4]);
+                data[base + 4..base + 6].copy_from_slice(&node.moments[4..]);
+                data[base + 6] = node.escape as f32;
+            }
+        }
+        unsafe {
+            self.gl
+                .bind_texture(glow::TEXTURE_2D, Some(self.node_texture));
+            for parameter in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
+                self.gl
+                    .tex_parameter_i32(glow::TEXTURE_2D, parameter, glow::NEAREST as i32);
+            }
+            self.gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGBA32F as i32,
+                data_width as i32,
+                data_height as i32,
+                0,
+                glow::RGBA,
+                glow::FLOAT,
+                glow::PixelUnpackData::Slice(Some(bytemuck::cast_slice(&data))),
+            );
+            self.gl
+                .bind_texture(glow::TEXTURE_2D, Some(self.bounds_texture));
+            for parameter in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
+                self.gl
+                    .tex_parameter_i32(glow::TEXTURE_2D, parameter, glow::NEAREST as i32);
+            }
+            self.gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGBA16F as i32,
+                bounds_width as i32,
+                bounds_height as i32,
+                0,
+                glow::RGBA,
+                glow::FLOAT,
+                glow::PixelUnpackData::Slice(Some(bytemuck::cast_slice(&bounds_data))),
+            );
+        }
+        self.ledger.set(
+            ResourceKind::Texture,
+            "flux BVH data",
+            data.len() * size_of::<f32>(),
+        );
+        self.ledger.set(
+            ResourceKind::Texture,
+            "flux BVH conservative bounds",
+            bounds_data.len() * size_of::<u16>(),
         );
         Ok(())
     }
@@ -389,6 +492,15 @@ impl BvhOutlineRenderer {
             if let Some(location) = self.gl.get_uniform_location(self.program, "u_nodes") {
                 self.gl.uniform_1_i32(Some(&location), 0);
             }
+            if self.flux_mode {
+                self.gl.active_texture(glow::TEXTURE1);
+                self.gl
+                    .bind_texture(glow::TEXTURE_2D, Some(self.bounds_texture));
+                if let Some(location) = self.gl.get_uniform_location(self.program, "u_bounds") {
+                    self.gl.uniform_1_i32(Some(&location), 1);
+                }
+                self.gl.active_texture(glow::TEXTURE0);
+            }
             self.gl
                 .draw_arrays_instanced(glow::TRIANGLES, 0, 6, self.instances.len() as i32);
         }
@@ -416,7 +528,7 @@ pub struct FluxBvhRenderer {
 impl FluxBvhRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
         Ok(Self {
-            inner: BvhOutlineRenderer::new_variant(gl, font, layout, true)?,
+            inner: BvhOutlineRenderer::new_variant(gl, font, layout, true, false)?,
         })
     }
 
@@ -445,6 +557,55 @@ impl FluxBvhRenderer {
     }
 }
 
+pub struct CompactFluxBvhRenderer {
+    inner: BvhOutlineRenderer,
+}
+
+impl CompactFluxBvhRenderer {
+    pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Ok(Self {
+            inner: BvhOutlineRenderer::new_variant(gl, font, layout, true, true)?,
+        })
+    }
+    pub fn info() -> RendererInfo {
+        RendererInfo {
+            name: "Compact flux BVH",
+            description: "Full-precision flux data with conservative half-float node bounds",
+            resolution_independent: true,
+        }
+    }
+    pub fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        self.inner.prepare(font, layout)
+    }
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        self.inner.update_scene(scene);
+    }
+    pub fn render(&self, viewport: [f32; 2]) -> FrameMetrics {
+        self.inner.render(viewport)
+    }
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
+        self.inner.render_frame(frame)
+    }
+    pub fn gpu_bytes(&self) -> usize {
+        self.inner.gpu_bytes()
+    }
+}
+
+impl Renderer for CompactFluxBvhRenderer {
+    fn info(&self) -> RendererInfo {
+        Self::info()
+    }
+    fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        Self::prepare(self, font, layout)
+    }
+    fn update_scene(&mut self, scene: &GlyphScene) {
+        Self::update_scene(self, scene);
+    }
+    fn render(&mut self, frame: RenderFrame) -> FrameMetrics {
+        self.render_frame(frame)
+    }
+}
+
 impl Renderer for FluxBvhRenderer {
     fn info(&self) -> RendererInfo {
         Self::info()
@@ -467,6 +628,7 @@ impl Drop for BvhOutlineRenderer {
             self.gl.delete_vertex_array(self.vao);
             self.gl.delete_buffer(self.instance_buffer);
             self.gl.delete_texture(self.node_texture);
+            self.gl.delete_texture(self.bounds_texture);
         }
     }
 }
@@ -492,16 +654,25 @@ const FRAGMENT: &str = include_str!("../shaders/bvh.frag");
 const FLUX_VERTEX: &str = include_str!("../shaders/flux-bvh.vert");
 const FLUX_FRAGMENT: &str = include_str!("../shaders/flux-bvh.frag");
 
-unsafe fn create_program(gl: &glow::Context, flux_mode: bool) -> Result<glow::Program> {
+unsafe fn create_program(
+    gl: &glow::Context,
+    flux_mode: bool,
+    compact_bounds: bool,
+) -> Result<glow::Program> {
     unsafe {
         if flux_mode {
+            let fragment = if compact_bounds {
+                gl_shader::with_defines(FLUX_FRAGMENT, &["#define COMPACT_BOUNDS"])
+            } else {
+                FLUX_FRAGMENT.into()
+            };
             return crate::create_shader_program(
                 gl,
                 "flux BVH",
                 "approaches/direct-outline/shaders/flux-bvh.vert",
                 FLUX_VERTEX,
                 "approaches/direct-outline/shaders/flux-bvh.frag",
-                FLUX_FRAGMENT,
+                &fragment,
             );
         }
         crate::create_shader_program(

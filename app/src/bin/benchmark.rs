@@ -13,6 +13,7 @@ use anyhow::{Context as _, Result, bail};
 use area_quadtree_renderer::IntegratedAreaTreeRenderer;
 use bitmap_renderer::BitmapRenderer;
 use cell_axial_renderer::CellAxialRenderer;
+use compact_flux_bvh_renderer::CompactFluxBvhRenderer;
 use covariant_sdf_renderer::CovariantSdfRenderer;
 use coverage_pyramid_renderer::CoveragePyramidRenderer;
 use cubic_moment_grid_renderer::CubicMomentGridRenderer;
@@ -219,6 +220,9 @@ fn main() -> Result<()> {
     let flux_bvh = FluxBvhRenderer::new(gl.clone(), &font, &layout)?;
     let flux_bvh_build = started.elapsed();
     let started = Instant::now();
+    let compact_flux_bvh = CompactFluxBvhRenderer::new(gl.clone(), &font, &layout)?;
+    let compact_flux_bvh_build = started.elapsed();
+    let started = Instant::now();
     let polygon_flux = PolygonFluxRenderer::new(gl.clone(), &font, &layout)?;
     let polygon_flux_build = started.elapsed();
     let started = Instant::now();
@@ -421,6 +425,9 @@ fn main() -> Result<()> {
         benchmark(&gl, "Flux BVH", || {
             flux_bvh.render([WIDTH as f32, HEIGHT as f32])
         }),
+        benchmark(&gl, "Compact flux BVH", || {
+            compact_flux_bvh.render([WIDTH as f32, HEIGHT as f32])
+        }),
         benchmark(&gl, "Polygon-union flux", || {
             polygon_flux.render([WIDTH as f32, HEIGHT as f32])
         }),
@@ -545,6 +552,7 @@ fn main() -> Result<()> {
         ("Half edge flux", half_edge_flux_build),
         ("Packed edge flux", packed_edge_flux_build),
         ("Flux BVH", flux_bvh_build),
+        ("Compact flux BVH", compact_flux_bvh_build),
         ("Polygon-union flux", polygon_flux_build),
         ("8×8 outline reference", reference_build),
         ("Outline BVH", outline_bvh_build),
@@ -678,6 +686,7 @@ fn benchmark_focused(
     let run_half_edge_flux = focused.split(',').any(|name| name == "half-edge-flux");
     let run_packed_edge_flux = focused.split(',').any(|name| name == "packed-edge-flux");
     let run_flux_bvh = focused.split(',').any(|name| name == "flux-bvh");
+    let run_compact_flux_bvh = focused.split(',').any(|name| name == "compact-flux-bvh");
     let run_polygon_flux = focused.split(',').any(|name| name == "polygon-flux");
     let run_triangle_area = focused.split(',').any(|name| name == "triangle-area");
     let run_ewa = focused.split(',').any(|name| name == "ewa-coverage");
@@ -707,6 +716,7 @@ fn benchmark_focused(
         && !run_half_edge_flux
         && !run_packed_edge_flux
         && !run_flux_bvh
+        && !run_compact_flux_bvh
         && !run_polygon_flux
         && !run_triangle_area
         && !run_ewa
@@ -729,7 +739,7 @@ fn benchmark_focused(
         && !run_curve_residual
     {
         bail!(
-            "focused benchmark supports coverage-pyramid, ewa-coverage, affine-coverage, triangle-area, edge-flux, half-edge-flux, packed-edge-flux, flux-bvh, polygon-flux, sdf, msdf, signed-displacement-field, covariant-sdf, unit-normal-sdf, spline-area-tree, area-quadtree, exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, spectral-glyph, legendre-glyph, low-rank-integral, half-low-rank-integral, and curve-residual-tree"
+            "focused benchmark supports coverage-pyramid, ewa-coverage, affine-coverage, triangle-area, edge-flux, half-edge-flux, packed-edge-flux, flux-bvh, compact-flux-bvh, polygon-flux, sdf, msdf, signed-displacement-field, covariant-sdf, unit-normal-sdf, spline-area-tree, area-quadtree, exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, spectral-glyph, legendre-glyph, low-rank-integral, half-low-rank-integral, and curve-residual-tree"
         );
     }
     println!("Font: {} ({})", font.summary().family, font_path.display());
@@ -789,6 +799,22 @@ fn benchmark_focused(
         let renderer = FluxBvhRenderer::new(gl.clone(), font, layout)?;
         let build = started.elapsed();
         let result = benchmark(gl, "Flux BVH", || {
+            renderer.render([WIDTH as f32, HEIGHT as f32])
+        });
+        println!(
+            "| {} | {:.3} ms | {:.3} ms | {:.1} KiB | {:.3} ms |",
+            result.name,
+            millis(result.gpu_p50),
+            millis(result.gpu_p95),
+            result.metrics.gpu_bytes as f64 / 1024.0,
+            millis(build)
+        );
+    }
+    if run_compact_flux_bvh {
+        let started = Instant::now();
+        let renderer = CompactFluxBvhRenderer::new(gl.clone(), font, layout)?;
+        let build = started.elapsed();
+        let result = benchmark(gl, "Compact flux BVH", || {
             renderer.render([WIDTH as f32, HEIGHT as f32])
         });
         println!(

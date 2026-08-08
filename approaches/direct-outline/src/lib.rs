@@ -17,7 +17,7 @@ use text_render_core::{
 use ttf_parser::OutlineBuilder;
 
 mod bvh;
-pub use bvh::{BvhOutlineRenderer, FluxBvhRenderer};
+pub use bvh::{BvhOutlineRenderer, CompactFluxBvhRenderer, FluxBvhRenderer};
 mod edge_flux;
 pub use edge_flux::PolygonFluxRenderer;
 pub use edge_flux::{EdgeFluxRenderer, HalfEdgeFluxRenderer, PackedEdgeFluxRenderer};

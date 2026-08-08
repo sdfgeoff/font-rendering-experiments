@@ -12,6 +12,7 @@ use analytic_outline::{OutlineStore, Segment};
 use area_quadtree_renderer::IntegratedAreaTreeRenderer;
 use bitmap_renderer::BitmapRenderer;
 use cell_axial_renderer::CellAxialRenderer;
+use compact_flux_bvh_renderer::CompactFluxBvhRenderer;
 use covariant_sdf_renderer::CovariantSdfRenderer;
 use coverage_pyramid_renderer::CoveragePyramidRenderer;
 use cubic_moment_grid_renderer::CubicMomentGridRenderer;
@@ -277,6 +278,15 @@ fn edge_flux_matches_reference_offscreen() {
         });
         let flux_bvh_mae = alpha_edge_mean_absolute_difference(&flux_bvh_pixels, &reference);
         let flux_bvh_maximum = alpha_maximum_difference(&flux_bvh_pixels, &reference);
+        let compact = CompactFluxBvhRenderer::new(gl.clone(), &font, &layout).unwrap();
+        let compact_pixels = render_and_read(&gl, || {
+            compact.render([WIDTH as f32, HEIGHT as f32]);
+        });
+        assert_eq!(
+            alpha_maximum_difference(&compact_pixels, &flux_bvh_pixels),
+            0,
+            "compact bounds changed flux coverage for {font_name}"
+        );
         let polygon = PolygonFluxRenderer::new(gl.clone(), &font, &layout).unwrap();
         let polygon_pixels = render_and_read(&gl, || {
             polygon.render([WIDTH as f32, HEIGHT as f32]);
@@ -346,6 +356,15 @@ fn edge_flux_matches_reference_offscreen() {
         });
         let flux_bvh_mae = alpha_edge_mean_absolute_difference(&flux_bvh_pixels, &reference);
         let flux_bvh_maximum = alpha_maximum_difference(&flux_bvh_pixels, &reference);
+        let compact = CompactFluxBvhRenderer::new(gl.clone(), &font, &layout).unwrap();
+        let compact_pixels = render_and_read(&gl, || {
+            compact.render([WIDTH as f32, HEIGHT as f32]);
+        });
+        assert_eq!(
+            alpha_maximum_difference(&compact_pixels, &flux_bvh_pixels),
+            0,
+            "compact bounds changed magnified flux coverage"
+        );
         let polygon = PolygonFluxRenderer::new(gl.clone(), &font, &layout).unwrap();
         let polygon_pixels = render_and_read(&gl, || {
             polygon.render([WIDTH as f32, HEIGHT as f32]);
@@ -485,6 +504,21 @@ fn edge_flux_matches_reference_offscreen() {
     assert!(
         flux_bvh_mae < 8.0,
         "rotated flux BVH lost accuracy: {flux_bvh_mae}"
+    );
+    let mut compact = CompactFluxBvhRenderer::new(gl.clone(), &font, &layout).unwrap();
+    Renderer::update_scene(
+        &mut compact,
+        &GlyphScene {
+            glyphs: vec![scene_glyph],
+        },
+    );
+    let compact_pixels = render_and_read(&gl, || {
+        compact.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_eq!(
+        alpha_maximum_difference(&compact_pixels, &flux_bvh_pixels),
+        0,
+        "compact bounds changed rotated flux coverage"
     );
 
     let mut polygon = PolygonFluxRenderer::new(gl.clone(), &font, &layout).unwrap();
@@ -906,6 +940,15 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert_visible_output("flux BVH", &flux_bvh_pixels);
     assert_gpu_timer(&gl, || flux_bvh.render([WIDTH as f32, HEIGHT as f32]));
 
+    let compact_flux_bvh = CompactFluxBvhRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let compact_flux_bvh_pixels = render_and_read(&gl, || {
+        compact_flux_bvh.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("compact flux BVH", &compact_flux_bvh_pixels);
+    assert_gpu_timer(&gl, || {
+        compact_flux_bvh.render([WIDTH as f32, HEIGHT as f32])
+    });
+
     let polygon_flux = PolygonFluxRenderer::new(gl.clone(), &font, &layout).unwrap();
     let polygon_flux_pixels = render_and_read(&gl, || {
         polygon_flux.render([WIDTH as f32, HEIGHT as f32]);
@@ -1017,6 +1060,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         Box::new(half_edge_flux),
         Box::new(packed_edge_flux),
         Box::new(flux_bvh),
+        Box::new(compact_flux_bvh),
         Box::new(polygon_flux),
         Box::new(outline_bvh),
         Box::new(reference),

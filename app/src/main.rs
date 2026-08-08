@@ -12,6 +12,7 @@ use anyhow::{Context as _, Result, bail};
 use area_quadtree_renderer::IntegratedAreaTreeRenderer;
 use bitmap_renderer::BitmapRenderer;
 use cell_axial_renderer::CellAxialRenderer;
+use compact_flux_bvh_renderer::CompactFluxBvhRenderer;
 use covariant_sdf_renderer::CovariantSdfRenderer;
 use coverage_pyramid_renderer::CoveragePyramidRenderer;
 use cubic_moment_grid_renderer::CubicMomentGridRenderer;
@@ -925,6 +926,9 @@ fn approach_summary(id: &str) -> &'static str {
         "flux-bvh" => {
             "Organizes original outline edges into a stackless bounding-volume hierarchy with exact boundary moments. Fragments reject subtrees outside the derivative-defined pixel, consume right-side nodes through summed endpoint flux, and integrate wholly interior nodes from their moments without descending."
         }
+        "compact-flux-bvh" => {
+            "Uses the same analytic hierarchy and full-precision coverage data as Flux BVH, but moves deliberately inflated traversal bounds into RGBA16F. Conservative bound quantization can only cause extra traversal, trading some speed for lower hierarchy memory."
+        }
         "polygon-flux" => {
             "Resolves the TTF nonzero fill into a directed polygon-union boundary, discarding all interior tessellation edges. The edge-flux shader integrates that topology-correct boundary over the derivative-defined pixel without retaining interior triangles."
         }
@@ -1010,6 +1014,7 @@ fn technique_registry() -> Vec<TechniqueEntry> {
     add!("half-edge-flux", HalfEdgeFluxRenderer);
     add!("packed-edge-flux", PackedEdgeFluxRenderer);
     add!("flux-bvh", FluxBvhRenderer);
+    add!("compact-flux-bvh", CompactFluxBvhRenderer);
     add!("polygon-flux", PolygonFluxRenderer);
     add!("exact-strips", ExactAreaStripRenderer);
     add!("reference", ReferenceRenderer);
@@ -1324,7 +1329,7 @@ mod tests {
     #[test]
     fn technique_registry_is_lazy() {
         let registry = technique_registry();
-        assert_eq!(registry.len(), 52);
+        assert_eq!(registry.len(), 53);
         assert_eq!(registry.iter().filter(|entry| entry.visible).count(), 2);
         assert!(registry.iter().all(|entry| entry.renderer.is_none()));
     }

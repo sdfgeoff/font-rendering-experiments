@@ -14,6 +14,7 @@ area-quadtree-renderer = { path = "../approaches/area-quadtree" }
 anyhow.workspace = true
 bitmap-renderer = { path = "../approaches/bitmap" }
 cell-axial-renderer = { path = "../approaches/cell-axial" }
+compact-flux-bvh-renderer = { path = "../approaches/compact-flux-bvh" }
 coverage-pyramid-renderer = { path = "../approaches/coverage-pyramid" }
 covariant-sdf-renderer = { path = "../approaches/covariant-sdf" }
 cubic-sdf-renderer = { path = "../approaches/cubic-sdf" }
