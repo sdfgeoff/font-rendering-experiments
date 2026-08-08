@@ -33,8 +33,8 @@ void add_roots(float p0, float p1, float p2, float edge,
     float a = p0 - 2.0 * p1 + p2;
     float b = 2.0 * (p1 - p0);
     float c = p0 - edge;
-    if (abs(a) < 1.0e-8) {
-        if (abs(b) > 1.0e-8) add_cut(-c / b, cuts, count);
+    if (abs(a) < 1.0e-5) {
+        if (abs(b) > 1.0e-7) add_cut(-c / b, cuts, count);
         return;
     }
     float discriminant = b * b - 4.0 * a * c;

@@ -256,8 +256,59 @@ fn edge_flux_matches_reference_offscreen() {
         let reference = cpu_outline_sampled_scene_glyph(&font, &scene.glyphs[0], 32);
         let mae = alpha_edge_mean_absolute_difference(&pixels, &reference);
         let maximum = alpha_maximum_difference(&pixels, &reference);
-        eprintln!("edge flux {font_name} {sample} 8px CPU32 edge MAE/max: {mae:.3}/{maximum}");
+        let polygon = PolygonFluxRenderer::new(gl.clone(), &font, &layout).unwrap();
+        let polygon_pixels = render_and_read(&gl, || {
+            polygon.render([WIDTH as f32, HEIGHT as f32]);
+        });
+        let polygon_mae = alpha_edge_mean_absolute_difference(&polygon_pixels, &reference);
+        let polygon_maximum = alpha_maximum_difference(&polygon_pixels, &reference);
+        eprintln!(
+            "flux {font_name} {sample} 8px original/polygon CPU32 edge MAE/max: {mae:.3}/{maximum}, {polygon_mae:.3}/{polygon_maximum}"
+        );
         assert!(mae < 60.0, "edge flux failed for {font_name}: {mae}");
+        assert!(
+            polygon_mae < 8.0,
+            "polygon flux failed for {font_name}: {polygon_mae}"
+        );
+    }
+
+    for (font_name, sample, glyph_px, sample_grid) in [
+        ("DejaVuSans.ttf", 'S', 192.0, 16),
+        ("DejaVuSans.ttf", 'S', 768.0, 4),
+    ] {
+        let font = FontData::load(corpus_font(font_name), 0).unwrap();
+        let glyph_id = font.face().glyph_index(sample).unwrap().0;
+        let layout = Layout {
+            glyphs: vec![GlyphInstance {
+                glyph_id,
+                x: 120.25,
+                baseline_y: if glyph_px > 512.0 { 700.0 } else { 300.375 },
+                px: glyph_px,
+            }],
+            ..Layout::default()
+        };
+        let scene = layout_scene(&font, &layout);
+        let reference = cpu_outline_sampled_scene_glyph(&font, &scene.glyphs[0], sample_grid);
+        let renderer = EdgeFluxRenderer::new(gl.clone(), &font, &layout).unwrap();
+        let pixels = render_and_read(&gl, || {
+            renderer.render([WIDTH as f32, HEIGHT as f32]);
+        });
+        let mae = alpha_edge_mean_absolute_difference(&pixels, &reference);
+        let maximum = alpha_maximum_difference(&pixels, &reference);
+        let polygon = PolygonFluxRenderer::new(gl.clone(), &font, &layout).unwrap();
+        let polygon_pixels = render_and_read(&gl, || {
+            polygon.render([WIDTH as f32, HEIGHT as f32]);
+        });
+        let polygon_mae = alpha_edge_mean_absolute_difference(&polygon_pixels, &reference);
+        let polygon_maximum = alpha_maximum_difference(&polygon_pixels, &reference);
+        eprintln!(
+            "flux {font_name} {sample} {glyph_px}px original/polygon CPU{sample_grid} edge MAE/max: {mae:.3}/{maximum}, {polygon_mae:.3}/{polygon_maximum}"
+        );
+        assert!(mae < 10.0, "magnified edge flux failed: {mae}");
+        assert!(
+            polygon_mae < 12.0,
+            "magnified polygon flux failed: {polygon_mae}"
+        );
     }
 
     let font = FontData::load(corpus_font("DejaVuSans.ttf"), 0).unwrap();
@@ -316,6 +367,24 @@ fn edge_flux_matches_reference_offscreen() {
         covered_pixel_count(&reference)
     );
     assert!(mae < 60.0, "rotated edge flux lost accuracy: {mae}");
+
+    let mut polygon = PolygonFluxRenderer::new(gl.clone(), &font, &layout).unwrap();
+    Renderer::update_scene(
+        &mut polygon,
+        &GlyphScene {
+            glyphs: vec![scene_glyph],
+        },
+    );
+    let polygon_pixels = render_and_read(&gl, || {
+        polygon.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    let polygon_mae = alpha_edge_mean_absolute_difference(&polygon_pixels, &reference);
+    let polygon_maximum = alpha_maximum_difference(&polygon_pixels, &reference);
+    eprintln!("rotated polygon flux 32px S CPU32 edge MAE/max: {polygon_mae:.3}/{polygon_maximum}");
+    assert!(
+        polygon_mae < 8.0,
+        "rotated polygon flux lost accuracy: {polygon_mae}"
+    );
 }
 
 #[test]

@@ -185,13 +185,7 @@ pub fn tessellated_boundary_segments(
     let mesh = tessellate_glyph(font, glyph_id)?;
     let mut edges = HashMap::<(u32, u32), (u32, u32)>::new();
     for triangle in mesh.indices[..mesh.fill_index_count as usize].chunks_exact(3) {
-        let mut indices = [triangle[0], triangle[1], triangle[2]];
-        let a = mesh.vertices[indices[0] as usize].position;
-        let b = mesh.vertices[indices[1] as usize].position;
-        let c = mesh.vertices[indices[2] as usize].position;
-        if (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) < 0.0 {
-            indices.swap(1, 2);
-        }
+        let indices = [triangle[0], triangle[1], triangle[2]];
         for (from, to) in [
             (indices[0], indices[1]),
             (indices[1], indices[2]),
@@ -543,5 +537,43 @@ unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
                 ),
             ],
         )
+    }
+}
+
+#[cfg(test)]
+mod boundary_tests {
+    use super::*;
+
+    #[test]
+    fn extracted_boundary_preserves_tessellated_area() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../test-fonts/RubikDirt-Regular.ttf");
+        if !path.is_file() {
+            return;
+        }
+        let font = FontData::load(path, 0).unwrap();
+        let glyph_id = font.face().glyph_index('R').unwrap().0;
+        let mesh = tessellate_glyph(&font, glyph_id).unwrap();
+        let triangle_area: f64 = mesh.indices[..mesh.fill_index_count as usize]
+            .chunks_exact(3)
+            .map(|indices| {
+                let a = mesh.vertices[indices[0] as usize].position;
+                let b = mesh.vertices[indices[1] as usize].position;
+                let c = mesh.vertices[indices[2] as usize].position;
+                0.5 * f64::from(
+                    ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs(),
+                )
+            })
+            .sum();
+        let boundary_area: f64 = tessellated_boundary_segments(&font, glyph_id)
+            .unwrap()
+            .into_iter()
+            .map(|(a, b)| 0.5 * f64::from(a[0] * b[1] - a[1] * b[0]))
+            .sum::<f64>()
+            .abs();
+        assert!(
+            (triangle_area - boundary_area).abs() < triangle_area * 1.0e-4,
+            "boundary {boundary_area} does not preserve triangle area {triangle_area}"
+        );
     }
 }
