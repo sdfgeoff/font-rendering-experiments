@@ -1,11 +1,10 @@
 #version 330 core
 layout(location=0) in vec4 i_bounds;
 layout(location=1) in vec4 i_range;
-layout(location=2) in vec4 i_model0;
-layout(location=3) in vec4 i_model1;
-layout(location=4) in vec4 i_model2;
-layout(location=5) in vec4 i_model3;
-layout(location=6) in vec4 i_color;
+layout(location=2) in vec4 i_model_row0;
+layout(location=3) in vec4 i_model_row1;
+layout(location=4) in vec4 i_model_row2;
+layout(location=5) in vec4 i_color;
 uniform vec2 u_viewport;
 uniform mat4 u_view;
 uniform mat4 u_projection;
@@ -21,7 +20,9 @@ void main() {
     );
     vec2 corner = corners[gl_VertexID];
     vec2 base = mix(i_bounds.xy, i_bounds.zw, corner);
-    mat4 model = mat4(i_model0, i_model1, i_model2, i_model3);
+    mat4 model = transpose(mat4(
+        i_model_row0, i_model_row1, i_model_row2, vec4(0.0, 0.0, 0.0, 1.0)
+    ));
     mat4 mvp = u_projection * u_view * model;
     vec4 clip = mvp * vec4(base, 0.0, 1.0);
     vec4 clip_x = mvp * vec4(base + vec2(1.0, 0.0), 0.0, 1.0);

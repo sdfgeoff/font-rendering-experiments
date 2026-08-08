@@ -176,8 +176,8 @@ not precision-limited at the tested minification scales.
 
 Compact and full Flux BVH produced identical pixels across all four 8 px
 glyphs, 192/768 px magnification, and rotation. On Rubik Dirt it measured
-68.419 ms and 2,617.5 KiB versus 58.846 ms and 2,937.5 KiB for full nodes.
-On DejaVu it measured 8.490 ms and 897.5 KiB versus 8.177 ms and 921.5 KiB.
+69.829 ms and 2,495.0 KiB versus 58.836 ms and 2,815.0 KiB for full nodes.
+On DejaVu it measured 8.497 ms and 775.0 KiB versus 8.175 ms and 799.0 KiB.
 The split saves 320 KiB on the dense font while retaining full-quality edge
 data, but the second texture fetch costs throughput.
 
@@ -191,11 +191,11 @@ transformed node bounds preserve the analytic calculation; subtree acceptance
 changes traversal work, not the coverage model.
 
 After adding six exact boundary moments to each already allocated node, tiny
-Rubik Dirt measured 58.846 ms and 2,937.5 KiB versus 144.988 ms and 1,561.5 KiB
+Rubik Dirt measured 58.836 ms and 2,815.0 KiB versus 144.984 ms and 1,439.0 KiB
 for linear edge iteration: a 58% speedup on the dense decorative outline.
 Wholly interior nodes now contribute their transformed Green-theorem integral
 without descending. The extra tests and traversal lose on simpler workloads:
-DejaVu measured 8.177 ms versus 5.536 ms; the earlier endpoint-only traversal
+DejaVu measured 8.175 ms versus 5.534 ms; the earlier endpoint-only traversal
 also measured 11.223 ms versus 9.095 ms on Dancing Script and 4.624 ms versus
 3.443 ms on IPA Gothic's Latin lorem glyphs. This is a strong dense-outline
 specialist, with the expected hierarchy memory and ordinary-font overhead.
@@ -208,10 +208,10 @@ Dancing Script `g`, 0.659/2 for Rubik Dirt `R`, and 2.692/8 for IPA Gothic
 strong magnification: 4.756/19 at 192 px and 17.713/87 at 768 px, compared with
 0.797/8 and 5.918/32 for full-float edge flux.
 
-On tiny DejaVu it measured 6.023 ms and 860.7 KiB versus 5.539 ms and 870.1
+On tiny DejaVu it measured 6.012 ms and 738.2 KiB versus 5.534 ms and 747.6
 KiB. The instance stream dominates this small active glyph set even after
 removing short-row texture padding. On Rubik Dirt it measured about 151.2 ms
-and 1,033.5 KiB versus 144.5 ms and 1,561.5 KiB. The representation quarters
+and 911.0 KiB versus 144.984 ms and 1,439.0 KiB. The representation quarters
 segment storage, but integer unpacking and six coordinate reconstructions cost
 more than the saved fetch bandwidth on this GPU. It is a useful minimum-VRAM
 option, not the fastest default.
@@ -224,10 +224,10 @@ all four tested fonts: 0.429/2 for DejaVu `S`, 0.062/1 for Dancing Script `g`,
 case changed from 0.235/2 to 0.282/2. At 192 px it changed from 0.797/8 to
 1.127/11, and at 768 px against CPU-4x from 5.918/32 to 6.102/32.
 
-DejaVu tiny text measured 5.541 ms and 863.8 KiB, effectively identical in
-time to full precision at 5.539 ms and 870.1 KiB; the instance stream dominates
+DejaVu tiny text measured 5.534 ms and 741.3 KiB, identical in
+time to full precision at 5.534 ms and 747.6 KiB; the instance stream dominates
 this small active glyph set. Rubik Dirt measured 143.623–144.022 ms and
-1,209.5 KiB versus 144.833 ms and 1,561.5 KiB. Half storage therefore saves
+1,087.0 KiB versus 144.984 ms and 1,439.0 KiB. Half storage therefore saves
 352 KiB and a small amount of bandwidth on the dense font, with very modest
 quality loss at strong magnification.
 
@@ -241,9 +241,9 @@ for Dancing Script `g`, 0.634/2 for Rubik Dirt `R`, and 2.788/7 for IPA Gothic
 it measured 11.019/50 against the deliberately coarse CPU-4x check, exposing
 the finite polygon approximation more than original quadratics.
 
-With its dedicated straight-edge shader, DejaVu tiny text measured 18.546 ms
-and 953.5 KiB, versus 5.546 ms and 873.5 KiB for original-curve flux. On Rubik
-Dirt it measured 106.481 ms and 1,545.5 KiB versus 144.817 ms and 1,561.5 KiB.
+With its dedicated straight-edge shader, DejaVu tiny text measured 18.486 ms
+and 831.0 KiB, versus 5.534 ms and 747.6 KiB for original-curve flux. On Rubik
+Dirt it measured 106.648 ms and 1,423.0 KiB versus 144.984 ms and 1,439.0 KiB.
 The dense polygonal font benefits strongly from resolving curves into lines
 and compiling out the quadratic path. Original quadratics remain the better
 ordinary-font default; the union representation also independently validates
@@ -263,10 +263,12 @@ At 192 px DejaVu measured 0.797/8 against CPU-16x. At 768 px it measured
 reference step, while the analytic result remains smooth. The technique retains
 original quadratics, so it has no finite atlas resolution or tessellation scale.
 
-Three DejaVu tiny-text runs measured **5.538–5.544 ms** median GPU time and
-**873.5 KiB**, versus 7.597–7.601 ms and 889.5 KiB for exact strips. Rubik Dirt
-measured **144.649–144.862 ms** and **1,561.5 KiB**, versus 214.136–216.315 ms
-and 2,585.5 KiB. Build time was about 6 ms for DejaVu and 9 ms for Rubik Dirt.
+The compressed three-row affine instance stream leaves perspective to the
+camera matrix and saves 16 bytes per glyph. DejaVu tiny text measured
+**5.534 ms** median GPU time and **747.6 KiB**, versus 7.607 ms and 889.5 KiB
+for exact strips. Rubik Dirt measured **144.984 ms** and **1,439.0 KiB**, versus
+213.987 ms and 2,585.5 KiB. Build time was about 6 ms for DejaVu and 10 ms for
+Rubik Dirt.
 This is the strongest all-scale analytic performance/accuracy result from the
 current experiments, although very detailed fonts still leave substantial
 per-fragment edge work.

@@ -17,6 +17,8 @@ A scale-appropriate near-linear root threshold is important after mapping into
 pixel coordinates. With that correction, 8 px CPU-32x edge MAE/max measured
 0.429/2 for DejaVu `S`, 0.062/1 for Dancing Script `g`, 0.634/2 for Rubik Dirt
 `R`, and 2.788/7 for IPA Gothic `語`; a rotated 32 px `S` measured 0.235/2.
-Three tiny DejaVu runs measured 5.538–5.544 ms and 873.5 KiB, versus
-7.597–7.601 ms and 889.5 KiB for exact strips. Rubik Dirt measured
-144.649–144.862 ms versus 214.136–216.315 ms for exact strips.
+The per-glyph stream stores the three nontrivial rows of its affine model
+matrix, leaving perspective to the camera projection. Tiny DejaVu measured
+5.534 ms and 747.6 KiB, versus 7.607 ms and 889.5 KiB for exact strips. Rubik
+Dirt measured 144.984 ms and 1,439.0 KiB, versus 213.987 ms and 2,585.5 KiB for
+exact strips.

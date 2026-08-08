@@ -35,8 +35,19 @@ struct GlyphRange {
 struct Instance {
     bounds: [f32; 4],
     range: [f32; 4],
-    model: [f32; 16],
+    model_rows: [f32; 12],
     color: [f32; 4],
+}
+
+fn affine_model_rows(model: [f32; 16]) -> [f32; 12] {
+    debug_assert!(model[3].abs() < 1.0e-6);
+    debug_assert!(model[7].abs() < 1.0e-6);
+    debug_assert!(model[11].abs() < 1.0e-6);
+    debug_assert!((model[15] - 1.0).abs() < 1.0e-6);
+    [
+        model[0], model[4], model[8], model[12], model[1], model[5], model[9], model[13], model[2],
+        model[6], model[10], model[14],
+    ]
 }
 
 fn segment_bounds(segment: Segment) -> [f32; 4] {
@@ -178,7 +189,7 @@ impl BvhOutlineRenderer {
             let bounds_texture = gl.create_texture().map_err(anyhow::Error::msg)?;
             gl.bind_vertex_array(Some(vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-            for location in 0..7 {
+            for location in 0..6 {
                 gl.enable_vertex_attrib_array(location);
                 gl.vertex_attrib_pointer_f32(
                     location,
@@ -271,7 +282,7 @@ impl BvhOutlineRenderer {
             self.instances.push(Instance {
                 bounds: range.bounds.map(f32::from),
                 range: [range.start as f32, range.end as f32, 0.0, 0.0],
-                model: glyph.model,
+                model_rows: affine_model_rows(glyph.model),
                 color: glyph.color,
             });
         }
