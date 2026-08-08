@@ -116,20 +116,6 @@ fn cpu_supersampling_reference_converges() {
 }
 
 #[test]
-fn msdf_corner_quality_offscreen() {
-    let font = FontData::load(corpus_font("DejaVuSans.ttf"), 0).unwrap();
-    let (gl, _current_context, _surface) = create_offscreen_context();
-    unsafe {
-        gl.viewport(0, 0, WIDTH as i32, HEIGHT as i32);
-        gl.clear_color(0.0, 0.0, 0.0, 0.0);
-        gl.enable(glow::BLEND);
-        gl.blend_equation(glow::FUNC_ADD);
-        gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
-    }
-    validate_msdf_quality(&gl, &font);
-}
-
-#[test]
 fn all_renderers_produce_valid_pixels_offscreen() {
     let Some(font_path) = find_test_font() else {
         eprintln!("skipping off-screen render: no system test font found");
@@ -941,6 +927,9 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     validate_complex_cjk_ttf(&gl);
     validate_rough_decorative_ttf(&gl);
     validate_styled_font_lod(&gl);
+    let msdf_font = FontData::load(corpus_font("DejaVuSans.ttf"), 0).unwrap();
+    validate_msdf_quality(&gl, &msdf_font);
+    validate_msdf_complex_quality(&gl);
 }
 
 fn validate_exact_strip_area(gl: &Arc<glow::Context>) {
@@ -2472,6 +2461,49 @@ fn validate_msdf_quality(gl: &Arc<glow::Context>, font: &FontData) {
         scalar_totals[2],
         msdf_totals[2]
     );
+}
+
+fn validate_msdf_complex_quality(gl: &Arc<glow::Context>) {
+    for (font_name, sample) in [
+        ("DancingScript[wght].ttf", 'g'),
+        ("UnifrakturCook-Bold.ttf", 'W'),
+        ("RubikDirt-Regular.ttf", 'R'),
+        ("ipag.ttf", '語'),
+    ] {
+        let font = FontData::load(corpus_font(font_name), 0).unwrap();
+        let glyph_id = font.face().glyph_index(sample).unwrap().0;
+        for glyph_px in [8.0_f32, 192.0] {
+            let layout = Layout {
+                glyphs: vec![GlyphInstance {
+                    glyph_id,
+                    x: 80.25,
+                    baseline_y: 360.375,
+                    px: glyph_px,
+                }],
+                ..Layout::default()
+            };
+            let reference = gpu_reference(gl, &font, &layout);
+            let scalar = SdfRenderer::new(gl.clone(), &font, &layout).unwrap();
+            let scalar_pixels = render_and_read(gl, || {
+                scalar.render([WIDTH as f32, HEIGHT as f32]);
+            });
+            let multi = MsdfRenderer::new(gl.clone(), &font, &layout).unwrap();
+            let multi_pixels = render_and_read(gl, || {
+                multi.render([WIDTH as f32, HEIGHT as f32]);
+            });
+            let scalar_mean = alpha_edge_mean_absolute_difference(&scalar_pixels, &reference);
+            let multi_mean = alpha_edge_mean_absolute_difference(&multi_pixels, &reference);
+            let scalar_max = alpha_maximum_difference(&scalar_pixels, &reference);
+            let multi_max = alpha_maximum_difference(&multi_pixels, &reference);
+            eprintln!(
+                "MSDF {font_name} {sample} {glyph_px}px scalar/multi edge MAE and max: {scalar_mean:.3}/{multi_mean:.3}, {scalar_max}/{multi_max}"
+            );
+            assert!(
+                multi_mean < 112.0,
+                "MSDF complex-font reconstruction failed for {font_name} at {glyph_px}px"
+            );
+        }
+    }
 }
 
 fn validate_complex_cjk_ttf(gl: &Arc<glow::Context>) {

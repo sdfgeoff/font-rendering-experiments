@@ -589,6 +589,7 @@ fn benchmark_focused(
     let run_area_tree = focused.split(',').any(|name| name == "area-quadtree");
     let run_spline = focused.split(',').any(|name| name == "spline-area-tree");
     let run_msdf = focused.split(',').any(|name| name == "msdf");
+    let run_sdf = focused.split(',').any(|name| name == "sdf");
     let run_interval = focused.split(',').any(|name| name == "interval-strips");
     let run_full_moment = focused.split(',').any(|name| name == "full-moment-grid");
     let run_cubic_moment = focused.split(',').any(|name| name == "cubic-moment-grid");
@@ -603,6 +604,7 @@ fn benchmark_focused(
         && !run_area_tree
         && !run_spline
         && !run_msdf
+        && !run_sdf
         && !run_interval
         && !run_full_moment
         && !run_cubic_moment
@@ -613,13 +615,29 @@ fn benchmark_focused(
         && !run_curve_residual
     {
         bail!(
-            "focused benchmark supports msdf, spline-area-tree, area-quadtree, exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, spectral-glyph, legendre-glyph, low-rank-integral, half-low-rank-integral, and curve-residual-tree"
+            "focused benchmark supports sdf, msdf, spline-area-tree, area-quadtree, exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, spectral-glyph, legendre-glyph, low-rank-integral, half-low-rank-integral, and curve-residual-tree"
         );
     }
     println!("Font: {} ({})", font.summary().family, font_path.display());
     println!("GPU: {gl_description}");
     println!("| Renderer | GPU p50 | GPU p95 | VRAM | Build |");
     println!("|---|---:|---:|---:|---:|");
+    if run_sdf {
+        let started = Instant::now();
+        let renderer = SdfRenderer::new(gl.clone(), font, layout)?;
+        let build = started.elapsed();
+        let result = benchmark(gl, "SDF atlas", || {
+            renderer.render([WIDTH as f32, HEIGHT as f32])
+        });
+        println!(
+            "| {} | {:.3} ms | {:.3} ms | {:.1} KiB | {:.3} ms |",
+            result.name,
+            millis(result.gpu_p50),
+            millis(result.gpu_p95),
+            result.metrics.gpu_bytes as f64 / 1024.0,
+            millis(build)
+        );
+    }
     if run_msdf {
         let started = Instant::now();
         let renderer = MsdfRenderer::new(gl.clone(), font, layout)?;

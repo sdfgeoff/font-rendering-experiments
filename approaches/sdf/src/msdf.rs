@@ -25,6 +25,9 @@ const MAGENTA: u8 = 0b101;
 const YELLOW: u8 = 0b011;
 const WHITE: u8 = 0b111;
 const CORNER_COSINE: f64 = 0.875;
+const MAX_COLOURED_CORNERS: usize = 16;
+const MAX_COLOURED_SEGMENTS: usize = 16;
+const MAX_COLOURED_CONTOURS: usize = 4;
 
 #[derive(Clone, Copy)]
 struct AtlasGlyph {
@@ -136,6 +139,7 @@ fn make_msdf(segments: &[Segment], bounds: [f32; 4], units_per_em: f32) -> Field
     let width = (right - left) as usize;
     let height = (top - bottom) as usize;
     let masks = edge_masks(segments);
+    let scalar_encoding = masks.iter().all(|&mask| mask == WHITE);
     let orientation = outline_orientation(segments);
     let design_segments: Vec<_> = segments
         .iter()
@@ -181,6 +185,18 @@ fn make_msdf(segments: &[Segment], bounds: [f32; 4], units_per_em: f32) -> Field
                 event_index += 1;
             }
             let expected_sign = if winding == 0 { -1.0 } else { 1.0 };
+            if scalar_encoding {
+                let distance = grid
+                    .candidates(point)
+                    .iter()
+                    .map(|&index| oriented_distance(point, design_segments[index]).abs())
+                    .fold(SPREAD as f64, f64::min)
+                    .clamp(0.0, SPREAD as f64)
+                    * expected_sign;
+                let encoded = (0.5 + distance as f32 / (2.0 * SPREAD as f32)).clamp(0.0, 1.0);
+                pixels.push([encoded; 3]);
+                continue;
+            }
             let mut distances = [expected_sign * SPREAD as f64; 3];
             for &index in grid.candidates(point) {
                 let segment = design_segments[index];
@@ -358,18 +374,38 @@ fn tangent(segment: Segment, at_end: bool) -> [f64; 2] {
 
 fn edge_masks(segments: &[Segment]) -> Vec<u8> {
     let mut masks = vec![WHITE; segments.len()];
-    for range in contour_ranges(segments) {
+    // Three channels cannot keep densely interleaved decorative edges
+    // independent across a twelve-texel range. All-channel encoding reduces
+    // to the robust scalar field while retaining the same atlas and shader.
+    let contours: Vec<_> = contour_ranges(segments)
+        .into_iter()
+        .map(|range| {
+            let count = range.len();
+            let corners = (0..count)
+                .filter(|&local| {
+                    let previous = range.start + (local + count - 1) % count;
+                    let current = range.start + local;
+                    dot(
+                        tangent(segments[previous], true),
+                        tangent(segments[current], false),
+                    ) < CORNER_COSINE
+                })
+                .collect::<Vec<_>>();
+            (range, corners)
+        })
+        .collect();
+    if contours.len() > MAX_COLOURED_CONTOURS
+        || segments.len() > MAX_COLOURED_SEGMENTS
+        || contours
+            .iter()
+            .map(|(_, corners)| corners.len())
+            .sum::<usize>()
+            > MAX_COLOURED_CORNERS
+    {
+        return masks;
+    }
+    for (range, corners) in contours {
         let count = range.len();
-        let corners: Vec<_> = (0..count)
-            .filter(|&local| {
-                let previous = range.start + (local + count - 1) % count;
-                let current = range.start + local;
-                dot(
-                    tangent(segments[previous], true),
-                    tangent(segments[current], false),
-                ) < CORNER_COSINE
-            })
-            .collect();
         if corners.len() < 2 {
             continue;
         }
@@ -669,6 +705,19 @@ mod tests {
             Segment::quadratic([-1.0, 0.0], [-1.0, -k], [0.0, -1.0]),
             Segment::quadratic([0.0, -1.0], [k, -1.0], [1.0, 0.0]),
         ];
+        assert!(edge_masks(&segments).iter().all(|&mask| mask == WHITE));
+    }
+
+    #[test]
+    fn dense_outline_uses_conservative_all_channel_encoding() {
+        let count = MAX_COLOURED_SEGMENTS + 1;
+        let segments = (0..count)
+            .map(|index| {
+                let angle0 = std::f32::consts::TAU * index as f32 / count as f32;
+                let angle1 = std::f32::consts::TAU * (index + 1) as f32 / count as f32;
+                Segment::line([angle0.cos(), angle0.sin()], [angle1.cos(), angle1.sin()])
+            })
+            .collect::<Vec<_>>();
         assert!(edge_masks(&segments).iter().all(|&mask| mask == WHITE));
     }
 

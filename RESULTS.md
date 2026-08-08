@@ -158,6 +158,23 @@ not precision-limited at the tested minification scales.
 36. **Curve-residual area tree:** stores exact area in a sparse quadtree, but retains original scanline strips at boundary leaves. Whole nodes answer coarse footprints while small boundary footprints fall through to exact curve integration.
 37. **Legendre glyph:** integrates original line and quadratic contours directly into a 171-mode total-degree triangular shifted-Legendre basis using Green's theorem. Fifty `RGBA16F` texels store each glyph; closed-form basis antiderivatives evaluate average energy over the derivative-derived pixel box.
 38. **Spline area tree:** treats exact sparse dyadic cell averages as compact linear B-spline coefficients. The shader integrates every overlapping tent over the derivative-sized pixel box at two adjacent scales.
+39. **Multi-channel SDF:** colours smooth outline spans cyan, magenta, and yellow, stores exact line/quadratic distances in `RGB8`, and reconstructs the boundary from the median. Dense decorative and CJK outlines use conservative all-channel scalar encoding to avoid colour collisions.
+
+### Multi-channel SDF experiment
+
+Repeated 40-frame focused runs show that MSDF costs modestly more than the
+scalar `R16F` SDF. On DejaVu Sans, median GPU time was 0.188 ms versus
+0.155 ms, atlas memory was 1,625.5 KiB versus 1,369.5 KiB, and builds were
+about 45 ms for both. On Rubik Dirt the medians were 0.210 ms versus 0.179 ms,
+while atlas construction rose to about 307 ms from 239 ms.
+
+At 384 px, MSDF reduced the worst reference difference for `A` from 255 to
+139 alpha levels and for `M` from 255 to 151. Mean edge error was slightly
+worse: the aggregate for `A/M/S` was 68.457 versus 56.515. The rough Rubik
+Dirt `R` is a negative case: even conservative scalar encoding in `RGB8`
+measured 105.073 mean edge error at 192 px versus 54.236 for scalar `R16F`.
+MSDF is therefore useful for ordinary sharp corners, not a universal
+replacement for a higher-precision scalar field on dense artistic outlines.
 
 ## Large-text benchmark
 
