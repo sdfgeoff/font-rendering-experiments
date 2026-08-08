@@ -20,6 +20,9 @@ use text_render_core::{
 };
 use ttf_parser::OutlineBuilder;
 
+mod triangle_area;
+pub use triangle_area::TriangleAreaRenderer;
+
 const TESSELLATION_TOLERANCE: f32 = 0.25;
 
 enum PathCommand {
