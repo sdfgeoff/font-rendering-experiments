@@ -1151,6 +1151,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "half-edge-flux-renderer"
+version = "0.1.0"
+dependencies = [
+ "direct-outline-renderer",
+]
+
+[[package]]
 name = "half-low-rank-integral-renderer"
 version = "0.1.0"
 dependencies = [
@@ -2863,6 +2870,7 @@ dependencies = [
  "glutin",
  "glutin-winit",
  "gradient-sdf-renderer",
+ "half-edge-flux-renderer",
  "half-low-rank-integral-renderer",
  "hybrid-renderer",
  "implicit-quadratic-renderer",

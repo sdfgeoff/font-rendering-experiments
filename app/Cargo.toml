@@ -25,6 +25,7 @@ edge-flux-renderer = { path = "../approaches/edge-flux" }
 exact-strip-renderer = { path = "../approaches/exact-strips" }
 ewa-coverage-renderer = { path = "../approaches/ewa-coverage" }
 full-moment-grid-renderer = { path = "../approaches/full-moment-grid" }
+half-edge-flux-renderer = { path = "../approaches/half-edge-flux" }
 eframe = { version = "0.35", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 egui_glow = "0.35"
 glow.workspace = true

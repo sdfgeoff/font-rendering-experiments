@@ -48,11 +48,12 @@ pub struct EdgeFluxRenderer {
     prepare_micros: u128,
     timer: Mutex<GpuTimer>,
     polygon_union: bool,
+    half_precision: bool,
 }
 
 impl EdgeFluxRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
-        Self::new_variant(gl, font, layout, false)
+        Self::new_variant(gl, font, layout, false, false)
     }
 
     fn new_variant(
@@ -60,6 +61,7 @@ impl EdgeFluxRenderer {
         font: &FontData,
         layout: &Layout,
         polygon_union: bool,
+        half_precision: bool,
     ) -> Result<Self> {
         let (program, vao, instance_buffer, segment_texture) = unsafe {
             let program = create_program(&gl, polygon_union)?;
@@ -96,6 +98,7 @@ impl EdgeFluxRenderer {
         let mut renderer = Self {
             timer: Mutex::new(GpuTimer::new(gl.clone())),
             polygon_union,
+            half_precision,
             gl,
             program,
             vao,
@@ -201,7 +204,11 @@ impl EdgeFluxRenderer {
             self.gl.tex_image_2d(
                 glow::TEXTURE_2D,
                 0,
-                glow::RGBA32F as i32,
+                if self.half_precision {
+                    glow::RGBA16F as i32
+                } else {
+                    glow::RGBA32F as i32
+                },
                 TEXTURE_WIDTH as i32,
                 height as i32,
                 0,
@@ -212,8 +219,17 @@ impl EdgeFluxRenderer {
         }
         self.ledger.set(
             ResourceKind::Texture,
-            "edge flux segments",
-            texels.len() * size_of::<[f32; 4]>(),
+            if self.half_precision {
+                "half edge flux segments"
+            } else {
+                "edge flux segments"
+            },
+            texels.len()
+                * if self.half_precision {
+                    size_of::<[u16; 4]>()
+                } else {
+                    size_of::<[f32; 4]>()
+                },
         );
         Ok(())
     }
@@ -312,7 +328,7 @@ pub struct PolygonFluxRenderer {
 impl PolygonFluxRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
         Ok(Self {
-            inner: EdgeFluxRenderer::new_variant(gl, font, layout, true)?,
+            inner: EdgeFluxRenderer::new_variant(gl, font, layout, true, false)?,
         })
     }
 
@@ -342,6 +358,58 @@ impl PolygonFluxRenderer {
 
     pub fn gpu_bytes(&self) -> usize {
         self.inner.gpu_bytes()
+    }
+}
+
+pub struct HalfEdgeFluxRenderer {
+    inner: EdgeFluxRenderer,
+}
+
+impl HalfEdgeFluxRenderer {
+    pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Ok(Self {
+            inner: EdgeFluxRenderer::new_variant(gl, font, layout, false, true)?,
+        })
+    }
+
+    pub fn info() -> RendererInfo {
+        RendererInfo {
+            name: "Half edge flux",
+            description: "Analytic original-edge flux with a half-precision segment texture",
+            resolution_independent: true,
+        }
+    }
+
+    pub fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        self.inner.prepare(font, layout)
+    }
+
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        self.inner.update_scene(scene);
+    }
+
+    pub fn render(&self, viewport_points: [f32; 2]) -> FrameMetrics {
+        self.inner.render(viewport_points)
+    }
+
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
+        self.inner.render_frame(frame)
+    }
+
+    pub fn gpu_bytes(&self) -> usize {
+        self.inner.gpu_bytes()
+    }
+}
+
+impl Renderer for HalfEdgeFluxRenderer {
+    fn info(&self) -> RendererInfo {
+        Self::info()
+    }
+    fn update_scene(&mut self, scene: &GlyphScene) {
+        Self::update_scene(self, scene);
+    }
+    fn render(&mut self, frame: RenderFrame) -> FrameMetrics {
+        self.render_frame(frame)
     }
 }
 

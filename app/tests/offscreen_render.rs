@@ -33,6 +33,7 @@ use glutin::{
 };
 use glutin_winit::DisplayBuilder;
 use gradient_sdf_renderer::GradientSdfRenderer;
+use half_edge_flux_renderer::HalfEdgeFluxRenderer;
 use half_low_rank_integral_renderer::HalfLowRankIntegralRenderer;
 use hybrid_renderer::HybridRenderer;
 use implicit_quadratic_renderer::ImplicitQuadraticRenderer;
@@ -256,6 +257,12 @@ fn edge_flux_matches_reference_offscreen() {
         let reference = cpu_outline_sampled_scene_glyph(&font, &scene.glyphs[0], 32);
         let mae = alpha_edge_mean_absolute_difference(&pixels, &reference);
         let maximum = alpha_maximum_difference(&pixels, &reference);
+        let half = HalfEdgeFluxRenderer::new(gl.clone(), &font, &layout).unwrap();
+        let half_pixels = render_and_read(&gl, || {
+            half.render([WIDTH as f32, HEIGHT as f32]);
+        });
+        let half_mae = alpha_edge_mean_absolute_difference(&half_pixels, &reference);
+        let half_maximum = alpha_maximum_difference(&half_pixels, &reference);
         let polygon = PolygonFluxRenderer::new(gl.clone(), &font, &layout).unwrap();
         let polygon_pixels = render_and_read(&gl, || {
             polygon.render([WIDTH as f32, HEIGHT as f32]);
@@ -263,9 +270,13 @@ fn edge_flux_matches_reference_offscreen() {
         let polygon_mae = alpha_edge_mean_absolute_difference(&polygon_pixels, &reference);
         let polygon_maximum = alpha_maximum_difference(&polygon_pixels, &reference);
         eprintln!(
-            "flux {font_name} {sample} 8px original/polygon CPU32 edge MAE/max: {mae:.3}/{maximum}, {polygon_mae:.3}/{polygon_maximum}"
+            "flux {font_name} {sample} 8px original/half/polygon CPU32 edge MAE/max: {mae:.3}/{maximum}, {half_mae:.3}/{half_maximum}, {polygon_mae:.3}/{polygon_maximum}"
         );
         assert!(mae < 60.0, "edge flux failed for {font_name}: {mae}");
+        assert!(
+            half_mae < 8.0,
+            "half edge flux failed for {font_name}: {half_mae}"
+        );
         assert!(
             polygon_mae < 8.0,
             "polygon flux failed for {font_name}: {polygon_mae}"
@@ -367,6 +378,24 @@ fn edge_flux_matches_reference_offscreen() {
         covered_pixel_count(&reference)
     );
     assert!(mae < 60.0, "rotated edge flux lost accuracy: {mae}");
+
+    let mut half = HalfEdgeFluxRenderer::new(gl.clone(), &font, &layout).unwrap();
+    Renderer::update_scene(
+        &mut half,
+        &GlyphScene {
+            glyphs: vec![scene_glyph],
+        },
+    );
+    let half_pixels = render_and_read(&gl, || {
+        half.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    let half_mae = alpha_edge_mean_absolute_difference(&half_pixels, &reference);
+    let half_maximum = alpha_maximum_difference(&half_pixels, &reference);
+    eprintln!("rotated half edge flux 32px S CPU32 edge MAE/max: {half_mae:.3}/{half_maximum}");
+    assert!(
+        half_mae < 8.0,
+        "rotated half edge flux lost accuracy: {half_mae}"
+    );
 
     let mut polygon = PolygonFluxRenderer::new(gl.clone(), &font, &layout).unwrap();
     Renderer::update_scene(
@@ -764,6 +793,13 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert_visible_output("edge flux integration", &edge_flux_pixels);
     assert_gpu_timer(&gl, || edge_flux.render([WIDTH as f32, HEIGHT as f32]));
 
+    let half_edge_flux = HalfEdgeFluxRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let half_edge_flux_pixels = render_and_read(&gl, || {
+        half_edge_flux.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("half edge flux", &half_edge_flux_pixels);
+    assert_gpu_timer(&gl, || half_edge_flux.render([WIDTH as f32, HEIGHT as f32]));
+
     let polygon_flux = PolygonFluxRenderer::new(gl.clone(), &font, &layout).unwrap();
     let polygon_flux_pixels = render_and_read(&gl, || {
         polygon_flux.render([WIDTH as f32, HEIGHT as f32]);
@@ -872,6 +908,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         Box::new(implicit_quadrature),
         Box::new(direct),
         Box::new(edge_flux),
+        Box::new(half_edge_flux),
         Box::new(polygon_flux),
         Box::new(outline_bvh),
         Box::new(reference),
