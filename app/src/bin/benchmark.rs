@@ -210,6 +210,15 @@ fn main() -> Result<()> {
     let edge_flux = EdgeFluxRenderer::new(gl.clone(), &font, &layout)?;
     let edge_flux_build = started.elapsed();
     let started = Instant::now();
+    let half_edge_flux = HalfEdgeFluxRenderer::new(gl.clone(), &font, &layout)?;
+    let half_edge_flux_build = started.elapsed();
+    let started = Instant::now();
+    let packed_edge_flux = PackedEdgeFluxRenderer::new(gl.clone(), &font, &layout)?;
+    let packed_edge_flux_build = started.elapsed();
+    let started = Instant::now();
+    let flux_bvh = FluxBvhRenderer::new(gl.clone(), &font, &layout)?;
+    let flux_bvh_build = started.elapsed();
+    let started = Instant::now();
     let polygon_flux = PolygonFluxRenderer::new(gl.clone(), &font, &layout)?;
     let polygon_flux_build = started.elapsed();
     let started = Instant::now();
@@ -403,6 +412,15 @@ fn main() -> Result<()> {
         benchmark(&gl, "Edge flux integration", || {
             edge_flux.render([WIDTH as f32, HEIGHT as f32])
         }),
+        benchmark(&gl, "Half edge flux", || {
+            half_edge_flux.render([WIDTH as f32, HEIGHT as f32])
+        }),
+        benchmark(&gl, "Packed edge flux", || {
+            packed_edge_flux.render([WIDTH as f32, HEIGHT as f32])
+        }),
+        benchmark(&gl, "Flux BVH", || {
+            flux_bvh.render([WIDTH as f32, HEIGHT as f32])
+        }),
         benchmark(&gl, "Polygon-union flux", || {
             polygon_flux.render([WIDTH as f32, HEIGHT as f32])
         }),
@@ -524,6 +542,9 @@ fn main() -> Result<()> {
         ("Implicit quadrature", implicit_quadrature_build),
         ("Direct outline", direct_build),
         ("Edge flux integration", edge_flux_build),
+        ("Half edge flux", half_edge_flux_build),
+        ("Packed edge flux", packed_edge_flux_build),
+        ("Flux BVH", flux_bvh_build),
         ("Polygon-union flux", polygon_flux_build),
         ("8×8 outline reference", reference_build),
         ("Outline BVH", outline_bvh_build),
