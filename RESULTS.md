@@ -176,8 +176,8 @@ not precision-limited at the tested minification scales.
 
 Compact and full Flux BVH produced identical pixels across all four 8 px
 glyphs, 192/768 px magnification, and rotation. On Rubik Dirt it measured
-70.472 ms and 2,617.5 KiB versus 60.645 ms and 2,937.5 KiB for full nodes.
-On DejaVu it measured 8.649 ms and 897.5 KiB versus 8.310 ms and 921.5 KiB.
+68.419 ms and 2,617.5 KiB versus 58.846 ms and 2,937.5 KiB for full nodes.
+On DejaVu it measured 8.490 ms and 897.5 KiB versus 8.177 ms and 921.5 KiB.
 The split saves 320 KiB on the dense font while retaining full-quality edge
 data, but the second texture fetch costs throughput.
 
@@ -191,11 +191,11 @@ transformed node bounds preserve the analytic calculation; subtree acceptance
 changes traversal work, not the coverage model.
 
 After adding six exact boundary moments to each already allocated node, tiny
-Rubik Dirt measured 60.576 ms and 2,937.5 KiB versus 144.988 ms and 1,561.5 KiB
+Rubik Dirt measured 58.846 ms and 2,937.5 KiB versus 144.988 ms and 1,561.5 KiB
 for linear edge iteration: a 58% speedup on the dense decorative outline.
 Wholly interior nodes now contribute their transformed Green-theorem integral
 without descending. The extra tests and traversal lose on simpler workloads:
-DejaVu measured 8.312 ms versus 5.536 ms; the earlier endpoint-only traversal
+DejaVu measured 8.177 ms versus 5.536 ms; the earlier endpoint-only traversal
 also measured 11.223 ms versus 9.095 ms on Dancing Script and 4.624 ms versus
 3.443 ms on IPA Gothic's Latin lorem glyphs. This is a strong dense-outline
 specialist, with the expected hierarchy memory and ordinary-font overhead.

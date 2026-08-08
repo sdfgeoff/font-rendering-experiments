@@ -185,12 +185,17 @@ void main() {
         vec4 middle = load_texel(base + 1);
         vec4 tail = load_texel(base + 2);
 #endif
-        vec2 c0 = pixel_position(bounds.xy, dx, dy, inverse_determinant);
-        vec2 c1 = pixel_position(bounds.zy, dx, dy, inverse_determinant);
-        vec2 c2 = pixel_position(bounds.zw, dx, dy, inverse_determinant);
-        vec2 c3 = pixel_position(bounds.xw, dx, dy, inverse_determinant);
-        vec2 low = min(min(c0, c1), min(c2, c3));
-        vec2 high = max(max(c0, c1), max(c2, c3));
+        vec2 bounds_center = 0.5 * (bounds.xy + bounds.zw);
+        vec2 bounds_extent = 0.5 * (bounds.zw - bounds.xy);
+        vec2 pixel_center = pixel_position(
+            bounds_center, dx, dy, inverse_determinant
+        );
+        vec2 pixel_extent = vec2(
+            abs(transform_a) * bounds_extent.x + abs(transform_b) * bounds_extent.y,
+            abs(transform_d) * bounds_extent.x + abs(transform_e) * bounds_extent.y
+        );
+        vec2 low = pixel_center - pixel_extent;
+        vec2 high = pixel_center + pixel_extent;
         int escape = int(tail.z + 0.5);
         if (high.y <= -0.5 || low.y >= 0.5 || high.x <= -0.5) {
             node = escape;
