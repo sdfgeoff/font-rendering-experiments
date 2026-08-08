@@ -19,6 +19,7 @@ use cubic_sdf_renderer::CubicSdfRenderer;
 use curvature_sdf_renderer::CurvatureSdfRenderer;
 use curve_residual_tree_renderer::CurveResidualTreeRenderer;
 use direct_outline_renderer::DirectOutlineRenderer;
+use edge_flux_renderer::EdgeFluxRenderer;
 use ewa_coverage_renderer::EwaCoverageRenderer;
 use exact_strip_renderer::ExactAreaStripRenderer;
 use fontdue::{Font as CpuFont, FontSettings};
@@ -592,6 +593,13 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert_visible_output("direct outline", &direct_pixels);
     assert_gpu_timer(&gl, || direct.render([WIDTH as f32, HEIGHT as f32]));
 
+    let edge_flux = EdgeFluxRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let edge_flux_pixels = render_and_read(&gl, || {
+        edge_flux.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("edge flux integration", &edge_flux_pixels);
+    assert_gpu_timer(&gl, || edge_flux.render([WIDTH as f32, HEIGHT as f32]));
+
     let outline_bvh = BvhOutlineRenderer::new(gl.clone(), &font, &layout).unwrap();
     let outline_bvh_pixels = render_and_read(&gl, || {
         outline_bvh.render([WIDTH as f32, HEIGHT as f32]);
@@ -692,6 +700,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         Box::new(implicit),
         Box::new(implicit_quadrature),
         Box::new(direct),
+        Box::new(edge_flux),
         Box::new(outline_bvh),
         Box::new(reference),
         Box::new(exact_strips),

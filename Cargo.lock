@@ -620,6 +620,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "edge-flux-renderer"
+version = "0.1.0"
+dependencies = [
+ "direct-outline-renderer",
+]
+
+[[package]]
 name = "eframe"
 version = "0.35.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2836,6 +2843,7 @@ dependencies = [
  "curvature-sdf-renderer",
  "curve-residual-tree-renderer",
  "direct-outline-renderer",
+ "edge-flux-renderer",
  "eframe",
  "egui_glow",
  "ewa-coverage-renderer",

@@ -21,6 +21,7 @@ cubic-moment-grid-renderer = { path = "../approaches/cubic-moment-grid" }
 curvature-sdf-renderer = { path = "../approaches/curvature-sdf" }
 curve-residual-tree-renderer = { path = "../approaches/curve-residual-tree" }
 direct-outline-renderer = { path = "../approaches/direct-outline" }
+edge-flux-renderer = { path = "../approaches/edge-flux" }
 exact-strip-renderer = { path = "../approaches/exact-strips" }
 ewa-coverage-renderer = { path = "../approaches/ewa-coverage" }
 full-moment-grid-renderer = { path = "../approaches/full-moment-grid" }

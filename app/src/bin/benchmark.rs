@@ -20,6 +20,7 @@ use cubic_sdf_renderer::CubicSdfRenderer;
 use curvature_sdf_renderer::CurvatureSdfRenderer;
 use curve_residual_tree_renderer::CurveResidualTreeRenderer;
 use direct_outline_renderer::DirectOutlineRenderer;
+use edge_flux_renderer::EdgeFluxRenderer;
 use ewa_coverage_renderer::EwaCoverageRenderer;
 use exact_strip_renderer::ExactAreaStripRenderer;
 use full_moment_grid_renderer::FullMomentGridRenderer;
@@ -201,6 +202,9 @@ fn main() -> Result<()> {
     let started = Instant::now();
     let direct = DirectOutlineRenderer::new(gl.clone(), &font, &layout)?;
     let direct_build = started.elapsed();
+    let started = Instant::now();
+    let edge_flux = EdgeFluxRenderer::new(gl.clone(), &font, &layout)?;
+    let edge_flux_build = started.elapsed();
     let started = Instant::now();
     let reference = ReferenceRenderer::new(gl.clone(), &font, &layout)?;
     let reference_build = started.elapsed();
@@ -389,6 +393,9 @@ fn main() -> Result<()> {
         benchmark(&gl, "Direct outline", || {
             direct.render([WIDTH as f32, HEIGHT as f32])
         }),
+        benchmark(&gl, "Edge flux integration", || {
+            edge_flux.render([WIDTH as f32, HEIGHT as f32])
+        }),
         benchmark_n(&gl, "8×8 outline reference", 1, 3, || {
             reference.render([WIDTH as f32, HEIGHT as f32])
         }),
@@ -506,6 +513,7 @@ fn main() -> Result<()> {
         ("Implicit quadratics", implicit_build),
         ("Implicit quadrature", implicit_quadrature_build),
         ("Direct outline", direct_build),
+        ("Edge flux integration", edge_flux_build),
         ("8×8 outline reference", reference_build),
         ("Outline BVH", outline_bvh_build),
         ("Scanline strips", scanline_strips_build),
@@ -634,6 +642,7 @@ fn benchmark_focused(
     focused: &str,
 ) -> Result<()> {
     let run_exact = focused.split(',').any(|name| name == "exact-strips");
+    let run_edge_flux = focused.split(',').any(|name| name == "edge-flux");
     let run_triangle_area = focused.split(',').any(|name| name == "triangle-area");
     let run_ewa = focused.split(',').any(|name| name == "ewa-coverage");
     let run_affine = focused.split(',').any(|name| name == "affine-coverage");
@@ -658,6 +667,7 @@ fn benchmark_focused(
         .any(|name| name == "half-low-rank-integral");
     let run_curve_residual = focused.split(',').any(|name| name == "curve-residual-tree");
     if !run_exact
+        && !run_edge_flux
         && !run_triangle_area
         && !run_ewa
         && !run_affine
@@ -679,13 +689,29 @@ fn benchmark_focused(
         && !run_curve_residual
     {
         bail!(
-            "focused benchmark supports coverage-pyramid, ewa-coverage, affine-coverage, triangle-area, sdf, msdf, signed-displacement-field, covariant-sdf, unit-normal-sdf, spline-area-tree, area-quadtree, exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, spectral-glyph, legendre-glyph, low-rank-integral, half-low-rank-integral, and curve-residual-tree"
+            "focused benchmark supports coverage-pyramid, ewa-coverage, affine-coverage, triangle-area, edge-flux, sdf, msdf, signed-displacement-field, covariant-sdf, unit-normal-sdf, spline-area-tree, area-quadtree, exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, spectral-glyph, legendre-glyph, low-rank-integral, half-low-rank-integral, and curve-residual-tree"
         );
     }
     println!("Font: {} ({})", font.summary().family, font_path.display());
     println!("GPU: {gl_description}");
     println!("| Renderer | GPU p50 | GPU p95 | VRAM | Build |");
     println!("|---|---:|---:|---:|---:|");
+    if run_edge_flux {
+        let started = Instant::now();
+        let renderer = EdgeFluxRenderer::new(gl.clone(), font, layout)?;
+        let build = started.elapsed();
+        let result = benchmark(gl, "Edge flux integration", || {
+            renderer.render([WIDTH as f32, HEIGHT as f32])
+        });
+        println!(
+            "| {} | {:.3} ms | {:.3} ms | {:.1} KiB | {:.3} ms |",
+            result.name,
+            millis(result.gpu_p50),
+            millis(result.gpu_p95),
+            result.metrics.gpu_bytes as f64 / 1024.0,
+            millis(build)
+        );
+    }
     if run_triangle_area {
         let started = Instant::now();
         let renderer = TriangleAreaRenderer::new(gl.clone(), font, layout)?;

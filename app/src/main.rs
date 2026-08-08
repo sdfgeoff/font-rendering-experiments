@@ -19,6 +19,7 @@ use cubic_sdf_renderer::CubicSdfRenderer;
 use curvature_sdf_renderer::CurvatureSdfRenderer;
 use curve_residual_tree_renderer::CurveResidualTreeRenderer;
 use direct_outline_renderer::DirectOutlineRenderer;
+use edge_flux_renderer::EdgeFluxRenderer;
 use eframe::{egui, glow, glow::HasContext as _};
 use ewa_coverage_renderer::EwaCoverageRenderer;
 use exact_strip_renderer::ExactAreaStripRenderer;
@@ -908,6 +909,9 @@ fn approach_summary(id: &str) -> &'static str {
         "direct-outline" => {
             "Stores the original line and quadratic segments and searches them directly in each glyph-quad fragment. It is accurate and simple to prepare, but dense text makes the brute-force fragment loop expensive."
         }
+        "edge-flux" => {
+            "Maps original directed line and quadratic segments into the derivative-defined unit pixel. Green's theorem turns covered area into a sum of closed-form clamped boundary-flux integrals, avoiding interior tessellation, raster sampling, and inside/outside probes."
+        }
         "exact-strips" => {
             "Integrates the box-filtered area between quadratic scanline-strip boundaries for arbitrary affine pixel footprints. It splits at curve/footprint-edge intersections and uses closed-form contour integrals, with a screen-space sampled fallback only for perspective."
         }
@@ -986,6 +990,7 @@ fn technique_registry() -> Vec<TechniqueEntry> {
     add!("mesh", MeshRenderer);
     add!("triangle-area", TriangleAreaRenderer);
     add!("direct-outline", DirectOutlineRenderer);
+    add!("edge-flux", EdgeFluxRenderer);
     add!("exact-strips", ExactAreaStripRenderer);
     add!("reference", ReferenceRenderer);
     add!("outline-bvh", BvhOutlineRenderer);
