@@ -1353,6 +1353,39 @@ mod tests {
     }
 
     #[test]
+    fn html_catalog_and_benchmark_matrix_match_registry() {
+        let registry_count = technique_registry().len();
+        let html = include_str!("../../docs/approaches.html");
+        assert!(html.contains(&format!(
+            "<strong>{registry_count}</strong><span>rendering approaches</span>"
+        )));
+        let catalog = html
+            .split_once("const techniques = [")
+            .unwrap()
+            .1
+            .split_once("].map(")
+            .unwrap()
+            .0;
+        assert_eq!(
+            catalog.lines().filter(|line| line.contains("[\"")).count(),
+            registry_count
+        );
+        let raw = html
+            .split_once("const raw = `")
+            .unwrap()
+            .1
+            .split_once("`;")
+            .unwrap()
+            .0;
+        assert_eq!(
+            raw.lines()
+                .filter(|line| line.matches('|').count() == 5)
+                .count(),
+            registry_count * 6
+        );
+    }
+
+    #[test]
     fn every_technique_has_a_multi_sentence_summary() {
         for technique in technique_registry() {
             assert!(
