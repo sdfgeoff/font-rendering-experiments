@@ -178,12 +178,13 @@ for Dancing Script `g`, 0.634/2 for Rubik Dirt `R`, and 2.788/7 for IPA Gothic
 it measured 11.019/50 against the deliberately coarse CPU-4x check, exposing
 the finite polygon approximation more than original quadratics.
 
-Three DejaVu tiny-text runs measured 22.962–22.978 ms and 953.5 KiB, versus
-5.538–5.544 ms and 873.5 KiB for original-curve flux. On Rubik Dirt the
-topology-resolved boundary was slightly smaller and essentially tied:
-144.217–144.638 ms and 1,545.5 KiB versus 144.649–144.862 ms and 1,561.5 KiB.
-The union preprocessing is useful evidence, but original quadratics are the
-better general representation in the current corpus.
+With its dedicated straight-edge shader, DejaVu tiny text measured 18.546 ms
+and 953.5 KiB, versus 5.546 ms and 873.5 KiB for original-curve flux. On Rubik
+Dirt it measured 106.481 ms and 1,545.5 KiB versus 144.817 ms and 1,561.5 KiB.
+The dense polygonal font benefits strongly from resolving curves into lines
+and compiling out the quadratic path. Original quadratics remain the better
+ordinary-font default; the union representation also independently validates
+the analytic flux result and handles pathological contour topology.
 
 ### Edge flux integration experiment
 

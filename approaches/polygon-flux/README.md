@@ -13,7 +13,7 @@ boundary has correct filled-region topology but more line segments and finite
 tessellation accuracy.
 
 At 8 px, four-font CPU-32x edge MAE ranged from 0.125 to 2.788; a rotated 32 px
-`S` measured 0.409/1. Three tiny DejaVu runs took 22.962–22.978 ms and 953.5
-KiB, versus 5.538–5.544 ms and 873.5 KiB for original-curve flux. Rubik Dirt
-was effectively tied at 144.217–144.638 ms and used slightly less memory than
-original flux, but its 15–16 ms build was slower.
+`S` measured 0.409/1. A dedicated straight-edge shader measured 18.546 ms and
+953.5 KiB on tiny DejaVu, versus 5.546 ms for original-curve flux. Rubik Dirt
+measured 106.481 ms and 1,545.5 KiB versus 144.817 ms and 1,561.5 KiB for
+original flux, though its 16 ms build was slower.

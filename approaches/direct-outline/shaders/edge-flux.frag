@@ -57,6 +57,62 @@ float flux_primitive(vec2 p0, vec2 p1, vec2 p2, float t) {
          + (c.x + 0.5) * b.y * t;
 }
 
+#ifdef POLYGON_LINES
+void add_line_cut(float t, inout float cuts[6], inout int count) {
+    if (t <= 1.0e-6 || t >= 1.0 - 1.0e-6 || count >= 6) return;
+    for (int i = 0; i < 6; ++i) {
+        if (i >= count) break;
+        if (abs(cuts[i] - t) < 1.0e-5) return;
+    }
+    cuts[count++] = t;
+}
+
+float line_flux(vec2 p0, vec2 p1) {
+    vec2 delta = p1 - p0;
+    float cuts[6];
+    int count = 2;
+    cuts[0] = 0.0;
+    cuts[1] = 1.0;
+    if (abs(delta.x) > 1.0e-7) {
+        add_line_cut((-0.5 - p0.x) / delta.x, cuts, count);
+        add_line_cut(( 0.5 - p0.x) / delta.x, cuts, count);
+    }
+    if (abs(delta.y) > 1.0e-7) {
+        add_line_cut((-0.5 - p0.y) / delta.y, cuts, count);
+        add_line_cut(( 0.5 - p0.y) / delta.y, cuts, count);
+    }
+    for (int i = 1; i < 6; ++i) {
+        if (i >= count) break;
+        float value = cuts[i];
+        int j = i - 1;
+        for (; j >= 0; --j) {
+            if (cuts[j] <= value) break;
+            cuts[j + 1] = cuts[j];
+        }
+        cuts[j + 1] = value;
+    }
+
+    float flux = 0.0;
+    for (int i = 0; i < 5; ++i) {
+        if (i + 1 >= count) break;
+        float t0 = cuts[i];
+        float t1 = cuts[i + 1];
+        vec2 midpoint = p0 + delta * (0.5 * (t0 + t1));
+        if (midpoint.y <= -0.5 || midpoint.y >= 0.5 || midpoint.x <= -0.5) continue;
+        if (midpoint.x >= 0.5) {
+            flux += delta.y * (t1 - t0);
+        } else {
+            float primitive0 = (p0.x + 0.5) * delta.y * t0
+                             + 0.5 * delta.x * delta.y * t0 * t0;
+            float primitive1 = (p0.x + 0.5) * delta.y * t1
+                             + 0.5 * delta.x * delta.y * t1 * t1;
+            flux += primitive1 - primitive0;
+        }
+    }
+    return flux;
+}
+#endif
+
 float segment_flux(vec2 p0, vec2 p1, vec2 p2) {
     float cuts[10];
     int count = 2;
@@ -111,10 +167,20 @@ void main() {
         vec2 p0 = vec2(cross2(q0, dy), cross2(dx, q0)) * inverse_determinant;
         vec2 p1 = vec2(cross2(q1, dy), cross2(dx, q1)) * inverse_determinant;
         vec2 p2 = vec2(cross2(q2, dy), cross2(dx, q2)) * inverse_determinant;
+#ifdef POLYGON_LINES
+        {
+            float min_y = min(p0.y, p2.y);
+            float max_y = max(p0.y, p2.y);
+            if (max_y > -0.5 && min_y < 0.5) flux += line_flux(p0, p2);
+        }
+#else
         if (second.z < 0.5) p1 = 0.5 * (p0 + p2);
-        float min_y = min(p0.y, min(p1.y, p2.y));
-        float max_y = max(p0.y, max(p1.y, p2.y));
-        if (max_y > -0.5 && min_y < 0.5) flux += segment_flux(p0, p1, p2);
+        {
+            float min_y = min(p0.y, min(p1.y, p2.y));
+            float max_y = max(p0.y, max(p1.y, p2.y));
+            if (max_y > -0.5 && min_y < 0.5) flux += segment_flux(p0, p1, p2);
+        }
+#endif
     }
     float alpha = clamp(abs(flux), 0.0, 1.0) * v_color.a;
     color = vec4(v_color.rgb * alpha, alpha);

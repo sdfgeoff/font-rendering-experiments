@@ -62,7 +62,7 @@ impl EdgeFluxRenderer {
         polygon_union: bool,
     ) -> Result<Self> {
         let (program, vao, instance_buffer, segment_texture) = unsafe {
-            let program = create_program(&gl)?;
+            let program = create_program(&gl, polygon_union)?;
             let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
             let instance_buffer = gl.create_buffer().map_err(anyhow::Error::msg)?;
             let segment_texture = gl.create_texture().map_err(anyhow::Error::msg)?;
@@ -380,8 +380,16 @@ impl Drop for EdgeFluxRenderer {
     }
 }
 
-unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
+unsafe fn create_program(gl: &glow::Context, polygon_union: bool) -> Result<glow::Program> {
     unsafe {
+        let fragment = if polygon_union {
+            gl_shader::with_defines(
+                include_str!("../shaders/edge-flux.frag"),
+                &["#define POLYGON_LINES"],
+            )
+        } else {
+            include_str!("../shaders/edge-flux.frag").into()
+        };
         gl_shader::create_program(
             gl,
             "edge flux integration",
@@ -396,7 +404,7 @@ unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
                     glow::FRAGMENT_SHADER,
                     "fragment",
                     "approaches/direct-outline/shaders/edge-flux.frag",
-                    include_str!("../shaders/edge-flux.frag"),
+                    &fragment,
                 ),
             ],
         )
