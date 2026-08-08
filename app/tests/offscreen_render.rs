@@ -1418,14 +1418,25 @@ fn validate_ewa_quality(gl: &Arc<glow::Context>) {
     let ewa_pixels = render_and_read(gl, || {
         ewa.render([WIDTH as f32, HEIGHT as f32]);
     });
+    let mut affine = AffineCoverageRenderer::new(gl.clone(), &font, &layout).unwrap();
+    Renderer::update_scene(&mut affine, &scene);
+    let affine_pixels = render_and_read(gl, || {
+        affine.render([WIDTH as f32, HEIGHT as f32]);
+    });
     let pyramid_mae = alpha_edge_mean_absolute_difference(&pyramid_pixels, &cpu);
     let ewa_mae = alpha_edge_mean_absolute_difference(&ewa_pixels, &cpu);
+    let affine_mae = alpha_edge_mean_absolute_difference(&affine_pixels, &cpu);
     let pyramid_max = alpha_maximum_difference(&pyramid_pixels, &cpu);
     let ewa_max = alpha_maximum_difference(&ewa_pixels, &cpu);
+    let affine_max = alpha_maximum_difference(&affine_pixels, &cpu);
     eprintln!(
-        "anisotropic tiny coverage pyramid/EWA CPU32 edge MAE/max: {pyramid_mae:.3}/{pyramid_max}, {ewa_mae:.3}/{ewa_max}"
+        "anisotropic tiny pyramid/EWA/affine CPU32 edge MAE/max: {pyramid_mae:.3}/{pyramid_max}, {ewa_mae:.3}/{ewa_max}, {affine_mae:.3}/{affine_max}"
     );
     assert!(ewa_mae < 60.0, "EWA reconstruction became implausible");
+    assert!(
+        affine_mae < 60.0,
+        "affine quadrature reconstruction became implausible"
+    );
 
     for (font_name, sample) in [
         ("DejaVuSans.ttf", 'S'),
@@ -1453,14 +1464,24 @@ fn validate_ewa_quality(gl: &Arc<glow::Context>) {
         let ewa_pixels = render_and_read(gl, || {
             ewa.render([WIDTH as f32, HEIGHT as f32]);
         });
+        let affine = AffineCoverageRenderer::new(gl.clone(), &font, &layout).unwrap();
+        let affine_pixels = render_and_read(gl, || {
+            affine.render([WIDTH as f32, HEIGHT as f32]);
+        });
         let pyramid_mae = alpha_edge_mean_absolute_difference(&pyramid_pixels, &reference);
         let ewa_mae = alpha_edge_mean_absolute_difference(&ewa_pixels, &reference);
+        let affine_mae = alpha_edge_mean_absolute_difference(&affine_pixels, &reference);
         let pyramid_max = alpha_maximum_difference(&pyramid_pixels, &reference);
         let ewa_max = alpha_maximum_difference(&ewa_pixels, &reference);
+        let affine_max = alpha_maximum_difference(&affine_pixels, &reference);
         eprintln!(
-            "EWA {font_name} {sample} 8px pyramid/EWA edge MAE/max: {pyramid_mae:.3}/{pyramid_max}, {ewa_mae:.3}/{ewa_max}"
+            "coverage {font_name} {sample} 8px pyramid/EWA/affine edge MAE/max: {pyramid_mae:.3}/{pyramid_max}, {ewa_mae:.3}/{ewa_max}, {affine_mae:.3}/{affine_max}"
         );
         assert!(ewa_mae < 90.0, "EWA failed for {font_name}");
+        assert!(
+            affine_mae < 90.0,
+            "affine quadrature failed for {font_name}"
+        );
     }
 }
 

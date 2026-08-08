@@ -163,6 +163,25 @@ not precision-limited at the tested minification scales.
 41. **Covariant SDF:** retains bilinearly sampled scalar `R16F` distance but fetches the analytic `R8` normal from the nearest texel. The normal transforms covariantly through the local derivative Jacobian, separating stable distance interpolation from transform-correct antialiasing.
 42. **Unit-normal SDF:** packs signed-distance unit normal x/y and signed distance into one `RGB8` texel. The filtered normal is renormalized and transformed covariantly, providing a one-fetch local edge model.
 43. **EWA coverage:** derives a local source-space pixel ellipse from UV derivatives, chooses a coverage-pyramid mip from its minor axis, and takes eight Gaussian-weighted samples along the residual major axis.
+44. **Affine coverage quadrature:** maps each screen pixel to its derivative-derived atlas-space parallelogram and integrates it with sixteen midpoint samples. A mip selected for each sub-footprint supplies unresolved detail without changing the pixel's affine shape.
+
+### Affine coverage quadrature experiment
+
+Fixed 4x4 quadrature over the true pixel parallelogram materially improved the
+average-energy result. On the rotated 3.8x by 0.45x DejaVu `S`, CPU-32x edge
+MAE/max was **12.630/83**, versus 23.247/92 for EWA and 25.554/83 for the plain
+coverage pyramid.
+
+At axis-aligned 8 px, affine/pyramid MAE was 20.320/25.077 for DejaVu `S`,
+11.059/22.333 for Dancing Script `g`, 24.878/28.415 for Rubik Dirt `R`, and
+9.562/25.612 for IPA Gothic `語`. The consistent improvement suggests that
+explicitly integrating the output pixel is more important than fitting an
+elliptical kernel for these tiny glyphs.
+
+The cost tracks the fixed sample count. Three DejaVu tiny-text runs measured
+0.188–0.204 ms median GPU time, versus 0.049 ms for EWA and 0.045 ms for the
+coverage pyramid. All three use the same 2,222.8 KiB coverage pyramid. This is
+a quality-first fixed-work method rather than the best performance point.
 
 ### EWA coverage experiment
 
