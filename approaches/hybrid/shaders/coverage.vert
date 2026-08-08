@@ -1,6 +1,6 @@
 #version 330 core
-layout(location=0) in vec4 i_metadata;layout(location=1) in vec4 i_model0;layout(location=2) in vec4 i_model1;
-layout(location=3) in vec4 i_model2;layout(location=4) in vec4 i_model3;layout(location=5) in vec4 i_color;uniform sampler2D u_glyphs;
+layout(location=0) in vec4 i_metadata;layout(location=1) in vec4 i_model_row0;layout(location=2) in vec4 i_model_row1;
+layout(location=3) in vec4 i_model_row2;layout(location=4) in vec4 i_color;uniform sampler2D u_glyphs;
 uniform mat4 u_view;uniform mat4 u_projection;flat out int v_cellStart;
 flat out vec2 v_boundsMin;flat out vec2 v_boundsSize;out vec2 v_point;
 out vec4 v_color;
@@ -9,5 +9,5 @@ vec4 fetchAt(int i){ivec2 s=textureSize(u_glyphs,0);return texelFetch(u_glyphs,i
 void main(){vec2 c=C[gl_VertexID];int metadata=int(i_metadata.x+0.5);vec4 bounds=fetchAt(metadata*2);vec4 acceleration=fetchAt(metadata*2+1);
 v_boundsMin=bounds.xy;v_boundsSize=bounds.zw;v_cellStart=int(acceleration.x+0.5);
 vec2 localMin=bounds.xy-vec2(32);vec2 localSize=bounds.zw+vec2(64);vec2 local=vec2(localMin.x+c.x*localSize.x,localMin.y+(1.0-c.y)*localSize.y);
-mat4 model=mat4(i_model0,i_model1,i_model2,i_model3);gl_Position=u_projection*u_view*model*vec4(local,0,1);
+mat4 model=transpose(mat4(i_model_row0,i_model_row1,i_model_row2,vec4(0,0,0,1)));gl_Position=u_projection*u_view*model*vec4(local,0,1);
 v_point=local;v_color=i_color;}

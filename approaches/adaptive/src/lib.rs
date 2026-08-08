@@ -239,8 +239,15 @@ fn is_axis_parallel(segment: Segment, axis: Axis) -> bool {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Instance {
     metadata: [f32; 4],
-    model: [f32; 16],
+    model_rows: [f32; 12],
     color: [f32; 4],
+}
+
+fn affine_model_rows(model: [f32; 16]) -> [f32; 12] {
+    [
+        model[0], model[4], model[8], model[12], model[1], model[5], model[9], model[13], model[2],
+        model[6], model[10], model[14],
+    ]
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -282,7 +289,7 @@ impl AdaptiveRenderer {
             ];
             gl.bind_vertex_array(Some(vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-            for location in 0..6 {
+            for location in 0..5 {
                 gl.enable_vertex_attrib_array(location);
                 gl.vertex_attrib_pointer_f32(
                     location,
@@ -419,7 +426,7 @@ impl AdaptiveRenderer {
             };
             self.instances.push(Instance {
                 metadata: [banded.metadata_index as f32, 0.0, 0.0, 0.0],
-                model: glyph.model,
+                model_rows: affine_model_rows(glyph.model),
                 color: glyph.color,
             });
         }

@@ -308,7 +308,8 @@ elliptical kernel for these tiny glyphs.
 
 The cost tracks the fixed sample count. Three DejaVu tiny-text runs measured
 0.188–0.204 ms median GPU time, versus 0.049 ms for EWA and 0.045 ms for the
-coverage pyramid. All three use the same 2,222.8 KiB coverage pyramid. This is
+coverage pyramid. All three now use the same 2,100.3 KiB coverage pyramid after
+compressing affine glyph instances. This is
 a quality-first fixed-work method rather than the best performance point.
 
 ### EWA coverage experiment
@@ -327,9 +328,9 @@ for anisotropic footprints, not as a general replacement for trilinear mip
 sampling.
 
 Three repeated DejaVu runs measured 0.072–0.080 ms median GPU time versus
-0.069–0.070 ms for the coverage pyramid, with identical 2,222.8 KiB storage.
+0.069–0.070 ms for the coverage pyramid, with identical 2,100.3 KiB storage.
 Rubik Dirt measured 0.087–0.094 ms versus 0.076–0.088 ms, with identical
-3,588.2 KiB. Its bounded derivative/eigenvalue work adds little on the tested
+3,465.7 KiB. Its bounded derivative/eigenvalue work adds little on the tested
 GPU, while the eight taps activate only when residual anisotropy is material.
 
 ### Unit-normal SDF experiment
@@ -346,11 +347,11 @@ Dancing Script, Rubik Dirt, and IPA Gothic. At 192 px the values were 8.989,
 46.878 and 14.636, 17.896, 54.236, 11.912 respectively. Thus the only mean
 regression against scalar was the magnified CJK case.
 
-Three DejaVu runs measured 0.171–0.184 ms median GPU time, 1,625.5 KiB, and
-41 ms builds; scalar measured 0.155–0.176 ms and 1,369.5 KiB, while two-texture
-covariant SDF measured 0.214–0.217 ms at the same 1,625.5 KiB. Rubik Dirt
+Three DejaVu runs measured 0.171–0.184 ms median GPU time, 1,503.0 KiB, and
+41 ms builds; scalar measured 0.155–0.176 ms and 1,247.0 KiB, while two-texture
+covariant SDF measured 0.214–0.217 ms at the same 1,503.0 KiB. Rubik Dirt
 measured 0.195–0.210 ms versus scalar's 0.171–0.173 ms. An RGB10 trial improved
-magnified quality by roughly 1–3 MAE but required 1,881.5 KiB without a clear
+magnified quality by roughly 1–3 MAE but required 1,759.0 KiB without a clear
 timing benefit, so RGB8 is retained as the stronger overall trade-off.
 
 ### Covariant SDF experiment
@@ -368,8 +369,8 @@ for DejaVu `S`, 8.319 for Dancing Script `g`, 44.453 for Rubik Dirt `R`, and
 11.523 for IPA Gothic `語`; scalar SDF measured 14.636, 17.896, 54.236, and
 11.912 respectively.
 
-Three repeated DejaVu runs measured 0.214–0.229 ms median GPU time, 1,625.5
-KiB, and 42–47 ms builds, versus scalar SDF's 0.157–0.177 ms, 1,369.5 KiB,
+Three repeated DejaVu runs measured 0.214–0.229 ms median GPU time, 1,503.0
+KiB, and 42–47 ms builds, versus scalar SDF's 0.157–0.177 ms, 1,247.0 KiB,
 and 45–47 ms. Rubik Dirt measured 0.245–0.249 ms versus 0.172–0.178 ms. The
 extra normal lookup costs roughly 0.06–0.07 ms in this workload, but provides
 the best transformed SDF accuracy tested so far and avoids the displacement
@@ -391,8 +392,8 @@ mixed: DejaVu and Rubik improved, while Dancing Script was approximately even
 and IPA Gothic worsened from 11.912 to 18.119.
 
 Three repeated DejaVu Sans runs measured 0.174–0.192 ms median GPU time versus
-0.153–0.170 ms for scalar SDF. Reported GPU storage was 1,881.5 KiB versus
-1,369.5 KiB, and builds were slightly faster at about 40–42 ms versus 45–46
+0.153–0.170 ms for scalar SDF. Reported GPU storage was 1,759.0 KiB versus
+1,247.0 KiB, and builds were slightly faster at about 40–42 ms versus 45–46
 ms. Packed `RGB10` retained essentially the same mean quality as the initial
 `RGB16F` experiment while avoiding its roughly 0.31 ms median and 2,393.5 KiB
 storage cost.
@@ -401,7 +402,7 @@ storage cost.
 
 Repeated 40-frame focused runs show that MSDF costs modestly more than the
 scalar `R16F` SDF. On DejaVu Sans, median GPU time was 0.188 ms versus
-0.155 ms, atlas memory was 1,625.5 KiB versus 1,369.5 KiB, and builds were
+0.155 ms, atlas memory was 1,503.0 KiB versus 1,247.0 KiB, and builds were
 about 45 ms for both. On Rubik Dirt the medians were 0.210 ms versus 0.179 ms,
 while atlas construction rose to about 307 ms from 239 ms.
 

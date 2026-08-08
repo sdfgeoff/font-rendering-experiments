@@ -15,8 +15,9 @@ use text_render_core::{
 };
 
 use super::{
-    ATLAS_WIDTH, DESIGN_PX, DesignSegment, DistanceGrid, GUARD, Instance, SPREAD, cubic_real_roots,
-    dot, horizontal_crossing_events, length, mul, scale_point, sub, unsigned_distance_delta,
+    ATLAS_WIDTH, DESIGN_PX, DesignSegment, DistanceGrid, GUARD, Instance, SPREAD,
+    affine_model_rows, cubic_real_roots, dot, horizontal_crossing_events, length, mul, scale_point,
+    sub, unsigned_distance_delta,
 };
 use crate::programs::{
     create_displacement_program, create_msdf_program, create_unit_normal_program,
@@ -595,7 +596,7 @@ impl MsdfRenderer {
             let texture = gl.create_texture().map_err(anyhow::Error::msg)?;
             gl.bind_vertex_array(Some(vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-            for location in 0..7 {
+            for location in 0..6 {
                 gl.enable_vertex_attrib_array(location);
                 gl.vertex_attrib_pointer_f32(
                     location,
@@ -680,7 +681,7 @@ impl MsdfRenderer {
                     -rect[3] * design_to_units,
                 ],
                 uv: atlas_glyph.uv,
-                model: glyph.model,
+                model_rows: affine_model_rows(glyph.model),
                 color: glyph.color,
             });
         }

@@ -60,8 +60,15 @@ struct Placement {
 struct Instance {
     rect: [f32; 4],
     uv: [f32; 4],
-    model: [f32; 16],
+    model_rows: [f32; 12],
     color: [f32; 4],
+}
+
+fn affine_model_rows(model: [f32; 16]) -> [f32; 12] {
+    [
+        model[0], model[4], model[8], model[12], model[1], model[5], model[9], model[13], model[2],
+        model[6], model[10], model[14],
+    ]
 }
 
 pub struct ScaleCacheRenderer {
@@ -97,12 +104,12 @@ impl ScaleCacheRenderer {
                     4,
                     glow::FLOAT,
                     false,
-                    112,
+                    96,
                     location as i32 * 16,
                 );
                 gl.vertex_attrib_divisor(location, 1);
             }
-            for column in 0..4 {
+            for column in 0..3 {
                 let location = 2 + column;
                 gl.enable_vertex_attrib_array(location);
                 gl.vertex_attrib_pointer_f32(
@@ -110,14 +117,14 @@ impl ScaleCacheRenderer {
                     4,
                     glow::FLOAT,
                     false,
-                    112,
+                    96,
                     32 + column as i32 * 16,
                 );
                 gl.vertex_attrib_divisor(location, 1);
             }
-            gl.enable_vertex_attrib_array(6);
-            gl.vertex_attrib_pointer_f32(6, 4, glow::FLOAT, false, 112, 96);
-            gl.vertex_attrib_divisor(6, 1);
+            gl.enable_vertex_attrib_array(5);
+            gl.vertex_attrib_pointer_f32(5, 4, glow::FLOAT, false, 96, 80);
+            gl.vertex_attrib_divisor(5, 1);
             gl.bind_texture(glow::TEXTURE_2D, Some(texture));
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
             gl.tex_parameter_i32(
@@ -210,7 +217,7 @@ impl ScaleCacheRenderer {
                     -(placement.height as f32) * scale,
                 ],
                 uv: placement.uv,
-                model: glyph.model,
+                model_rows: affine_model_rows(glyph.model),
                 color: glyph.color,
             });
         }

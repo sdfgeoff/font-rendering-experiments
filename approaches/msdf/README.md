@@ -24,7 +24,7 @@ unsigned distance without changing the atlas format, shader, or scale path.
 ## Measured result
 
 Across repeated 40-frame DejaVu Sans runs, median GPU time was 0.188 ms versus
-0.155 ms for scalar SDF, with 1,625.5 KiB versus 1,369.5 KiB of GPU resources.
+0.155 ms for scalar SDF, with 1,503.0 KiB versus 1,247.0 KiB of GPU resources.
 At 384 px the maximum reference difference for `A` fell from 255 to 139 alpha
 levels and for `M` from 255 to 151, although aggregate mean edge error for
 `A/M/S` rose from 56.515 to 68.457.
