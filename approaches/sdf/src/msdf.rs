@@ -16,9 +16,9 @@ use text_render_core::{
 
 use super::{
     ATLAS_WIDTH, DESIGN_PX, DesignSegment, DistanceGrid, GUARD, Instance, SPREAD, cubic_real_roots,
-    dot, horizontal_crossing_events, length, mul, scale_point, sub,
+    dot, horizontal_crossing_events, length, mul, scale_point, sub, unsigned_distance_delta,
 };
-use crate::programs::create_msdf_program;
+use crate::programs::{create_displacement_program, create_msdf_program};
 
 const CYAN: u8 = 0b110;
 const MAGENTA: u8 = 0b101;
@@ -28,6 +28,12 @@ const CORNER_COSINE: f64 = 0.875;
 const MAX_COLOURED_CORNERS: usize = 16;
 const MAX_COLOURED_SEGMENTS: usize = 16;
 const MAX_COLOURED_CONTOURS: usize = 4;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FieldKind {
+    Msdf,
+    Displacement,
+}
 
 #[derive(Clone, Copy)]
 struct AtlasGlyph {
@@ -58,7 +64,11 @@ struct PackedField {
 }
 
 impl Atlas {
-    fn build(font: &FontData, glyph_ids: impl IntoIterator<Item = u16>) -> Result<Self> {
+    fn build(
+        font: &FontData,
+        glyph_ids: impl IntoIterator<Item = u16>,
+        kind: FieldKind,
+    ) -> Result<Self> {
         let mut unique: Vec<_> = glyph_ids.into_iter().collect();
         unique.sort_unstable();
         unique.dedup();
@@ -77,11 +87,18 @@ impl Atlas {
             }
             let segments =
                 &outlines.segments[glyph.segment_start..glyph.segment_start + glyph.segment_count];
-            let field = make_msdf(
-                segments,
-                glyph.bounds,
-                f32::from(font.summary().units_per_em),
-            );
+            let field = match kind {
+                FieldKind::Msdf => make_msdf(
+                    segments,
+                    glyph.bounds,
+                    f32::from(font.summary().units_per_em),
+                ),
+                FieldKind::Displacement => make_displacement_field(
+                    segments,
+                    glyph.bounds,
+                    f32::from(font.summary().units_per_em),
+                ),
+            };
             if field.width + 2 > ATLAS_WIDTH {
                 bail!("glyph {id} is wider than the MSDF atlas");
             }
@@ -218,6 +235,80 @@ fn make_msdf(segments: &[Segment], bounds: [f32; 4], units_per_em: f32) -> Field
                     (0.5 + distance as f32 / (2.0 * SPREAD as f32)).clamp(0.0, 1.0)
                 }),
             );
+        }
+    }
+    Field {
+        pixels,
+        width,
+        height,
+        design_rect: [left, -top, width as f32, height as f32],
+    }
+}
+
+fn make_displacement_field(segments: &[Segment], bounds: [f32; 4], units_per_em: f32) -> Field {
+    let design_scale = DESIGN_PX / units_per_em;
+    let padding = (SPREAD + GUARD) as f32;
+    let left = (bounds[0] * design_scale).floor() - padding;
+    let bottom = (bounds[1] * design_scale).floor() - padding;
+    let right = ((bounds[0] + bounds[2]) * design_scale).ceil() + padding;
+    let top = ((bounds[1] + bounds[3]) * design_scale).ceil() + padding;
+    let width = (right - left) as usize;
+    let height = (top - bottom) as usize;
+    let design_segments = segments
+        .iter()
+        .map(|segment| {
+            let p0 = scale_point(segment.p0(), design_scale);
+            let p1 = scale_point(segment.control(), design_scale);
+            let p2 = scale_point(segment.p2(), design_scale);
+            DesignSegment {
+                p0,
+                p1,
+                p2,
+                bounds: [
+                    p0[0].min(p1[0]).min(p2[0]),
+                    p0[1].min(p1[1]).min(p2[1]),
+                    p0[0].max(p1[0]).max(p2[0]),
+                    p0[1].max(p1[1]).max(p2[1]),
+                ],
+                quadratic: segment.is_quadratic(),
+            }
+        })
+        .collect::<Vec<_>>();
+    let grid = DistanceGrid::build(
+        &design_segments,
+        f64::from(left),
+        f64::from(bottom),
+        width,
+        height,
+    );
+    let mut pixels = Vec::with_capacity(width * height);
+    for y in 0..height {
+        let sample_y = f64::from(top) - y as f64 - 0.5;
+        let events = horizontal_crossing_events(sample_y, &design_segments);
+        let mut winding: i32 = events.iter().map(|event| event.1).sum();
+        let mut event_index = 0;
+        for x in 0..width {
+            if x < GUARD || x >= width - GUARD || y < GUARD || y >= height - GUARD {
+                pixels.push([1.0, 0.5, 0.0]);
+                continue;
+            }
+            let point = [f64::from(left) + x as f64 + 0.5, sample_y];
+            while event_index < events.len() && events[event_index].0 <= point[0] {
+                winding -= events[event_index].1;
+                event_index += 1;
+            }
+            let (distance, delta) =
+                unsigned_distance_delta(point, grid.candidates(point), &design_segments);
+            let scale = if distance > SPREAD as f64 && distance > 0.0 {
+                SPREAD as f64 / distance
+            } else {
+                1.0
+            };
+            pixels.push([
+                (0.5 + (delta[0] * scale) as f32 / (2.0 * SPREAD as f32)).clamp(0.0, 1.0),
+                (0.5 + (delta[1] * scale) as f32 / (2.0 * SPREAD as f32)).clamp(0.0, 1.0),
+                if winding == 0 { 0.0 } else { 1.0 },
+            ]);
         }
     }
     Field {
@@ -444,13 +535,26 @@ pub struct MsdfRenderer {
     prepare_micros: u128,
     timer: Mutex<GpuTimer>,
     units_per_em: f32,
+    kind: FieldKind,
 }
 
 impl MsdfRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
-        let atlas = Atlas::build(font, layout.glyphs.iter().map(|glyph| glyph.glyph_id))?;
+        Self::new_with_kind(gl, font, layout, FieldKind::Msdf)
+    }
+
+    fn new_with_kind(
+        gl: Arc<glow::Context>,
+        font: &FontData,
+        layout: &Layout,
+        kind: FieldKind,
+    ) -> Result<Self> {
+        let atlas = Atlas::build(font, layout.glyphs.iter().map(|glyph| glyph.glyph_id), kind)?;
         let (program, vao, buffer, texture) = unsafe {
-            let program = create_msdf_program(&gl)?;
+            let program = match kind {
+                FieldKind::Msdf => create_msdf_program(&gl)?,
+                FieldKind::Displacement => create_displacement_program(&gl)?,
+            };
             let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
             let buffer = gl.create_buffer().map_err(anyhow::Error::msg)?;
             let texture = gl.create_texture().map_err(anyhow::Error::msg)?;
@@ -470,7 +574,7 @@ impl MsdfRenderer {
             }
             gl.bind_texture(glow::TEXTURE_2D, Some(texture));
             super::configure_atlas_sampler(&gl, glow::LINEAR);
-            upload(&gl, &atlas);
+            upload(&gl, &atlas, kind);
             (program, vao, buffer, texture)
         };
         let mut renderer = Self {
@@ -485,6 +589,7 @@ impl MsdfRenderer {
             ledger: ResourceLedger::default(),
             prepare_micros: 0,
             units_per_em: f32::from(font.summary().units_per_em),
+            kind,
         };
         renderer.prepare(font, layout)?;
         Ok(renderer)
@@ -511,10 +616,10 @@ impl MsdfRenderer {
                 .iter()
                 .copied()
                 .chain(layout.glyphs.iter().map(|glyph| glyph.glyph_id));
-            self.atlas = Atlas::build(font, ids)?;
+            self.atlas = Atlas::build(font, ids, self.kind)?;
             unsafe {
                 self.gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
-                upload(&self.gl, &self.atlas);
+                upload(&self.gl, &self.atlas, self.kind);
             }
         }
         self.units_per_em = f32::from(font.summary().units_per_em);
@@ -552,14 +657,22 @@ impl MsdfRenderer {
                 glow::DYNAMIC_DRAW,
             );
         }
+        let (texture_label, bytes_per_texel, instance_label) = match self.kind {
+            FieldKind::Msdf => ("continuous-outline MSDF RGB8 atlas", 3, "MSDF instances"),
+            FieldKind::Displacement => (
+                "signed displacement RGB16F atlas",
+                6,
+                "signed displacement instances",
+            ),
+        };
         self.ledger.set(
             ResourceKind::Texture,
-            "continuous-outline MSDF RGB8 atlas",
-            self.atlas.pixels.len() * 3,
+            texture_label,
+            self.atlas.pixels.len() * bytes_per_texel,
         );
         self.ledger.set(
             ResourceKind::VertexBuffer,
-            "MSDF instances",
+            instance_label,
             self.instances.len() * size_of::<Instance>(),
         );
         self.prepare_micros = started.elapsed().as_micros();
@@ -627,6 +740,61 @@ impl Renderer for MsdfRenderer {
     }
 }
 
+pub struct DisplacementFieldRenderer(MsdfRenderer);
+
+impl DisplacementFieldRenderer {
+    pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Ok(Self(MsdfRenderer::new_with_kind(
+            gl,
+            font,
+            layout,
+            FieldKind::Displacement,
+        )?))
+    }
+
+    pub fn info() -> RendererInfo {
+        RendererInfo {
+            name: "Signed displacement field",
+            description: "Transform-aware RGB16F closest-outline vector atlas",
+            resolution_independent: false,
+        }
+    }
+
+    pub fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        self.0.prepare(font, layout)
+    }
+
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        self.0.update_scene(scene);
+    }
+
+    pub fn render(&self, viewport: [f32; 2]) -> FrameMetrics {
+        self.0.render(viewport)
+    }
+
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
+        self.0.render_frame(frame)
+    }
+}
+
+impl Renderer for DisplacementFieldRenderer {
+    fn info(&self) -> RendererInfo {
+        Self::info()
+    }
+
+    fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        Self::prepare(self, font, layout)
+    }
+
+    fn update_scene(&mut self, scene: &GlyphScene) {
+        Self::update_scene(self, scene);
+    }
+
+    fn render(&mut self, frame: RenderFrame) -> FrameMetrics {
+        self.render_frame(frame)
+    }
+}
+
 impl Drop for MsdfRenderer {
     fn drop(&mut self) {
         unsafe {
@@ -638,26 +806,41 @@ impl Drop for MsdfRenderer {
     }
 }
 
-unsafe fn upload(gl: &glow::Context, atlas: &Atlas) {
-    let pixels: Vec<[u8; 3]> = atlas
-        .pixels
-        .iter()
-        .map(|pixel| pixel.map(|value| (value * 255.0).round().clamp(0.0, 255.0) as u8))
-        .collect();
+unsafe fn upload(gl: &glow::Context, atlas: &Atlas, kind: FieldKind) {
     unsafe {
-        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
-        gl.tex_image_2d(
-            glow::TEXTURE_2D,
-            0,
-            glow::RGB8 as i32,
-            atlas.width as i32,
-            atlas.height as i32,
-            0,
-            glow::RGB,
-            glow::UNSIGNED_BYTE,
-            PixelUnpackData::Slice(Some(bytemuck::cast_slice(&pixels))),
-        );
-        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+        match kind {
+            FieldKind::Msdf => {
+                let pixels: Vec<[u8; 3]> = atlas
+                    .pixels
+                    .iter()
+                    .map(|pixel| pixel.map(|value| (value * 255.0).round() as u8))
+                    .collect();
+                gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+                gl.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::RGB8 as i32,
+                    atlas.width as i32,
+                    atlas.height as i32,
+                    0,
+                    glow::RGB,
+                    glow::UNSIGNED_BYTE,
+                    PixelUnpackData::Slice(Some(bytemuck::cast_slice(&pixels))),
+                );
+                gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+            }
+            FieldKind::Displacement => gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGB16F as i32,
+                atlas.width as i32,
+                atlas.height as i32,
+                0,
+                glow::RGB,
+                glow::FLOAT,
+                PixelUnpackData::Slice(Some(bytemuck::cast_slice(&atlas.pixels))),
+            ),
+        }
     }
 }
 
@@ -733,5 +916,21 @@ mod tests {
             sorted.sort_by(f32::total_cmp);
             assert_eq!(*scalar >= 0.5, sorted[1] >= 0.5);
         }
+    }
+
+    #[test]
+    fn displacement_field_stores_nearest_vector_and_winding_sign() {
+        let field = make_displacement_field(&square(), [0.0, 0.0, 1.0, 1.0], 96.0);
+        // With a one-to-one design scale and fourteen pixels of padding, this
+        // sample is 0.5 units inside the square's left edge.
+        let sample = field.pixels[14 * field.width + 14];
+        let dx = (sample[0] - 0.5) * (2.0 * SPREAD as f32);
+        let dy = (sample[1] - 0.5) * (2.0 * SPREAD as f32);
+        assert!(
+            ((dx * dx + dy * dy).sqrt() - 0.5).abs() < 1.0e-5,
+            "unexpected displacement [{dx}, {dy}]"
+        );
+        assert_eq!(sample[2], 1.0);
+        assert_eq!(field.pixels[0], [1.0, 0.5, 0.0]);
     }
 }

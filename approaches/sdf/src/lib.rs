@@ -23,7 +23,7 @@ use text_render_core::{
 
 mod msdf;
 mod programs;
-pub use msdf::MsdfRenderer;
+pub use msdf::{DisplacementFieldRenderer, MsdfRenderer};
 use programs::{
     create_combined_sat_program, create_cubic_program, create_curvature_program,
     create_gradient_program, create_packed_sat_program, create_program,

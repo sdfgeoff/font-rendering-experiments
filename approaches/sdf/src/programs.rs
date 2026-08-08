@@ -11,6 +11,17 @@ pub(crate) unsafe fn create_msdf_program(gl: &glow::Context) -> Result<glow::Pro
     }
 }
 
+pub(crate) unsafe fn create_displacement_program(gl: &glow::Context) -> Result<glow::Program> {
+    unsafe {
+        create(
+            gl,
+            "signed displacement field",
+            "displacement.frag",
+            include_str!("../shaders/displacement.frag"),
+        )
+    }
+}
+
 pub(crate) unsafe fn create_gradient_program(gl: &glow::Context) -> Result<glow::Program> {
     unsafe {
         create(
