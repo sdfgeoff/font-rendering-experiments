@@ -169,6 +169,21 @@ not precision-limited at the tested minification scales.
 47. **Polygon-union flux:** resolves the TTF nonzero fill into a directed polygon boundary through tessellation, removes all shared interior edges, and applies the same analytic line-flux integral without retaining the interior mesh.
 48. **Half edge flux:** stores original directed line/quadratic edges in `RGBA16F` rather than `RGBA32F`, then executes the identical analytic flux shader. This isolates half-precision coordinate quantization from the area formulation.
 49. **Packed edge flux:** quantizes six control-point coordinates to ten bits relative to the glyph bounds and packs them plus the curve flag into one `RG32UI` texel. The shader reconstructs each edge before applying the same analytic area integral.
+50. **Flux BVH:** stores original edges in a stackless bounds hierarchy whose nodes aggregate endpoint delta. Fragments reject nodes outside the transformed pixel and consume a wholly right-side, vertically enclosed subtree as exact summed `dy` flux.
+
+### Flux BVH experiment
+
+The BVH produced the same measured MAE/max as full edge flux in all four 8 px
+font cases, at 192 px and 768 px, and under 32 px rotation. Its conservative
+transformed node bounds therefore preserve the original analytic calculation;
+subtree acceptance changes traversal work, not the coverage model.
+
+On tiny Rubik Dirt it measured 81.268 ms and 2,937.5 KiB versus 144.988 ms and
+1,561.5 KiB for linear edge iteration: a 44% speedup on the dense decorative
+outline. The extra traversal loses on simpler workloads: DejaVu measured 7.148
+ms versus 5.536 ms, Dancing Script 11.223 ms versus 9.095 ms, and IPA Gothic's
+Latin lorem glyphs 4.624 ms versus 3.443 ms. This is a strong dense-outline
+specialist, with the expected hierarchy memory and ordinary-font overhead.
 
 ### Packed edge flux experiment
 
