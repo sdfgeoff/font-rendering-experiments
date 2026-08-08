@@ -18,6 +18,7 @@ use crate::{Segment, collect_segments};
 #[derive(Clone, Copy)]
 struct Node {
     bounds: [f32; 4],
+    delta: [f32; 2],
     escape: usize,
     segment: Option<Segment>,
 }
@@ -69,6 +70,13 @@ fn emit_nodes(nodes: &mut Vec<Node>, segments: &[Segment], indices: &mut [usize]
     let bounds = union_bounds(segments, indices);
     nodes.push(Node {
         bounds,
+        delta: indices.iter().fold([0.0; 2], |sum, &index| {
+            let segment = segments[index];
+            [
+                sum[0] + segment.p2[0] - segment.p0[0],
+                sum[1] + segment.p2[1] - segment.p0[1],
+            ]
+        }),
         escape: 0,
         segment: None,
     });
@@ -115,12 +123,22 @@ pub struct BvhOutlineRenderer {
     ledger: ResourceLedger,
     prepare_micros: u128,
     timer: Mutex<GpuTimer>,
+    flux_mode: bool,
 }
 
 impl BvhOutlineRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Self::new_variant(gl, font, layout, false)
+    }
+
+    fn new_variant(
+        gl: Arc<glow::Context>,
+        font: &FontData,
+        layout: &Layout,
+        flux_mode: bool,
+    ) -> Result<Self> {
         let (program, vao, instance_buffer, node_texture) = unsafe {
-            let program = create_program(&gl)?;
+            let program = create_program(&gl, flux_mode)?;
             let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
             let buffer = gl.create_buffer().map_err(anyhow::Error::msg)?;
             let texture = gl.create_texture().map_err(anyhow::Error::msg)?;
@@ -153,6 +171,7 @@ impl BvhOutlineRenderer {
             rendered_glyphs: 0,
             ledger: ResourceLedger::default(),
             prepare_micros: 0,
+            flux_mode,
         };
         result.prepare(font, layout)?;
         Ok(result)
@@ -246,6 +265,7 @@ impl BvhOutlineRenderer {
         for (index, node) in self.nodes.iter().enumerate() {
             let base = index * 12;
             data[base..base + 4].copy_from_slice(&node.bounds);
+            data[base + 4..base + 6].copy_from_slice(&node.delta);
             if let Some(segment) = node.segment {
                 data[base + 4..base + 8].copy_from_slice(&[
                     segment.p0[0],
@@ -290,7 +310,11 @@ impl BvhOutlineRenderer {
         }
         self.ledger.set(
             ResourceKind::Texture,
-            "outline BVH nodes",
+            if self.flux_mode {
+                "flux BVH nodes"
+            } else {
+                "outline BVH nodes"
+            },
             data.len() * size_of::<f32>(),
         );
         Ok(())
@@ -312,6 +336,13 @@ impl BvhOutlineRenderer {
             self.gl.bind_vertex_array(Some(self.vao));
             self.gl
                 .bind_buffer(glow::ARRAY_BUFFER, Some(self.instance_buffer));
+            if let Some(location) = self.gl.get_uniform_location(self.program, "u_viewport") {
+                self.gl.uniform_2_f32(
+                    Some(&location),
+                    frame.viewport_px[0] as f32,
+                    frame.viewport_px[1] as f32,
+                );
+            }
             for (name, matrix) in [
                 ("u_view", &frame.camera.view),
                 ("u_projection", &frame.camera.projection),
@@ -347,6 +378,57 @@ impl BvhOutlineRenderer {
     }
 }
 
+pub struct FluxBvhRenderer {
+    inner: BvhOutlineRenderer,
+}
+
+impl FluxBvhRenderer {
+    pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Ok(Self {
+            inner: BvhOutlineRenderer::new_variant(gl, font, layout, true)?,
+        })
+    }
+
+    pub fn info() -> RendererInfo {
+        RendererInfo {
+            name: "Flux BVH",
+            description: "Stackless bounds traversal with analytic accepted-subtree edge flux",
+            resolution_independent: true,
+        }
+    }
+
+    pub fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        self.inner.prepare(font, layout)
+    }
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        self.inner.update_scene(scene);
+    }
+    pub fn render(&self, viewport: [f32; 2]) -> FrameMetrics {
+        self.inner.render(viewport)
+    }
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
+        self.inner.render_frame(frame)
+    }
+    pub fn gpu_bytes(&self) -> usize {
+        self.inner.gpu_bytes()
+    }
+}
+
+impl Renderer for FluxBvhRenderer {
+    fn info(&self) -> RendererInfo {
+        Self::info()
+    }
+    fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        Self::prepare(self, font, layout)
+    }
+    fn update_scene(&mut self, scene: &GlyphScene) {
+        Self::update_scene(self, scene);
+    }
+    fn render(&mut self, frame: RenderFrame) -> FrameMetrics {
+        self.render_frame(frame)
+    }
+}
+
 impl Drop for BvhOutlineRenderer {
     fn drop(&mut self) {
         unsafe {
@@ -376,9 +458,21 @@ impl Renderer for BvhOutlineRenderer {
 const VERTEX: &str = include_str!("../shaders/bvh.vert");
 
 const FRAGMENT: &str = include_str!("../shaders/bvh.frag");
+const FLUX_VERTEX: &str = include_str!("../shaders/flux-bvh.vert");
+const FLUX_FRAGMENT: &str = include_str!("../shaders/flux-bvh.frag");
 
-unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
+unsafe fn create_program(gl: &glow::Context, flux_mode: bool) -> Result<glow::Program> {
     unsafe {
+        if flux_mode {
+            return crate::create_shader_program(
+                gl,
+                "flux BVH",
+                "approaches/direct-outline/shaders/flux-bvh.vert",
+                FLUX_VERTEX,
+                "approaches/direct-outline/shaders/flux-bvh.frag",
+                FLUX_FRAGMENT,
+            );
+        }
         crate::create_shader_program(
             gl,
             "outline BVH",

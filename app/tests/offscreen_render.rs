@@ -22,6 +22,7 @@ use direct_outline_renderer::DirectOutlineRenderer;
 use edge_flux_renderer::EdgeFluxRenderer;
 use ewa_coverage_renderer::EwaCoverageRenderer;
 use exact_strip_renderer::ExactAreaStripRenderer;
+use flux_bvh_renderer::FluxBvhRenderer;
 use fontdue::{Font as CpuFont, FontSettings};
 use full_moment_grid_renderer::FullMomentGridRenderer;
 use glow::{HasContext as _, PixelPackData};
@@ -270,6 +271,12 @@ fn edge_flux_matches_reference_offscreen() {
         });
         let packed_mae = alpha_edge_mean_absolute_difference(&packed_pixels, &reference);
         let packed_maximum = alpha_maximum_difference(&packed_pixels, &reference);
+        let flux_bvh = FluxBvhRenderer::new(gl.clone(), &font, &layout).unwrap();
+        let flux_bvh_pixels = render_and_read(&gl, || {
+            flux_bvh.render([WIDTH as f32, HEIGHT as f32]);
+        });
+        let flux_bvh_mae = alpha_edge_mean_absolute_difference(&flux_bvh_pixels, &reference);
+        let flux_bvh_maximum = alpha_maximum_difference(&flux_bvh_pixels, &reference);
         let polygon = PolygonFluxRenderer::new(gl.clone(), &font, &layout).unwrap();
         let polygon_pixels = render_and_read(&gl, || {
             polygon.render([WIDTH as f32, HEIGHT as f32]);
@@ -277,7 +284,7 @@ fn edge_flux_matches_reference_offscreen() {
         let polygon_mae = alpha_edge_mean_absolute_difference(&polygon_pixels, &reference);
         let polygon_maximum = alpha_maximum_difference(&polygon_pixels, &reference);
         eprintln!(
-            "flux {font_name} {sample} 8px original/half/packed/polygon CPU32 edge MAE/max: {mae:.3}/{maximum}, {half_mae:.3}/{half_maximum}, {packed_mae:.3}/{packed_maximum}, {polygon_mae:.3}/{polygon_maximum}"
+            "flux {font_name} {sample} 8px original/half/packed/BVH/polygon CPU32 edge MAE/max: {mae:.3}/{maximum}, {half_mae:.3}/{half_maximum}, {packed_mae:.3}/{packed_maximum}, {flux_bvh_mae:.3}/{flux_bvh_maximum}, {polygon_mae:.3}/{polygon_maximum}"
         );
         assert!(mae < 60.0, "edge flux failed for {font_name}: {mae}");
         assert!(
@@ -287,6 +294,10 @@ fn edge_flux_matches_reference_offscreen() {
         assert!(
             packed_mae < 8.0,
             "packed edge flux failed for {font_name}: {packed_mae}"
+        );
+        assert!(
+            flux_bvh_mae < 8.0,
+            "flux BVH failed for {font_name}: {flux_bvh_mae}"
         );
         assert!(
             polygon_mae < 8.0,
@@ -329,6 +340,12 @@ fn edge_flux_matches_reference_offscreen() {
         });
         let packed_mae = alpha_edge_mean_absolute_difference(&packed_pixels, &reference);
         let packed_maximum = alpha_maximum_difference(&packed_pixels, &reference);
+        let flux_bvh = FluxBvhRenderer::new(gl.clone(), &font, &layout).unwrap();
+        let flux_bvh_pixels = render_and_read(&gl, || {
+            flux_bvh.render([WIDTH as f32, HEIGHT as f32]);
+        });
+        let flux_bvh_mae = alpha_edge_mean_absolute_difference(&flux_bvh_pixels, &reference);
+        let flux_bvh_maximum = alpha_maximum_difference(&flux_bvh_pixels, &reference);
         let polygon = PolygonFluxRenderer::new(gl.clone(), &font, &layout).unwrap();
         let polygon_pixels = render_and_read(&gl, || {
             polygon.render([WIDTH as f32, HEIGHT as f32]);
@@ -336,7 +353,7 @@ fn edge_flux_matches_reference_offscreen() {
         let polygon_mae = alpha_edge_mean_absolute_difference(&polygon_pixels, &reference);
         let polygon_maximum = alpha_maximum_difference(&polygon_pixels, &reference);
         eprintln!(
-            "flux {font_name} {sample} {glyph_px}px original/half/packed/polygon CPU{sample_grid} edge MAE/max: {mae:.3}/{maximum}, {half_mae:.3}/{half_maximum}, {packed_mae:.3}/{packed_maximum}, {polygon_mae:.3}/{polygon_maximum}"
+            "flux {font_name} {sample} {glyph_px}px original/half/packed/BVH/polygon CPU{sample_grid} edge MAE/max: {mae:.3}/{maximum}, {half_mae:.3}/{half_maximum}, {packed_mae:.3}/{packed_maximum}, {flux_bvh_mae:.3}/{flux_bvh_maximum}, {polygon_mae:.3}/{polygon_maximum}"
         );
         assert!(mae < 10.0, "magnified edge flux failed: {mae}");
         assert!(
@@ -346,6 +363,10 @@ fn edge_flux_matches_reference_offscreen() {
         assert!(
             packed_mae < 40.0,
             "magnified packed edge flux failed: {packed_mae}"
+        );
+        assert!(
+            flux_bvh_mae < 10.0,
+            "magnified flux BVH failed: {flux_bvh_mae}"
         );
         assert!(
             polygon_mae < 12.0,
@@ -446,6 +467,24 @@ fn edge_flux_matches_reference_offscreen() {
     assert!(
         packed_mae < 8.0,
         "rotated packed edge flux lost accuracy: {packed_mae}"
+    );
+
+    let mut flux_bvh = FluxBvhRenderer::new(gl.clone(), &font, &layout).unwrap();
+    Renderer::update_scene(
+        &mut flux_bvh,
+        &GlyphScene {
+            glyphs: vec![scene_glyph],
+        },
+    );
+    let flux_bvh_pixels = render_and_read(&gl, || {
+        flux_bvh.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    let flux_bvh_mae = alpha_edge_mean_absolute_difference(&flux_bvh_pixels, &reference);
+    let flux_bvh_maximum = alpha_maximum_difference(&flux_bvh_pixels, &reference);
+    eprintln!("rotated flux BVH 32px S CPU32 edge MAE/max: {flux_bvh_mae:.3}/{flux_bvh_maximum}");
+    assert!(
+        flux_bvh_mae < 8.0,
+        "rotated flux BVH lost accuracy: {flux_bvh_mae}"
     );
 
     let mut polygon = PolygonFluxRenderer::new(gl.clone(), &font, &layout).unwrap();
@@ -860,6 +899,13 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         packed_edge_flux.render([WIDTH as f32, HEIGHT as f32])
     });
 
+    let flux_bvh = FluxBvhRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let flux_bvh_pixels = render_and_read(&gl, || {
+        flux_bvh.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("flux BVH", &flux_bvh_pixels);
+    assert_gpu_timer(&gl, || flux_bvh.render([WIDTH as f32, HEIGHT as f32]));
+
     let polygon_flux = PolygonFluxRenderer::new(gl.clone(), &font, &layout).unwrap();
     let polygon_flux_pixels = render_and_read(&gl, || {
         polygon_flux.render([WIDTH as f32, HEIGHT as f32]);
@@ -970,6 +1016,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         Box::new(edge_flux),
         Box::new(half_edge_flux),
         Box::new(packed_edge_flux),
+        Box::new(flux_bvh),
         Box::new(polygon_flux),
         Box::new(outline_bvh),
         Box::new(reference),
