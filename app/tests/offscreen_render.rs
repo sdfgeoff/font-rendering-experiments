@@ -127,8 +127,7 @@ fn cpu_supersampling_reference_converges() {
     );
 }
 
-#[test]
-fn triangle_area_matches_reference_offscreen() {
+fn triangle_area_matches_reference_offscreen(gl: Arc<glow::Context>) {
     let font = FontData::load(corpus_font("DejaVuSans.ttf"), 0).unwrap();
     let glyph_id = font.face().glyph_index('S').unwrap().0;
     let layout = Layout {
@@ -140,7 +139,6 @@ fn triangle_area_matches_reference_offscreen() {
         }],
         ..Layout::default()
     };
-    let (gl, _current_context, _surface) = create_offscreen_context();
     unsafe {
         gl.viewport(0, 0, WIDTH as i32, HEIGHT as i32);
         gl.clear_color(0.0, 0.0, 0.0, 0.0);
@@ -228,9 +226,7 @@ fn triangle_area_matches_reference_offscreen() {
     }
 }
 
-#[test]
-fn edge_flux_matches_reference_offscreen() {
-    let (gl, _current_context, _surface) = create_offscreen_context();
+fn edge_flux_matches_reference_offscreen(gl: Arc<glow::Context>) {
     unsafe {
         gl.viewport(0, 0, WIDTH as i32, HEIGHT as i32);
         gl.clear_color(0.0, 0.0, 0.0, 0.0);
@@ -1458,6 +1454,8 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     let msdf_font = FontData::load(corpus_font("DejaVuSans.ttf"), 0).unwrap();
     validate_msdf_quality(&gl, &msdf_font);
     validate_msdf_complex_quality(&gl);
+    triangle_area_matches_reference_offscreen(gl.clone());
+    edge_flux_matches_reference_offscreen(gl);
 }
 
 fn validate_exact_strip_area(gl: &Arc<glow::Context>) {
