@@ -16,7 +16,7 @@ use lyon_tessellation::{
 };
 use text_render_core::{
     FontData, FrameMetrics, GlyphScene, Layout, RenderFrame, Renderer, RendererInfo, ResourceKind,
-    ResourceLedger, layout_scene, orthographic_camera,
+    ResourceLedger, affine_model_rows, layout_scene, orthographic_camera,
 };
 use ttf_parser::OutlineBuilder;
 
@@ -85,7 +85,7 @@ struct MeshRange {
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Instance {
-    model: [f32; 16],
+    model_rows: [f32; 12],
     color: [f32; 4],
 }
 
@@ -245,7 +245,7 @@ impl MeshRenderer {
             gl.enable_vertex_attrib_array(3);
             gl.vertex_attrib_pointer_f32(3, 1, glow::FLOAT, false, 20, 16);
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(instance_buffer));
-            for location in 4..9 {
+            for location in 4..8 {
                 gl.enable_vertex_attrib_array(location);
                 gl.vertex_attrib_pointer_f32(
                     location,
@@ -323,7 +323,7 @@ impl MeshRenderer {
             }
             let instance_start = self.instances.len();
             self.instances.push(Instance {
-                model: glyph.model,
+                model_rows: affine_model_rows(glyph.model),
                 color: glyph.color,
             });
             self.rendered_glyphs += 1;
@@ -435,7 +435,7 @@ impl MeshRenderer {
             self.gl
                 .bind_buffer(glow::ARRAY_BUFFER, Some(self.instance_buffer));
             for draw in &self.draws {
-                for location in 4..9 {
+                for location in 4..8 {
                     self.gl.vertex_attrib_pointer_f32(
                         location,
                         4,
