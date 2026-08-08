@@ -1,5 +1,16 @@
 use anyhow::Result;
 
+pub(crate) unsafe fn create_msdf_program(gl: &glow::Context) -> Result<glow::Program> {
+    unsafe {
+        create(
+            gl,
+            "multi-channel SDF",
+            "msdf.frag",
+            include_str!("../shaders/msdf.frag"),
+        )
+    }
+}
+
 pub(crate) unsafe fn create_gradient_program(gl: &glow::Context) -> Result<glow::Program> {
     unsafe {
         create(

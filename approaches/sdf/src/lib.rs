@@ -21,7 +21,9 @@ use text_render_core::{
     ResourceLedger, layout_scene, orthographic_camera,
 };
 
+mod msdf;
 mod programs;
+pub use msdf::MsdfRenderer;
 use programs::{
     create_combined_sat_program, create_cubic_program, create_curvature_program,
     create_gradient_program, create_packed_sat_program, create_program,
