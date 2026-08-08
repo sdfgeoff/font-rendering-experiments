@@ -173,17 +173,19 @@ not precision-limited at the tested minification scales.
 
 ### Flux BVH experiment
 
-The BVH produced the same measured MAE/max as full edge flux in all four 8 px
-font cases, at 192 px and 768 px, and under 32 px rotation. Its conservative
-transformed node bounds therefore preserve the original analytic calculation;
-subtree acceptance changes traversal work, not the coverage model.
+Before the straight-line specialization, the BVH produced the same measured
+MAE/max as full edge flux in all four 8 px font cases, at 192 px and 768 px,
+and under 32 px rotation. The smaller exact line integral changes floating-point
+order only slightly: the largest observed MAE shift was 0.020. Conservative
+transformed node bounds preserve the analytic calculation; subtree acceptance
+changes traversal work, not the coverage model.
 
 After adding six exact boundary moments to each already allocated node, tiny
-Rubik Dirt measured 68.621 ms and 2,937.5 KiB versus 144.988 ms and 1,561.5 KiB
-for linear edge iteration: a 53% speedup on the dense decorative outline.
+Rubik Dirt measured 60.576 ms and 2,937.5 KiB versus 144.988 ms and 1,561.5 KiB
+for linear edge iteration: a 58% speedup on the dense decorative outline.
 Wholly interior nodes now contribute their transformed Green-theorem integral
 without descending. The extra tests and traversal lose on simpler workloads:
-DejaVu measured 7.922 ms versus 5.536 ms; the earlier endpoint-only traversal
+DejaVu measured 8.312 ms versus 5.536 ms; the earlier endpoint-only traversal
 also measured 11.223 ms versus 9.095 ms on Dancing Script and 4.624 ms versus
 3.443 ms on IPA Gothic's Latin lorem glyphs. This is a strong dense-outline
 specialist, with the expected hierarchy memory and ordinary-font overhead.
