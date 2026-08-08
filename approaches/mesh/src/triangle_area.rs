@@ -23,6 +23,83 @@ struct Triangle {
 }
 
 #[derive(Clone, Copy)]
+struct Node {
+    bounds: [f32; 4],
+    area: f32,
+    escape: usize,
+    triangle: Option<Triangle>,
+}
+
+fn triangle_bounds(triangle: Triangle) -> [f32; 4] {
+    let [a, b, c] = triangle.points;
+    [
+        a[0].min(b[0]).min(c[0]),
+        a[1].min(b[1]).min(c[1]),
+        a[0].max(b[0]).max(c[0]),
+        a[1].max(b[1]).max(c[1]),
+    ]
+}
+
+fn triangle_area(triangle: Triangle) -> f32 {
+    let [a, b, c] = triangle.points;
+    0.5 * ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs()
+}
+
+fn emit_nodes(nodes: &mut Vec<Node>, triangles: &[Triangle], indices: &mut [usize]) {
+    let root = nodes.len();
+    let mut bounds = [
+        f32::INFINITY,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NEG_INFINITY,
+    ];
+    let mut area = 0.0;
+    for &index in indices.iter() {
+        let triangle = triangles[index];
+        let triangle_bounds = triangle_bounds(triangle);
+        bounds[0] = bounds[0].min(triangle_bounds[0]);
+        bounds[1] = bounds[1].min(triangle_bounds[1]);
+        bounds[2] = bounds[2].max(triangle_bounds[2]);
+        bounds[3] = bounds[3].max(triangle_bounds[3]);
+        area += triangle_area(triangle);
+    }
+    nodes.push(Node {
+        bounds,
+        area,
+        escape: 0,
+        triangle: None,
+    });
+    if indices.len() == 1 {
+        nodes[root].triangle = Some(triangles[indices[0]]);
+        nodes[root].escape = root + 1;
+        return;
+    }
+    let axis = usize::from(bounds[3] - bounds[1] > bounds[2] - bounds[0]);
+    indices.sort_unstable_by(|&left, &right| {
+        let left = triangles[left].points;
+        let right = triangles[right].points;
+        let left_center = (left[0][axis] + left[1][axis] + left[2][axis]) / 3.0;
+        let right_center = (right[0][axis] + right[1][axis] + right[2][axis]) / 3.0;
+        left_center.total_cmp(&right_center)
+    });
+    let middle = indices.len() / 2;
+    let (left, right) = indices.split_at_mut(middle);
+    emit_nodes(nodes, triangles, left);
+    emit_nodes(nodes, triangles, right);
+    nodes[root].escape = nodes.len();
+}
+
+fn build_nodes(triangles: &[Triangle]) -> Vec<Node> {
+    if triangles.is_empty() {
+        return Vec::new();
+    }
+    let mut indices: Vec<_> = (0..triangles.len()).collect();
+    let mut nodes = Vec::with_capacity(triangles.len() * 2 - 1);
+    emit_nodes(&mut nodes, triangles, &mut indices);
+    nodes
+}
+
+#[derive(Clone, Copy)]
 struct GlyphRange {
     offset: usize,
     count: usize,
@@ -46,7 +123,7 @@ pub struct TriangleAreaRenderer {
     triangle_texture: glow::Texture,
     glyph_triangles: HashMap<u16, Vec<Triangle>>,
     ranges: HashMap<u16, GlyphRange>,
-    triangles: Vec<Triangle>,
+    nodes: Vec<Node>,
     instances: Vec<Instance>,
     rendered_glyphs: usize,
     ledger: ResourceLedger,
@@ -97,7 +174,7 @@ impl TriangleAreaRenderer {
             triangle_texture,
             glyph_triangles: HashMap::new(),
             ranges: HashMap::new(),
-            triangles: Vec::new(),
+            nodes: Vec::new(),
             instances: Vec::new(),
             rendered_glyphs: 0,
             ledger: ResourceLedger::default(),
@@ -110,7 +187,7 @@ impl TriangleAreaRenderer {
     pub fn info() -> RendererInfo {
         RendererInfo {
             name: "Triangle area integration",
-            description: "Analytically clips cached fill triangles against each pixel footprint",
+            description: "Stackless area BVH analytically integrates cached fill triangles",
             resolution_independent: true,
         }
     }
@@ -146,7 +223,7 @@ impl TriangleAreaRenderer {
     }
 
     fn rebuild(&mut self, font: &FontData) -> Result<()> {
-        self.triangles.clear();
+        self.nodes.clear();
         self.ranges.clear();
         let mut glyph_ids: Vec<_> = self.glyph_triangles.keys().copied().collect();
         glyph_ids.sort_unstable();
@@ -164,26 +241,39 @@ impl TriangleAreaRenderer {
                     ]
                 })
                 .unwrap_or([0.0; 4]);
+            let mut glyph_nodes = build_nodes(glyph_triangles);
+            let start = self.nodes.len();
+            for node in &mut glyph_nodes {
+                node.escape += start;
+            }
+            self.nodes.extend(glyph_nodes);
             self.ranges.insert(
                 glyph_id,
                 GlyphRange {
-                    offset: self.triangles.len(),
-                    count: glyph_triangles.len(),
+                    offset: start,
+                    count: self.nodes.len() - start,
                     bounds,
                 },
             );
-            self.triangles.extend_from_slice(glyph_triangles);
         }
 
-        let mut texels = Vec::<[f32; 4]>::with_capacity(self.triangles.len() * 2);
-        for triangle in &self.triangles {
+        let mut texels = Vec::<[f32; 4]>::with_capacity(self.nodes.len() * 3);
+        for node in &self.nodes {
+            texels.push(node.bounds);
+            let points = node.triangle.map(|triangle| triangle.points);
+            texels.push(points.map_or([0.0; 4], |points| {
+                [points[0][0], points[0][1], points[1][0], points[1][1]]
+            }));
             texels.push([
-                triangle.points[0][0],
-                triangle.points[0][1],
-                triangle.points[1][0],
-                triangle.points[1][1],
+                points.map_or(0.0, |points| points[2][0]),
+                points.map_or(0.0, |points| points[2][1]),
+                node.area,
+                if node.triangle.is_some() {
+                    -(node.escape as f32 + 1.0)
+                } else {
+                    node.escape as f32 + 1.0
+                },
             ]);
-            texels.push([triangle.points[2][0], triangle.points[2][1], 0.0, 0.0]);
         }
         let texel_count = texels.len().max(1);
         let height = texel_count.div_ceil(TEXTURE_WIDTH);
@@ -205,7 +295,7 @@ impl TriangleAreaRenderer {
         }
         self.ledger.set(
             ResourceKind::Texture,
-            "triangle area data",
+            "triangle area BVH",
             texels.len() * size_of::<[f32; 4]>(),
         );
         Ok(())
@@ -343,5 +433,28 @@ unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program> {
                 ),
             ],
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn triangle_bvh_preserves_area_and_escape() {
+        let triangles = [
+            Triangle {
+                points: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            },
+            Triangle {
+                points: [[1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            },
+        ];
+        let nodes = build_nodes(&triangles);
+        assert_eq!(nodes.len(), 3);
+        assert_eq!(nodes[0].escape, nodes.len());
+        assert!((nodes[0].area - 1.0).abs() < 1.0e-6);
+        assert!(nodes[0].triangle.is_none());
+        assert!(nodes[1..].iter().all(|node| node.triangle.is_some()));
     }
 }

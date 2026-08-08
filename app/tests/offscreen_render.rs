@@ -122,6 +122,107 @@ fn cpu_supersampling_reference_converges() {
 }
 
 #[test]
+fn triangle_area_matches_reference_offscreen() {
+    let font = FontData::load(corpus_font("DejaVuSans.ttf"), 0).unwrap();
+    let glyph_id = font.face().glyph_index('S').unwrap().0;
+    let layout = Layout {
+        glyphs: vec![GlyphInstance {
+            glyph_id,
+            x: 120.25,
+            baseline_y: 220.375,
+            px: 8.0,
+        }],
+        ..Layout::default()
+    };
+    let (gl, _current_context, _surface) = create_offscreen_context();
+    unsafe {
+        gl.viewport(0, 0, WIDTH as i32, HEIGHT as i32);
+        gl.clear_color(0.0, 0.0, 0.0, 0.0);
+    }
+    let renderer = TriangleAreaRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let pixels = render_and_read(&gl, || {
+        renderer.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    let reference =
+        cpu_outline_sampled_scene_glyph(&font, &layout_scene(&font, &layout).glyphs[0], 32);
+    let mae = alpha_edge_mean_absolute_difference(&pixels, &reference);
+    let maximum = alpha_maximum_difference(&pixels, &reference);
+    eprintln!("triangle area 8px S CPU32 edge MAE/max: {mae:.3}/{maximum}");
+    assert!(covered_pixel_count(&pixels) > 10);
+    assert!(mae < 8.0, "triangle area integration lost accuracy: {mae}");
+
+    let units = f32::from(font.summary().units_per_em);
+    let scale = 32.0 / units;
+    let (sin, cos) = 0.43_f32.sin_cos();
+    let scene_glyph = SceneGlyph {
+        glyph_id,
+        model: [
+            cos * scale,
+            sin * scale,
+            0.0,
+            0.0,
+            sin * scale,
+            -cos * scale,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            scale,
+            0.0,
+            220.25,
+            260.375,
+            0.0,
+            1.0,
+        ],
+        color: [1.0; 4],
+        order: 0,
+    };
+    let mut renderer = renderer;
+    Renderer::update_scene(
+        &mut renderer,
+        &GlyphScene {
+            glyphs: vec![scene_glyph],
+        },
+    );
+    let pixels = render_and_read(&gl, || {
+        renderer.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    let reference = cpu_outline_sampled_scene_glyph(&font, &scene_glyph, 32);
+    let mae = alpha_edge_mean_absolute_difference(&pixels, &reference);
+    let maximum = alpha_maximum_difference(&pixels, &reference);
+    eprintln!("rotated triangle area 32px S CPU32 edge MAE/max: {mae:.3}/{maximum}");
+    assert!(mae < 8.0, "rotated triangle area lost accuracy: {mae}");
+
+    for (font_name, sample) in [
+        ("DancingScript[wght].ttf", 'g'),
+        ("RubikDirt-Regular.ttf", 'R'),
+        ("ipag.ttf", '語'),
+    ] {
+        let font = FontData::load(corpus_font(font_name), 0).unwrap();
+        let glyph_id = font.face().glyph_index(sample).unwrap().0;
+        let layout = Layout {
+            glyphs: vec![GlyphInstance {
+                glyph_id,
+                x: 120.25,
+                baseline_y: 220.375,
+                px: 8.0,
+            }],
+            ..Layout::default()
+        };
+        let renderer = TriangleAreaRenderer::new(gl.clone(), &font, &layout).unwrap();
+        let pixels = render_and_read(&gl, || {
+            renderer.render([WIDTH as f32, HEIGHT as f32]);
+        });
+        let scene = layout_scene(&font, &layout);
+        let reference = cpu_outline_sampled_scene_glyph(&font, &scene.glyphs[0], 32);
+        let mae = alpha_edge_mean_absolute_difference(&pixels, &reference);
+        let maximum = alpha_maximum_difference(&pixels, &reference);
+        eprintln!("triangle area {font_name} {sample} 8px CPU32 edge MAE/max: {mae:.3}/{maximum}");
+        assert!(mae < 3.0, "triangle area failed for {font_name}: {mae}");
+    }
+}
+
+#[test]
 fn all_renderers_produce_valid_pixels_offscreen() {
     let Some(font_path) = find_test_font() else {
         eprintln!("skipping off-screen render: no system test font found");
