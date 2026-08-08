@@ -162,6 +162,28 @@ not precision-limited at the tested minification scales.
 40. **Signed displacement field:** stores normalized closest-outline `dx`, `dy`, and signed distance in packed `RGB10`. The shader uses the vector as a local normal, transforms it by the transposed screen-to-atlas Jacobian, and converts design distance to a locally screen-correct distance.
 41. **Covariant SDF:** retains bilinearly sampled scalar `R16F` distance but fetches the analytic `R8` normal from the nearest texel. The normal transforms covariantly through the local derivative Jacobian, separating stable distance interpolation from transform-correct antialiasing.
 42. **Unit-normal SDF:** packs signed-distance unit normal x/y and signed distance into one `RGB8` texel. The filtered normal is renormalized and transformed covariantly, providing a one-fetch local edge model.
+43. **EWA coverage:** derives a local source-space pixel ellipse from UV derivatives, chooses a coverage-pyramid mip from its minor axis, and takes eight Gaussian-weighted samples along the residual major axis.
+
+### EWA coverage experiment
+
+EWA targets average pixel energy rather than outline reconstruction. On a 9 px
+glyph rotated, stretched 3.8×, and compressed to 0.45× on the other axis, it
+improved CPU-32× edge MAE from coverage pyramid's 25.554 to 23.247, although
+maximum error rose from 83 to 92. The perspective contract also passed without
+a view-specific path.
+
+Axis-aligned 8 px results were mixed. Relative to the coverage pyramid, EWA
+measured 31.192 versus 25.077 MAE for DejaVu `S`, 23.056 versus 22.333 for
+Dancing Script `g`, exactly 28.415 for both on Rubik Dirt `R`, and exactly
+25.612 for both on IPA Gothic `語`. The technique is therefore useful mainly
+for anisotropic footprints, not as a general replacement for trilinear mip
+sampling.
+
+Three repeated DejaVu runs measured 0.072–0.080 ms median GPU time versus
+0.069–0.070 ms for the coverage pyramid, with identical 2,222.8 KiB storage.
+Rubik Dirt measured 0.087–0.094 ms versus 0.076–0.088 ms, with identical
+3,588.2 KiB. Its bounded derivative/eigenvalue work adds little on the tested
+GPU, while the eight taps activate only when residual anisotropy is material.
 
 ### Unit-normal SDF experiment
 
