@@ -1304,7 +1304,7 @@ mod tests {
     #[test]
     fn technique_registry_is_lazy() {
         let registry = technique_registry();
-        assert_eq!(registry.len(), 47);
+        assert_eq!(registry.len(), 48);
         assert_eq!(registry.iter().filter(|entry| entry.visible).count(), 2);
         assert!(registry.iter().all(|entry| entry.renderer.is_none()));
     }

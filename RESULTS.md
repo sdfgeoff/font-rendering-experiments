@@ -165,6 +165,30 @@ not precision-limited at the tested minification scales.
 43. **EWA coverage:** derives a local source-space pixel ellipse from UV derivatives, chooses a coverage-pyramid mip from its minor axis, and takes eight Gaussian-weighted samples along the residual major axis.
 44. **Affine coverage quadrature:** maps each screen pixel to its derivative-derived atlas-space parallelogram and integrates it with sixteen midpoint samples. A mip selected for each sub-footprint supplies unresolved detail without changing the pixel's affine shape.
 45. **Triangle area integration:** tessellates glyph volume into non-overlapping triangles organized in a stackless BVH. Nodes wholly inside the pixel contribute stored area directly; boundary leaves are clipped analytically against the derivative-derived pixel parallelogram.
+46. **Edge flux integration:** maps original directed line/quadratic edges into the derivative-defined unit pixel. Green's theorem reduces covered area to closed-form integrals of clamped horizontal span against `dy`, without tessellating or sampling the interior.
+
+### Edge flux integration experiment
+
+For outlines whose winding magnitude is at most one, the flux formulation gives
+a compact direct area integral. At axis-aligned 8 px, CPU-32x edge MAE/max was
+1.179/22 for DejaVu `S` and 0.062/1 for Dancing Script `g`. It stores two
+`RGBA32F` texels per original segment and submits one quad per glyph.
+
+The experiment also identified two important limitations. Nonzero-winding fonts
+may contain overlapping same-direction contours: integrating winding counts
+those regions repeatedly rather than taking their union. Rubik Dirt `R`
+therefore measured 8.756/30 and IPA Gothic `語` measured 41.170/238. The current
+derivative-basis implementation also suffers cancellation outliers after
+rotation; a rotated 32 px DejaVu `S` measured 25.074/255. Both failures are
+visible in the independent reference comparison and are retained as negative
+results rather than hidden behind another renderer.
+
+The simple representation is relatively efficient. Three DejaVu tiny-text
+runs measured 5.569–5.574 ms median GPU time and 873.5 KiB, versus
+7.602–7.614 ms and 889.5 KiB for exact strips. Rubik Dirt measured
+185.559–185.875 ms and 1,561.5 KiB, versus 214.118–216.355 ms and 2,585.5 KiB.
+Thus flux avoids strip construction and storage, but does not meet the full
+font-topology and transform-quality requirements in its present form.
 
 ### Triangle area integration experiment
 
