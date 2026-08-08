@@ -306,6 +306,12 @@ fn edge_flux_matches_reference_offscreen() {
         });
         let mae = alpha_edge_mean_absolute_difference(&pixels, &reference);
         let maximum = alpha_maximum_difference(&pixels, &reference);
+        let half = HalfEdgeFluxRenderer::new(gl.clone(), &font, &layout).unwrap();
+        let half_pixels = render_and_read(&gl, || {
+            half.render([WIDTH as f32, HEIGHT as f32]);
+        });
+        let half_mae = alpha_edge_mean_absolute_difference(&half_pixels, &reference);
+        let half_maximum = alpha_maximum_difference(&half_pixels, &reference);
         let polygon = PolygonFluxRenderer::new(gl.clone(), &font, &layout).unwrap();
         let polygon_pixels = render_and_read(&gl, || {
             polygon.render([WIDTH as f32, HEIGHT as f32]);
@@ -313,9 +319,13 @@ fn edge_flux_matches_reference_offscreen() {
         let polygon_mae = alpha_edge_mean_absolute_difference(&polygon_pixels, &reference);
         let polygon_maximum = alpha_maximum_difference(&polygon_pixels, &reference);
         eprintln!(
-            "flux {font_name} {sample} {glyph_px}px original/polygon CPU{sample_grid} edge MAE/max: {mae:.3}/{maximum}, {polygon_mae:.3}/{polygon_maximum}"
+            "flux {font_name} {sample} {glyph_px}px original/half/polygon CPU{sample_grid} edge MAE/max: {mae:.3}/{maximum}, {half_mae:.3}/{half_maximum}, {polygon_mae:.3}/{polygon_maximum}"
         );
         assert!(mae < 10.0, "magnified edge flux failed: {mae}");
+        assert!(
+            half_mae < 30.0,
+            "magnified half edge flux failed: {half_mae}"
+        );
         assert!(
             polygon_mae < 12.0,
             "magnified polygon flux failed: {polygon_mae}"

@@ -167,6 +167,22 @@ not precision-limited at the tested minification scales.
 45. **Triangle area integration:** tessellates glyph volume into non-overlapping triangles organized in a stackless BVH. Nodes wholly inside the pixel contribute stored area directly; boundary leaves are clipped analytically against the derivative-derived pixel parallelogram.
 46. **Edge flux integration:** maps original directed line/quadratic edges into the derivative-defined unit pixel. Green's theorem reduces covered area to closed-form integrals of clamped horizontal span against `dy`, without tessellating or sampling the interior.
 47. **Polygon-union flux:** resolves the TTF nonzero fill into a directed polygon boundary through tessellation, removes all shared interior edges, and applies the same analytic line-flux integral without retaining the interior mesh.
+48. **Half edge flux:** stores original directed line/quadratic edges in `RGBA16F` rather than `RGBA32F`, then executes the identical analytic flux shader. This isolates half-precision coordinate quantization from the area formulation.
+
+### Half edge flux experiment
+
+At 8 px the half and full variants produced identical CPU-32x edge MAE/max on
+all four tested fonts: 0.429/2 for DejaVu `S`, 0.062/1 for Dancing Script `g`,
+0.634/2 for Rubik Dirt `R`, and 2.788/7 for IPA Gothic `語`. The rotated 32 px
+case changed from 0.235/2 to 0.282/2. At 192 px it changed from 0.797/8 to
+1.127/11, and at 768 px against CPU-4x from 5.918/32 to 6.102/32.
+
+DejaVu tiny text measured 5.542 ms and 865.5 KiB, effectively identical in
+time to full precision at 5.545 ms and 873.5 KiB because its segment texture
+occupies only one padded row. Rubik Dirt measured 143.901–144.022 ms and
+1,209.5 KiB versus 144.833 ms and 1,561.5 KiB. Half storage therefore saves
+352 KiB and a small amount of bandwidth on the dense font, with very modest
+quality loss at strong magnification.
 
 ### Polygon-union flux experiment
 
