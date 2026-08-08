@@ -62,6 +62,7 @@ use text_render_core::{
     Camera, FontData, GlyphInstance, GlyphScene, Layout, LayoutEngine, LayoutOptions, RenderFrame,
     Renderer, SceneGlyph, Workload, layout_scene,
 };
+use unit_normal_sdf_renderer::UnitNormalSdfRenderer;
 use winit::event_loop::EventLoop;
 #[cfg(target_os = "linux")]
 use winit::platform::x11::EventLoopBuilderExtX11 as _;
@@ -338,6 +339,13 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert_visible_output("covariant SDF", &covariant_pixels);
     assert_gpu_timer(&gl, || covariant.render([WIDTH as f32, HEIGHT as f32]));
 
+    let unit_normal = UnitNormalSdfRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let unit_normal_pixels = render_and_read(&gl, || {
+        unit_normal.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("unit-normal SDF", &unit_normal_pixels);
+    assert_gpu_timer(&gl, || unit_normal.render([WIDTH as f32, HEIGHT as f32]));
+
     let sdf_sat = SdfSatRenderer::new(gl.clone(), &font, &layout).unwrap();
     let sdf_sat_pixels = render_and_read(&gl, || {
         sdf_sat.render([WIDTH as f32, HEIGHT as f32]);
@@ -542,6 +550,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         Box::new(msdf),
         Box::new(displacement),
         Box::new(covariant),
+        Box::new(unit_normal),
         Box::new(sdf_sat),
         Box::new(packed_sdf_sat),
         Box::new(cubic_sdf),
@@ -1162,7 +1171,7 @@ fn validate_signed_displacement_transform(gl: &Arc<glow::Context>) {
         ("anisotropic rotated", anisotropic),
     ] {
         eprintln!(
-            "{label} scalar/gradient/vector/covariant CPU32 edge MAE/max: {:.3}/{}, {:.3}/{}, {:.3}/{}, {:.3}/{}",
+            "{label} scalar/gradient/vector/covariant/unit-normal CPU32 edge MAE/max: {:.3}/{}, {:.3}/{}, {:.3}/{}, {:.3}/{}, {:.3}/{}",
             quality.scalar.0,
             quality.scalar.1,
             quality.gradient.0,
@@ -1170,7 +1179,9 @@ fn validate_signed_displacement_transform(gl: &Arc<glow::Context>) {
             quality.displacement.0,
             quality.displacement.1,
             quality.covariant.0,
-            quality.covariant.1
+            quality.covariant.1,
+            quality.unit_normal.0,
+            quality.unit_normal.1
         );
         assert!(
             quality.covariant.0 < 40.0,
@@ -1184,6 +1195,7 @@ struct SdfTransformQuality {
     gradient: (f32, u8),
     displacement: (f32, u8),
     covariant: (f32, u8),
+    unit_normal: (f32, u8),
 }
 
 fn measure_signed_displacement_transform(
@@ -1252,6 +1264,11 @@ fn measure_signed_displacement_transform(
     let covariant_pixels = render_and_read(gl, || {
         covariant.render([WIDTH as f32, HEIGHT as f32]);
     });
+    let mut unit_normal = UnitNormalSdfRenderer::new(gl.clone(), font, &layout).unwrap();
+    Renderer::update_scene(&mut unit_normal, &scene);
+    let unit_normal_pixels = render_and_read(gl, || {
+        unit_normal.render([WIDTH as f32, HEIGHT as f32]);
+    });
     let quality = |pixels: &[u8]| {
         (
             alpha_edge_mean_absolute_difference(pixels, &cpu),
@@ -1263,6 +1280,7 @@ fn measure_signed_displacement_transform(
         gradient: quality(&gradient_pixels),
         displacement: quality(&displacement_pixels),
         covariant: quality(&covariant_pixels),
+        unit_normal: quality(&unit_normal_pixels),
     }
 }
 
@@ -1302,21 +1320,28 @@ fn validate_signed_displacement_scales(gl: &Arc<glow::Context>) {
             let covariant_pixels = render_and_read(gl, || {
                 covariant.render([WIDTH as f32, HEIGHT as f32]);
             });
+            let unit_normal = UnitNormalSdfRenderer::new(gl.clone(), &font, &layout).unwrap();
+            let unit_normal_pixels = render_and_read(gl, || {
+                unit_normal.render([WIDTH as f32, HEIGHT as f32]);
+            });
             let scalar_mae = alpha_edge_mean_absolute_difference(&scalar_pixels, &reference);
             let gradient_mae = alpha_edge_mean_absolute_difference(&gradient_pixels, &reference);
             let displacement_mae =
                 alpha_edge_mean_absolute_difference(&displacement_pixels, &reference);
             let covariant_mae = alpha_edge_mean_absolute_difference(&covariant_pixels, &reference);
+            let unit_normal_mae =
+                alpha_edge_mean_absolute_difference(&unit_normal_pixels, &reference);
             let scalar_max = alpha_maximum_difference(&scalar_pixels, &reference);
             let gradient_max = alpha_maximum_difference(&gradient_pixels, &reference);
             let displacement_max = alpha_maximum_difference(&displacement_pixels, &reference);
             let covariant_max = alpha_maximum_difference(&covariant_pixels, &reference);
+            let unit_normal_max = alpha_maximum_difference(&unit_normal_pixels, &reference);
             eprintln!(
-                "covariant {font_name} {sample} {glyph_px}px scalar/gradient/vector/covariant edge MAE/max: {scalar_mae:.3}/{scalar_max}, {gradient_mae:.3}/{gradient_max}, {displacement_mae:.3}/{displacement_max}, {covariant_mae:.3}/{covariant_max}"
+                "unit-normal {font_name} {sample} {glyph_px}px scalar/gradient/vector/covariant/unit-normal edge MAE/max: {scalar_mae:.3}/{scalar_max}, {gradient_mae:.3}/{gradient_max}, {displacement_mae:.3}/{displacement_max}, {covariant_mae:.3}/{covariant_max}, {unit_normal_mae:.3}/{unit_normal_max}"
             );
             assert!(
-                covariant_mae < 90.0,
-                "covariant SDF reconstruction failed for {font_name} at {glyph_px}px"
+                unit_normal_mae < 90.0,
+                "unit-normal SDF reconstruction failed for {font_name} at {glyph_px}px"
             );
         }
     }

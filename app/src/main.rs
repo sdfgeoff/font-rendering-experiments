@@ -54,6 +54,7 @@ use text_render_core::{
     Camera, FontData, FrameMetrics, GlyphScene, Layout, LayoutEngine, LayoutOptions, RenderFrame,
     Renderer, SceneGlyph, TextRun, Workload, WorkloadKind,
 };
+use unit_normal_sdf_renderer::UnitNormalSdfRenderer;
 
 const DEFAULT_FONT_CANDIDATES: &[&str] = &[
     "/usr/share/fonts/TTF/DejaVuSans.ttf",
@@ -868,6 +869,9 @@ fn approach_summary(id: &str) -> &'static str {
         "covariant-sdf" => {
             "Bilinearly samples continuous-outline scalar distance while fetching its analytic normal from the nearest texel. Transforming that normal by the transposed screen-to-atlas Jacobian yields rotationally invariant, anisotropic antialiasing without interpolating full closest-point vectors."
         }
+        "unit-normal-sdf" => {
+            "Packs a signed-distance unit normal and scalar distance into one RGB10 texel. One filtered lookup supplies both values for covariant Jacobian antialiasing, trading discrete nearest-normal stability for lower texture-fetch cost."
+        }
         "curvature-sdf" => {
             "Estimates second-order distance variation from neighbouring gradient directions. It explores curvature-aware reconstruction, but its extra samples can amplify direction discontinuities."
         }
@@ -958,6 +962,7 @@ fn technique_registry() -> Vec<TechniqueEntry> {
     add!("cubic-sdf", CubicSdfRenderer);
     add!("gradient-sdf", GradientSdfRenderer);
     add!("covariant-sdf", CovariantSdfRenderer);
+    add!("unit-normal-sdf", UnitNormalSdfRenderer);
     add!("curvature-sdf", CurvatureSdfRenderer);
     add!("slug", SlugRenderer);
     add!("hybrid", HybridRenderer);
@@ -1279,7 +1284,7 @@ mod tests {
     #[test]
     fn technique_registry_is_lazy() {
         let registry = technique_registry();
-        assert_eq!(registry.len(), 43);
+        assert_eq!(registry.len(), 44);
         assert_eq!(registry.iter().filter(|entry| entry.visible).count(), 2);
         assert!(registry.iter().all(|entry| entry.renderer.is_none()));
     }
