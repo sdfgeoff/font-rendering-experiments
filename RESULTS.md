@@ -160,6 +160,29 @@ not precision-limited at the tested minification scales.
 38. **Spline area tree:** treats exact sparse dyadic cell averages as compact linear B-spline coefficients. The shader integrates every overlapping tent over the derivative-sized pixel box at two adjacent scales.
 39. **Multi-channel SDF:** colours smooth outline spans cyan, magenta, and yellow, stores exact line/quadratic distances in `RGB8`, and reconstructs the boundary from the median. Dense decorative and CJK outlines use conservative all-channel scalar encoding to avoid colour collisions.
 40. **Signed displacement field:** stores normalized closest-outline `dx`, `dy`, and signed distance in packed `RGB10`. The shader uses the vector as a local normal, transforms it by the transposed screen-to-atlas Jacobian, and converts design distance to a locally screen-correct distance.
+41. **Covariant SDF:** retains bilinearly sampled scalar `R16F` distance but fetches the analytic `R8` normal from the nearest texel. The normal transforms covariantly through the local derivative Jacobian, separating stable distance interpolation from transform-correct antialiasing.
+
+### Covariant SDF experiment
+
+This isolates the successful part of signed displacement fields while avoiding
+bilinear interpolation of full closest-point vectors. Against the CPU 32×
+reference, rotated similarity-transform MAE/max improved from scalar SDF's
+17.614/40 and displacement's 7.677/108 to **5.284/28**. Under the severe
+rotated anisotropic transform, scalar measured 18.083/94, displacement
+9.227/118, and covariant SDF **6.125/83**.
+
+At 8 px it improved or closely matched displacement across DejaVu Sans,
+Dancing Script, Rubik Dirt, and IPA Gothic. At 192 px it measured 5.761 MAE
+for DejaVu `S`, 8.319 for Dancing Script `g`, 44.453 for Rubik Dirt `R`, and
+11.523 for IPA Gothic `語`; scalar SDF measured 14.636, 17.896, 54.236, and
+11.912 respectively.
+
+Three repeated DejaVu runs measured 0.214–0.229 ms median GPU time, 1,625.5
+KiB, and 42–47 ms builds, versus scalar SDF's 0.157–0.177 ms, 1,369.5 KiB,
+and 45–47 ms. Rubik Dirt measured 0.245–0.249 ms versus 0.172–0.178 ms. The
+extra normal lookup costs roughly 0.06–0.07 ms in this workload, but provides
+the best transformed SDF accuracy tested so far and avoids the displacement
+field's worst-pixel regressions.
 
 ### Signed displacement-field experiment
 
