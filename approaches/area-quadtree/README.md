@@ -10,7 +10,7 @@ descend. A finest-level partial cell assumes its integrated energy is uniform.
 This directly approximates average pixel energy and avoids a dense atlas.
 Traversal stops once a cell is at most half the pixel footprint on each axis,
 using the cell's analytic average as a bounded-cost residual. On the release
-8 px benchmark it uses 33,720 nodes and 1,401.5 KiB, scores 8.156 MAE against
+8 px benchmark it uses 33,720 nodes and 1,279.0 KiB, scores 8.156 MAE against
 the shared reference, and costs 1.360 ms. The SAT scores 14.296 MAE in
 0.129 ms while using 4,963.5 KiB. On the normal 9,213-glyph workload the area
 tree scores 6.797 MAE in 2.947 ms, versus the analytic Haar tree at

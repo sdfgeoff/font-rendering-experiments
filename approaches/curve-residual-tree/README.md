@@ -23,7 +23,7 @@ strip once. This avoids a full metadata texture parallel to the node tree.
 
 On the dense DejaVu Sans lorem workload, the depth-six prototype renders in
 6.24 ms GPU p50 using 1,090.2 KiB. The depth-eight integrated area tree is
-faster at 3.49 ms but uses 1,401.5 KiB and exposes its finite leaf model under
+faster at 3.49 ms but uses 1,279.0 KiB and exposes its finite leaf model under
 enough magnification. Direct exact strips take 8.68 ms and 767.0 KiB. At 8 px,
 the three results are 2.80, 1.59, and 7.60 ms respectively. Construction is
 14.5 ms versus 41.4 ms for the deeper area tree and 7.7 ms for direct strips.

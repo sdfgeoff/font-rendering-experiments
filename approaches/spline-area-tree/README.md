@@ -20,7 +20,7 @@ parallelogram. Those limitations are measured rather than hidden.
 ## Result
 
 The raw-coefficient hypothesis is rejected. On the 9,213-glyph DejaVu Sans
-workload, the spline tree uses the same 33,720 nodes and 1,401.5 KiB as analytic
+workload, the spline tree uses the same 33,720 nodes and 1,279.0 KiB as analytic
 Haar, but renders in 3.137 ms GPU p50 rather than 0.902 ms. Reference MAE rises
 from 13.036 to 38.725. Across four ordinary, script, rough, and CJK glyphs, its
 8 px aggregate MAE is 37.382 versus Haar's 19.064; at 192 px it is 27.121

@@ -18,8 +18,8 @@ each visited cell and two additional 8-bit channels.
 ## Measured result
 
 On the 9,213-glyph DejaVu benchmark it scores 5.316 reference MAE at 1.283 ms
-GPU p50 and uses 1,625.5 KiB. The radial variant scores 5.527/1.188 ms at
-1,369.5 KiB. At 8 px the full tensor reaches 6.034 MAE in 0.655 ms, and its
+GPU p50 and uses 1,503.0 KiB. The radial variant scores 5.527/1.188 ms at
+1,247.0 KiB. At 8 px the full tensor reaches 6.034 MAE in 0.655 ms, and its
 six-font aggregate of 7.453/82 nearly matches the dense SAT's 7.431/76 at one
 third of the memory. Focused 192–768 px edge MAE is 3.071–6.833, a substantial
 improvement over the radial variant's 7.519–15.433 range.

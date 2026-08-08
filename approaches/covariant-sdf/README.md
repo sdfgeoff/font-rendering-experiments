@@ -21,6 +21,6 @@ closest-point vectors.
 
 Across the four-font 8 px and 192 px cases, covariant SDF improved on scalar
 mean error in every measured case. Three repeated DejaVu runs measured
-0.214–0.229 ms median GPU time and 1,625.5 KiB versus scalar SDF's
-0.157–0.177 ms and 1,369.5 KiB. Rubik Dirt measured 0.245–0.249 ms versus
+0.214–0.229 ms median GPU time and 1,503.0 KiB versus scalar SDF's
+0.157–0.177 ms and 1,247.0 KiB. Rubik Dirt measured 0.245–0.249 ms versus
 0.172–0.178 ms.

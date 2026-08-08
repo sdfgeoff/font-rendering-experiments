@@ -21,7 +21,7 @@ exact outline renderer.
 The selected level keeps cells between one quarter and one half of the larger
 footprint dimension, so an axis-aligned query touches no more than a fixed 5×5
 neighbourhood. On the release 8 px benchmark this scores 6.472 MAE in 0.503 ms
-using 1,241.5 KiB. The moment tree scores 6.029/2.311 ms/1,945.5 KiB and dense
+using 1,119.0 KiB. The moment tree scores 6.029/2.311 ms/1,823.0 KiB and dense
 SAT scores 14.296/0.132 ms/4,963.5 KiB. Across the six-font tiny corpus, the
 grid's 7.904/89 aggregate MAE/maximum stays close to moment tree at 7.595/82
 and SAT at 7.431/76.

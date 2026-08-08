@@ -22,7 +22,7 @@ ringing near discontinuous glyph boundaries, especially under magnification.
 The triangular basis is consistently cheaper than the Fourier experiment on
 the test Radeon: dense 16 px text takes 1.11 ms GPU p50 versus 2.43 ms, and
 dense 8 px text takes 0.510 ms versus 1.16 ms. Total ordinary allocation is
-866.9 versus 873.4 KiB. Direct outline construction now takes a median 8.1 ms
+744.4 versus 750.9 KiB. Direct outline construction now takes a median 8.1 ms
 on DejaVu Sans and 50.6 ms on rough Rubik Dirt, down from 11.4 and 91.4 ms for
 the former 48-cell projection.
 

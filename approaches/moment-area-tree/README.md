@@ -16,7 +16,7 @@ glyph scene contract remain identical to the direct area-tree renderer.
 
 On the 8 px DejaVu benchmark, first moments reduce MAE from the uniform
 area-tree's 8.156 to 6.029. GPU time rises from 1.625 to 2.289 ms and storage
-from 1,401.5 to 1,945.5 KiB. Across the six-font tiny corpus, the moment tree
+from 1,279.0 to 1,823.0 KiB. Across the six-font tiny corpus, the moment tree
 scores 7.595/82 aggregate MAE/maximum, essentially matching the dense SAT's
 7.431/76 while using 61% less memory. On the normal 9,213-glyph workload it
 scores 5.297 MAE in 5.283 ms, versus exact strips at 5.825/8.734 ms and the

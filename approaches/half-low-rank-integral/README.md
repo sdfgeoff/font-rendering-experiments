@@ -14,7 +14,7 @@ the x/y differences are multiplied.
 Half precision does not measurably harm the six-font 8 px corpus: it scores
 8.904/88 aggregate MAE/maximum versus `RGBA32F`'s 8.956/89. It reduces dense
 8 px GPU p50 from 0.203 to 0.115 ms and ordinary p50 from 0.470 to 0.214 ms.
-Total ordinary allocation falls from 955.0 to 906.2 KiB; factor storage itself
+Total ordinary allocation falls from 832.5 to 783.7 KiB; factor storage itself
 is exactly halved, but the common 96-byte instance stream dominates this dense
 workload. Construction remains roughly 25 ms because factorization is
 unchanged.

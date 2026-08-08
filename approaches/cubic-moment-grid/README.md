@@ -18,8 +18,8 @@ magnification gap without returning to per-pixel BREP evaluation.
 
 On the standard DejaVu workload, the cubic grid improves glyph-region MAE from
 the full quadratic grid's 5.316 to 4.695. At 8 px it improves 6.034 to 5.642;
-GPU p50 rises from 0.655 to 0.956 ms and total allocation from 1,625.5 to
-2,137.4 KiB. Across six varied 8 px fonts it scores 7.329/77 aggregate
+GPU p50 rises from 0.655 to 0.956 ms and total allocation from 1,503.0 to
+2,014.9 KiB. Across six varied 8 px fonts it scores 7.329/77 aggregate
 MAE/maximum, narrowly better than the full-moment grid's 7.453/82 and the
 sampled SAT's 7.431/76.
 

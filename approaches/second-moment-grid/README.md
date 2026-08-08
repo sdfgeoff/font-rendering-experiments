@@ -19,8 +19,8 @@ oriented features would require additional channels.
 ## Measured result
 
 On the 9,213-glyph DejaVu benchmark it scores 5.527 reference MAE at 1.186 ms
-GPU p50 and uses 1,369.5 KiB, versus the linear moment grid at 5.798,
-0.952 ms, and 1,241.5 KiB. At 8 px the pair scores 6.271/0.612 ms and
+GPU p50 and uses 1,247.0 KiB, versus the linear moment grid at 5.798,
+0.952 ms, and 1,119.0 KiB. At 8 px the pair scores 6.271/0.612 ms and
 6.472/0.495 ms respectively. Across six fonts the aggregate improves from
 7.904/89 to 7.713/86 MAE/maximum. It also improves the linear reconstruction
 in all six focused 192–768 px magnification cases, but remains finite-resolution.

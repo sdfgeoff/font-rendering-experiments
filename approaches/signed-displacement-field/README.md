@@ -27,5 +27,5 @@ nearest-feature discontinuity.
 At 8 px, mean error improved for DejaVu Sans, Dancing Script, Rubik Dirt, and
 IPA Gothic. At 192 px it improved for DejaVu and Rubik, was approximately even
 for Dancing Script, and regressed for IPA Gothic. Three repeated DejaVu runs
-measured 0.174–0.192 ms median GPU time and 1,881.5 KiB, versus
-0.153–0.170 ms and 1,369.5 KiB for scalar SDF.
+measured 0.174–0.192 ms median GPU time and 1,759.0 KiB, versus
+0.153–0.170 ms and 1,247.0 KiB for scalar SDF.

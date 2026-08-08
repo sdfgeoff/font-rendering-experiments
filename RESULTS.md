@@ -37,7 +37,7 @@ MAE/maximum, essentially matching SAT's 7.431/76 while using 61% less memory.
 On the normal workload it reaches 5.297 MAE in 5.283 ms, versus exact strips at
 5.825/8.734 ms and combined SDF+SAT at 6.376/0.216 ms.
 A fixed 64×64 moment grid removes traversal: at 8 px, a bounded 5×5 query scores
-6.472 MAE in 0.503 ms with 1,241.5 KiB. Its six-font tiny aggregate is
+6.472 MAE in 0.503 ms with 1,119.0 KiB. Its six-font tiny aggregate is
 7.904/89, close to both the moment tree's 7.595/82 and SAT's 7.431/76. On the
 normal workload it reaches 5.798 MAE in 0.954 ms, essentially matching exact
 strips' 5.825 at about one ninth of the GPU time.
@@ -52,7 +52,7 @@ MAE is 29.944 versus the linear grid's 16.902.
 Adding exact radial second moments instead produces a quadratic volumetric
 reconstruction. It improves the 8 px result from 6.472 to 6.271 MAE and the
 normal result from 5.798 to 5.527, while GPU time rises from 0.495 to 0.612 ms
-at 8 px and from 0.952 to 1.186 ms normally. `RGBA8` storage is 1,369.5 KiB,
+at 8 px and from 0.952 to 1.186 ms normally. `RGBA8` storage is 1,247.0 KiB,
 128 KiB above the linear grid. Its six-font aggregate is 7.713/86, and it
 improves linear-grid edge MAE in all six 192–768 px tests without the
 half-plane model's corner collapse. The gain is real but small: one isotropic
@@ -494,7 +494,7 @@ against the older full-table run above.
 | Exact area strips | 8.68 ms | 767.0 KiB | 8.0 ms |
 | Curve-residual area tree | 6.24 ms | 1,090.2 KiB | 14.5 ms |
 | Fourier spectral glyph | 2.43 ms | 750.9 KiB | 19.6 ms |
-| Legendre glyph | 1.11 ms | 866.9 KiB | 8.1 ms |
+| Legendre glyph | 1.11 ms | 744.4 KiB | 8.1 ms |
 
 The curve-residual tree is an intentional middle point: it is slower than a
 finite integrated tree but recovers original-curve accuracy when magnified.

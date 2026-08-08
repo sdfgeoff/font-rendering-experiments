@@ -18,7 +18,7 @@ first moments. Cells containing corners, multiple edges, or symmetric details
 cannot be represented by one half-plane and expose the model's limit.
 
 On the release 8 px workload the half-plane reconstruction scores 6.071 MAE in
-1.025 ms using 1,241.5 KiB, versus linear moment density at 6.472/0.507 ms and
+1.025 ms using 1,119.0 KiB, versus linear moment density at 6.472/0.507 ms and
 the variable moment tree at 6.029/2.292 ms. On the normal workload it reaches
 5.202 MAE in 1.896 ms, slightly improving the moment tree's 5.297 while using
 36% less memory and about one third of its GPU time.
