@@ -21,7 +21,7 @@ experiment.
 
 ## Current result
 
-For the release 1440×900 DejaVu Sans workload, 33,720 nodes occupy 1,401.5 KiB
+For the release 1440×900 DejaVu Sans workload, 33,720 nodes occupy 1,279.0 KiB
 including instances. At 8 px the renderer costs 0.404 ms with 15.268 reference
 MAE, compared with the SAT at 0.129 ms, 4,963.5 KiB, and 14.296 MAE. At 16 px
 it costs 0.909 ms with 13.036 MAE, versus the SAT at 0.185 ms, 4,963.5 KiB, and

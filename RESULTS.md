@@ -19,18 +19,18 @@ keep the axis-aligned fast path compact; construction costs about 6.2 ms.
 
 The 2026-08-06 analytic-Haar experiment stores exact contour-integrated cell
 energy in 33,720 sparse boundary nodes. At 8 px, trilinear tree reconstruction
-costs 0.404 ms and 1,401.5 KiB with 15.268 reference MAE, versus the dense SAT's
+costs 0.404 ms and 1,279.0 KiB with 15.268 reference MAE, versus the dense SAT's
 0.129 ms, 4,963.5 KiB, and 14.296 MAE. Across the six-font tiny corpus its
 aggregate MAE/max is 23.574/285, improving the coverage pyramid's 26.920/289.
 Direct footprint traversal over the same coefficients reaches 8.156 MAE at
-8 px—better than the SAT's 14.296—while retaining 1,401.5 KiB storage and
+8 px—better than the SAT's 14.296—while retaining 1,279.0 KiB storage and
 costing 1.360 ms. On the normal 9,213-glyph workload it reaches 6.797 MAE in
 2.947 ms, versus Haar at 13.036/0.909 ms and SAT at 10.729/0.188 ms. The
 six-font tiny corpus is less favorable: 13.161 aggregate MAE versus SAT's
 7.431. The two tree query modes remain separate GUI approaches because they
 expose a clear quality/throughput choice rather than a universal ordering.
 Adding exact first moments to cutoff cells lowers the same 8 px DejaVu error
-again, from 8.156 to 6.029 MAE. The moment tree costs 2.289 ms and 1,945.5 KiB:
+again, from 8.156 to 6.029 MAE. The moment tree costs 2.289 ms and 1,823.0 KiB:
 26% lower error for 41% more GPU time and 39% more storage than uniform-residual
 traversal. Across the six-font tiny corpus it scores 7.595/82 aggregate
 MAE/maximum, essentially matching SAT's 7.431/76 while using 61% less memory.
@@ -59,7 +59,7 @@ half-plane model's corner collapse. The gain is real but small: one isotropic
 second moment cannot identify anisotropic curvature or multiple boundaries.
 Storing the full `xx`/`yy`/`xy` tensor resolves that missing orientation. The
 full-moment grid reaches 6.034 MAE in 0.655 ms at 8 px and 5.316 in 1.283 ms on
-the normal workload, using 1,625.5 KiB. Its six-font result is 7.453/82,
+the normal workload, using 1,503.0 KiB. Its six-font result is 7.453/82,
 effectively the dense SAT's 7.431/76 at 33% of its memory. The largest change
 is magnification: across `A` and `S` at 192–768 px it scores 3.071–6.833 edge
 MAE, versus 8.983–16.902 for the linear grid and 7.519–15.433 for the radial
@@ -74,14 +74,14 @@ duplicated interval references raise storage from 2,463.0 to 3,399.0 KiB. Local 
 substantially, yet dense horizontal detail still leaves hundreds of candidates
 per pixel; indexing alone does not make pathological exact integration viable.
 Packing all six full-moment bytes into one `RGB16UI` texel preserves output and
-the 1,625.5 KiB logical allocation exactly, but is slower on this GPU. Normal
+the 1,503.0 KiB logical allocation exactly, but is slower on this GPU. Normal
 GPU p50 rises from 1.276 to 1.377 ms and 8 px rises from 0.656 to 0.717 ms.
 Integer extraction costs more than the eliminated second normalized-texture
 fetch, so the simpler two-`RGB8` representation remains preferred.
 Extending the exact moment set through total degree three gives a complete
 ten-term cubic reconstruction. It improves ordinary DejaVu MAE from 5.316 to
 4.695 and 8 px MAE from 6.034 to 5.642, while raising 8 px GPU p50 from 0.655
-to 0.956 ms and storage from 1,625.5 to 2,137.4 KiB. Its six-font tiny result
+to 0.956 ms and storage from 1,503.0 to 2,014.9 KiB. Its six-font tiny result
 is 7.329/77, narrowly ahead of both the quadratic grid's 7.453/82 and SAT's
 7.431/76. The result reverses under extreme magnification: cubic edge MAE is
 4.426–11.131 at 192–768 px versus quadratic's 3.071–6.833. Higher moments
@@ -93,8 +93,8 @@ unique glyph—and applies the exact sinc response of both derivative-derived
 pixel axes in the fragment shader. Its six-font 8 px score is 13.464/203,
 beating the coverage pyramid's 26.920/289 and approaching combined SDF+SAT's
 12.756/228 with much smaller representation storage. Dense 8 px GPU p50 is
-1.144 ms and ordinary p50 is 2.429 ms; total ordinary allocation is 873.4 KiB,
-mostly the shared 96-byte per-instance transforms rather than coefficients. A
+1.144 ms and ordinary p50 is 2.429 ms; total ordinary allocation is 750.9 KiB,
+mostly the shared 96-byte glyph instances rather than coefficients. A
 separable DFT reduced build time from 129.295 to 16.805 ms. Bandwidth is the
 hard limit: a rotated 48 px `S` scores 30.638 edge MAE, and 384–768 px cases
 score 38.762–45.122. Analytic footprint filtering prevents aliasing but cannot
@@ -104,7 +104,7 @@ factorization of exact 64×64 cell energy stores prefix integrals of eight x/y
 factor pairs, reducing each rectangular footprint to eight packed texture
 reads. It scores 8.956/89 across the six-font 8 px corpus, close to SAT's
 7.431/76, and handles the CJK glyph at 3.160/22. Dense 8 px GPU p50 is 0.203 ms
-and ordinary p50 is 0.474 ms; total allocations are 955.0 KiB, with 4,160
+and ordinary p50 is 0.474 ms; total allocations are 832.5 KiB, with 4,160
 texture bytes per unique glyph. Build time is 25–27 ms. Like other finite
 fields it fails magnification: 192–768 px edge MAE is 26.241–30.690. A rotated
 48 px case scores 15.226 because the current query integrates the axis-aligned
@@ -113,7 +113,7 @@ Half-float prefix factors improve the low-rank result without a detectable
 quality penalty. The six-font corpus changes from 8.956/89 to 8.904/88, while
 8 px GPU p50 falls from 0.203 to 0.115 ms and ordinary p50 from 0.470 to
 0.214 ms. Per-glyph factor storage halves from 4,160 to 2,080 bytes; total
-ordinary allocation falls only from 955.0 to 906.2 KiB because the shared
+ordinary allocation falls only from 832.5 to 783.7 KiB because the shared
 transform/color instance stream dominates. Prefix subtraction is therefore
 not precision-limited at the tested minification scales.
 
@@ -490,10 +490,10 @@ against the older full-table run above.
 
 | Renderer | GPU p50 | VRAM | Build |
 |---|---:|---:|---:|
-| Integrated area tree | 3.49 ms | 1,401.5 KiB | 40.0 ms |
+| Integrated area tree | 3.49 ms | 1,279.0 KiB | 40.0 ms |
 | Exact area strips | 8.68 ms | 767.0 KiB | 8.0 ms |
 | Curve-residual area tree | 6.24 ms | 1,090.2 KiB | 14.5 ms |
-| Fourier spectral glyph | 2.43 ms | 873.4 KiB | 19.6 ms |
+| Fourier spectral glyph | 2.43 ms | 750.9 KiB | 19.6 ms |
 | Legendre glyph | 1.11 ms | 866.9 KiB | 8.1 ms |
 
 The curve-residual tree is an intentional middle point: it is slower than a
@@ -507,7 +507,7 @@ Sans and 50.6 ms on Rubik Dirt, down from 11.4 and 91.4 ms for the former
 48-cell projection.
 
 The spline-area experiment is a useful rejection. It uses the same 33,720
-nodes and 1,401.5 KiB as analytic Haar, but costs 3.137 ms instead of 0.902 ms
+nodes and 1,279.0 KiB as analytic Haar, but costs 3.137 ms instead of 0.902 ms
 and raises ordinary reference MAE from 13.036 to 38.725. Exact cell averages
 are already box-filtered measurements; treating them as spline control points
 applies a second low-pass filter. A viable spline representation would need
@@ -538,7 +538,7 @@ For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 loca
 18. A 4×4 implicit-curve quadrature is another precise negative boundary. It costs 2.945 ms versus the original implicit shader's 2.970 ms in the paired run, with identical 268.9 KiB geometry. Four-font 8 px MAE changes from 58.405 to 58.485 rather than improving; the error is dominated by chord-fill sampling and overlapping add/subtract correction passes, not curve-threshold sampling density.
 19. The analytic Haar tree demonstrates a useful third point between a mip pyramid and SAT. Analytic coefficients improve six-font tiny quality over the dense coverage pyramid while using 37% less total GPU memory, and it approaches SAT quality with 72% less memory. Its explicit tree traversal is 3.1× slower than SAT at 8 px and 4.9× slower than SAT at 16 px, so the result is a memory-for-bandwidth trade rather than a universal replacement.
 20. Direct area-tree traversal verifies that aggregate interior energy can outperform a sampled SAT on the default DejaVu workload without evaluating Béziers per fragment: 8 px MAE falls from 14.296 to 8.156 at 72% lower memory. A footprint-relative traversal cutoff reduces its cost to 1.360 ms, about 10.5× SAT. Its six-font tiny aggregate is 13.161/131 versus SAT's 7.431/76, so coarse-cell residual approximation remains the accuracy limit and the default-font result does not generalize uniformly.
-21. First moments are useful information rather than redundant metadata. Matching each cutoff cell's area and centroid reduces 8 px DejaVu MAE from 8.156 to 6.029 without changing tree depth or evaluating a curve per fragment. The added node texture raises storage from 1,401.5 to 1,945.5 KiB and GPU time from 1.625 to 2.289 ms in the paired run. Its six-font tiny result nearly matches dense SAT quality at 39% of the memory, while its normal-workload 5.297 MAE slightly beats exact strips at 60% of their GPU time.
+21. First moments are useful information rather than redundant metadata. Matching each cutoff cell's area and centroid reduces 8 px DejaVu MAE from 8.156 to 6.029 without changing tree depth or evaluating a curve per fragment. The added node texture raises storage from 1,279.0 to 1,823.0 KiB and GPU time from 1.625 to 2.289 ms in the paired run. Its six-font tiny result nearly matches dense SAT quality at 39% of the memory, while its normal-workload 5.297 MAE slightly beats exact strips at 60% of their GPU time.
 22. The fixed moment grid retains nearly all of that cross-font quality while making work predictable. Its six-font 7.904/89 is only 0.473 MAE and 13 maximum-error levels behind SAT, at one quarter of SAT's storage. On ordinary text it is 9.1× faster than exact strips at nearly identical MAE. This isolates finite 64×64 magnification detail—not minification or outline complexity—as the representation's main remaining limit.
 23. Surface and volume interpretations of the same moments have different failure modes. Area-matched half-planes improve default tiny and normal MAE and remain close to SAT across six fonts, but are twice the cost of linear density and degrade sharply when one cell contains a corner or multiple edges at extreme magnification. First moments identify an edge direction well; they do not prove that the cell contains only one edge.
 24. A radial second moment is a safer refinement than forcing a surface model. It consistently improves the linear grid in the default, six-font, and extreme-zoom comparisons, and costs 24% more GPU time plus 10% more total storage on the normal workload. The modest quality gain suggests that the next useful test needs the full anisotropic second-moment tensor rather than higher isotropic polynomial order.

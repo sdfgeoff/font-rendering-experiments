@@ -24,10 +24,10 @@ the six-font 8 px corpus. This beats the 64×64 coverage pyramid's 26.920/289
 and combined SDF+SAT's 12.756/228 on maximum error, while trailing the much
 larger full-moment grid and SAT. DejaVu Sans alone scores 1.030/13 at 8 px.
 
-On 9,213 ordinary instances it measures 2.429 ms GPU p50, 873.4 KiB total
+On 9,213 ordinary instances it measures 2.429 ms GPU p50, 750.9 KiB total
 allocation, and 19.093 ms construction. The coefficients themselves are only
-680 bytes per unique glyph; most reported memory is the common 96-byte
-transform/color instance stream. At 8 px, GPU p50 is 1.144 ms. A separable DFT
+680 bytes per unique glyph; most reported memory is the common 96-byte complete
+glyph instance stream. At 8 px, GPU p50 is 1.144 ms. A separable DFT
 reduced construction from 129.295 to 16.805 ms without changing coefficients.
 
 This is a compact minification technique, not an all-scale result. A rotated

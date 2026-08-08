@@ -21,10 +21,10 @@ close to the full-moment grid's 7.453/82 and SAT's 7.431/76. It is notably
 stable across styles: the complex IPA Gothic `語` scores 3.160/22 and Dancing
 Script scores 0.600/9.
 
-The standard dense 8 px workload measures 0.203 ms GPU p50, 955.0 KiB total
+The standard dense 8 px workload measures 0.200 ms GPU p50, 832.5 KiB total
 allocation, and 25.451 ms construction. The ordinary 16 px workload measures
 0.474 ms and builds in 26.616 ms. Each unique glyph contributes 4,160 texture
-bytes; the rest is primarily the common 96-byte transform/color instance
+bytes; the rest is primarily the common 96-byte complete glyph instance
 stream.
 
 It is not an all-scale replacement. Focused 192–768 px edge MAE is

@@ -15,7 +15,7 @@ use gl_timer::GpuTimer;
 use glow::{HasContext as _, PixelUnpackData};
 use text_render_core::{
     FontData, FrameMetrics, GlyphScene, Layout, RenderFrame, Renderer, RendererInfo, ResourceKind,
-    ResourceLedger, layout_scene, orthographic_camera,
+    ResourceLedger, affine_model_rows, layout_scene, orthographic_camera,
 };
 
 mod legendre;
@@ -47,7 +47,7 @@ struct SpectralGlyph {
 struct Instance {
     bounds: [f32; 4],
     metadata: [f32; 4],
-    model: [f32; 16],
+    model_rows: [f32; 12],
     color: [f32; 4],
 }
 
@@ -88,7 +88,7 @@ impl SpectralGlyphRenderer {
             gl.bind_vertex_array(Some(vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(instance_buffer));
             let stride = size_of::<Instance>() as i32;
-            for location in 0..7 {
+            for location in 0..6 {
                 gl.enable_vertex_attrib_array(location);
                 gl.vertex_attrib_pointer_f32(
                     location,
@@ -275,7 +275,7 @@ impl SpectralGlyphRenderer {
             self.instances.push(Instance {
                 bounds: spectral.bounds,
                 metadata: [spectral.row as f32, 0.0, 0.0, 0.0],
-                model: glyph.model,
+                model_rows: affine_model_rows(glyph.model),
                 color: glyph.color,
             });
         }
