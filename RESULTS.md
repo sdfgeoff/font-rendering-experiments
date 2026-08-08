@@ -157,6 +157,7 @@ not precision-limited at the tested minification scales.
 35. **Half low-rank integral:** stores the identical rank-eight prefix factors and uses the identical query in `RGBA16F`. It isolates bandwidth/storage gains from half-float cancellation error.
 36. **Curve-residual area tree:** stores exact area in a sparse quadtree, but retains original scanline strips at boundary leaves. Whole nodes answer coarse footprints while small boundary footprints fall through to exact curve integration.
 37. **Legendre glyph:** integrates original line and quadratic contours directly into a 171-mode total-degree triangular shifted-Legendre basis using Green's theorem. Fifty `RGBA16F` texels store each glyph; closed-form basis antiderivatives evaluate average energy over the derivative-derived pixel box.
+38. **Spline area tree:** treats exact sparse dyadic cell averages as compact linear B-spline coefficients. The shader integrates every overlapping tent over the derivative-sized pixel box at two adjacent scales.
 
 ## Large-text benchmark
 
@@ -249,6 +250,14 @@ favours Fourier at 13.464 MAE / 203 maximum-alpha sum versus Legendre's
 (105 versus 138). Direct outline construction takes a median 8.1 ms on DejaVu
 Sans and 50.6 ms on Rubik Dirt, down from 11.4 and 91.4 ms for the former
 48-cell projection.
+
+The spline-area experiment is a useful rejection. It uses the same 33,720
+nodes and 1,401.5 KiB as analytic Haar, but costs 3.137 ms instead of 0.902 ms
+and raises ordinary reference MAE from 13.036 to 38.725. Exact cell averages
+are already box-filtered measurements; treating them as spline control points
+applies a second low-pass filter. A viable spline representation would need
+native prefiltered coefficients rather than reinterpretation of Haar scaling
+values.
 
 For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 local indices. A fragment sees 5.7 candidate edges on average and 14 at worst.
 

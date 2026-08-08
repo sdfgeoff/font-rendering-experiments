@@ -46,6 +46,39 @@ float filteredLevel(vec2 uv,int level){
     float d=treeCell((base+vec2(1.5,1.5))/scale,level);
     return mix(mix(a,b,f.x),mix(c,d,f.x),f.y);
 }
+#ifdef SPLINE_QUERY
+float tentPrimitive(float x){
+    if(x<=-1.0)return 0.0;
+    if(x<0.0){float u=x+1.0;return 0.5*u*u;}
+    if(x<1.0){float u=1.0-x;return 1.0-0.5*u*u;}
+    return 1.0;
+}
+float tentWeight(float lo,float hi,float center){
+    return (tentPrimitive(hi-center)-tentPrimitive(lo-center))/max(hi-lo,1e-8);
+}
+float splineLevel(vec2 uv,vec2 footprint,int level){
+    float scale=exp2(float(level));
+    vec2 lo=(uv-0.5*footprint)*scale,hi=(uv+0.5*footprint)*scale;
+    ivec2 first=ivec2(floor(lo-vec2(0.5)));
+    float sum=0.0;
+    for(int y=0;y<4;y++){
+        float centerY=float(first.y+y)+0.5,wy=tentWeight(lo.y,hi.y,centerY);
+        for(int x=0;x<4;x++){
+            float centerX=float(first.x+x)+0.5,wx=tentWeight(lo.x,hi.x,centerX);
+            vec2 cell=vec2(centerX,centerY)/scale;
+            sum+=treeCell(cell,level)*wx*wy;
+        }
+    }
+    return clamp(sum,0.0,1.0);
+}
+float splineFiltered(vec2 uv,vec2 footprint){
+    float level=clamp(-log2(max(max(footprint.x,footprint.y),1e-8)),0.0,8.0);
+    int coarse=int(floor(level)),fine=min(coarse+1,8);
+    float coarseValue=splineLevel(uv,footprint,coarse);
+    if(coarse==fine)return coarseValue;
+    return mix(coarseValue,splineLevel(uv,footprint,fine),fract(level));
+}
+#endif
 float intersectionArea(vec4 a,vec4 b){
     vec2 extent=max(min(a.zw,b.zw)-max(a.xy,b.xy),vec2(0.0));return extent.x*extent.y;
 }
@@ -141,7 +174,9 @@ float integratedTree(vec2 center,vec2 footprint){
 }
 void main(){
     vec2 footprint=abs(dFdx(v_uv))+abs(dFdy(v_uv));
-#if defined(INTEGRATED_QUERY) || defined(MOMENT_QUERY) || defined(CURVE_RESIDUAL_QUERY)
+#ifdef SPLINE_QUERY
+    float alpha=splineFiltered(v_uv,footprint)*v_color.a;
+#elif defined(INTEGRATED_QUERY) || defined(MOMENT_QUERY) || defined(CURVE_RESIDUAL_QUERY)
     float alpha=integratedTree(v_uv,footprint)*v_color.a;
 #else
     float level=clamp(-log2(max(max(footprint.x,footprint.y),1e-8))+1.0,0.0,8.0);

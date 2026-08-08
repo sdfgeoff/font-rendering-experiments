@@ -39,6 +39,7 @@ struct Node {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum QueryMode {
     Haar,
+    Spline,
     Integrated,
     Moments,
     CurveResidual,
@@ -485,6 +486,66 @@ impl Renderer for AnalyticHaarRenderer {
     }
 }
 
+/// Compact-support linear B-spline reconstruction over exact dyadic areas.
+pub struct SplineAreaTreeRenderer(AnalyticHaarRenderer);
+
+impl SplineAreaTreeRenderer {
+    pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Ok(Self(AnalyticHaarRenderer::new_with_query_mode(
+            gl,
+            font,
+            layout,
+            QueryMode::Spline,
+        )?))
+    }
+
+    pub fn info() -> RendererInfo {
+        RendererInfo {
+            name: "Spline area tree",
+            description: "Sparse exact-area tree with analytic compact-support tent filtering",
+            resolution_independent: false,
+        }
+    }
+
+    pub fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        self.0.prepare(font, layout)
+    }
+
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        self.0.update_scene(scene);
+    }
+
+    pub fn render(&self, viewport: [f32; 2]) -> FrameMetrics {
+        self.0.render(viewport)
+    }
+
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
+        self.0.render_frame(frame)
+    }
+
+    pub fn node_count(&self) -> usize {
+        self.0.node_count()
+    }
+}
+
+impl Renderer for SplineAreaTreeRenderer {
+    fn info(&self) -> RendererInfo {
+        Self::info()
+    }
+
+    fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        Self::prepare(self, font, layout)
+    }
+
+    fn update_scene(&mut self, scene: &GlyphScene) {
+        Self::update_scene(self, scene);
+    }
+
+    fn render(&mut self, frame: RenderFrame) -> FrameMetrics {
+        self.render_frame(frame)
+    }
+}
+
 impl Drop for AnalyticHaarRenderer {
     fn drop(&mut self) {
         unsafe {
@@ -856,6 +917,7 @@ unsafe fn create_program(gl: &glow::Context, query_mode: QueryMode) -> Result<gl
     unsafe {
         let (name, defines): (&str, &[&str]) = match query_mode {
             QueryMode::Haar => ("analytic Haar tree", &[]),
+            QueryMode::Spline => ("spline area tree", &["#define SPLINE_QUERY"]),
             QueryMode::Integrated => ("integrated area tree", &["#define INTEGRATED_QUERY"]),
             QueryMode::Moments => ("moment area tree", &["#define MOMENT_QUERY"]),
             QueryMode::CurveResidual => (

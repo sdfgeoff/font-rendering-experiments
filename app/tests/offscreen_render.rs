@@ -52,6 +52,7 @@ use sdf_sat_renderer::SdfSatRenderer;
 use second_moment_grid_renderer::SecondMomentGridRenderer;
 use slug_renderer::SlugRenderer;
 use spectral_glyph_renderer::SpectralGlyphRenderer;
+use spline_area_tree_renderer::SplineAreaTreeRenderer;
 use strip_cell_renderer::StripCellRenderer;
 use summed_area_table_renderer::SummedAreaTableRenderer;
 use text_render_core::{
@@ -168,6 +169,15 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     });
     assert_visible_output("analytic Haar tree", &analytic_haar_pixels);
     assert_gpu_timer(&gl, || analytic_haar.render([WIDTH as f32, HEIGHT as f32]));
+
+    let spline_area_tree = SplineAreaTreeRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let spline_area_tree_pixels = render_and_read(&gl, || {
+        spline_area_tree.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("spline area tree", &spline_area_tree_pixels);
+    assert_gpu_timer(&gl, || {
+        spline_area_tree.render([WIDTH as f32, HEIGHT as f32])
+    });
 
     let area_quadtree = IntegratedAreaTreeRenderer::new(gl.clone(), &font, &layout).unwrap();
     let area_quadtree_pixels = render_and_read(&gl, || {
@@ -488,6 +498,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         Box::new(scale_cache),
         Box::new(pyramid),
         Box::new(analytic_haar),
+        Box::new(spline_area_tree),
         Box::new(area_quadtree),
         Box::new(curve_residual_tree),
         Box::new(moment_area_tree),
@@ -531,6 +542,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     let bitmap_covered = covered_pixel_count(&bitmap_pixels);
     let pyramid_covered = covered_pixel_count(&pyramid_pixels);
     let analytic_haar_covered = covered_pixel_count(&analytic_haar_pixels);
+    let spline_area_tree_covered = covered_pixel_count(&spline_area_tree_pixels);
     let area_quadtree_covered = covered_pixel_count(&area_quadtree_pixels);
     let moment_area_tree_covered = covered_pixel_count(&moment_area_tree_pixels);
     let moment_grid_covered = covered_pixel_count(&moment_grid_pixels);
@@ -576,6 +588,11 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert!(
         analytic_haar_covered > bitmap_covered / 3 && analytic_haar_covered < bitmap_covered * 3,
         "analytic Haar coverage {analytic_haar_covered} is implausible versus bitmap coverage {bitmap_covered}"
+    );
+    assert!(
+        spline_area_tree_covered > bitmap_covered / 3
+            && spline_area_tree_covered < bitmap_covered * 3,
+        "spline area-tree coverage {spline_area_tree_covered} is implausible versus bitmap coverage {bitmap_covered}"
     );
     assert!(
         area_quadtree_covered > bitmap_covered / 3 && area_quadtree_covered < bitmap_covered * 3,
@@ -801,6 +818,16 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         0,
         "analytic Haar tree must preserve the counter of O"
     );
+    let spline_hole_renderer =
+        SplineAreaTreeRenderer::new(gl.clone(), &font, &hole_layout).unwrap();
+    let spline_hole_pixels = render_and_read(&gl, || {
+        spline_hole_renderer.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_eq!(
+        alpha_at_screen_point(&spline_hole_pixels, center_x, center_y),
+        0,
+        "spline area tree must preserve the counter of O"
+    );
     let area_tree_hole_renderer =
         IntegratedAreaTreeRenderer::new(gl.clone(), &font, &hole_layout).unwrap();
     let area_tree_hole_pixels = render_and_read(&gl, || {
@@ -877,6 +904,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     validate_sdf_sat_transition(&gl, &font);
     validate_tiny_lod(&gl, &font);
     validate_tiny_quality_corpus(&gl);
+    validate_spline_area_tree(&gl);
     validate_reference_renderer(&gl);
     validate_matched_reference_32x(&gl, &font);
     validate_exact_strip_area(&gl);
@@ -1070,6 +1098,83 @@ fn validate_rotated_exact_strip_area(gl: &Arc<glow::Context>) {
     assert!(
         exact_mae < sampled_mae && exact_mae < 0.3 && exact_max <= 3,
         "rotated exact integration did not improve sampled strips: exact {exact_mae:.6}/{exact_max}, sampled {sampled_mae:.6}/{sampled_max}"
+    );
+}
+
+fn validate_spline_area_tree(gl: &Arc<glow::Context>) {
+    let mut tiny = [0.0_f32; 3];
+    let mut large = [0.0_f32; 3];
+    for (font_name, sample) in [
+        ("DejaVuSans.ttf", 'S'),
+        ("DancingScript[wght].ttf", 'g'),
+        ("RubikDirt-Regular.ttf", 'R'),
+        ("ipag.ttf", '語'),
+    ] {
+        let font = FontData::load(corpus_font(font_name), 0).unwrap();
+        let glyph_id = font.face().glyph_index(sample).unwrap().0;
+        let bounds = font
+            .face()
+            .glyph_bounding_box(ttf_parser::GlyphId(glyph_id))
+            .unwrap();
+        for glyph_px in [8.0_f32, 192.0_f32] {
+            let glyph = GlyphInstance {
+                glyph_id,
+                x: 120.25,
+                baseline_y: 280.375,
+                px: glyph_px,
+            };
+            let layout = Layout {
+                glyphs: vec![glyph],
+                ..Layout::default()
+            };
+            let reference = gpu_reference(gl, &font, &layout);
+            let haar = AnalyticHaarRenderer::new(gl.clone(), &font, &layout).unwrap();
+            let haar_pixels = render_and_read(gl, || {
+                haar.render([WIDTH as f32, HEIGHT as f32]);
+            });
+            let spline = SplineAreaTreeRenderer::new(gl.clone(), &font, &layout).unwrap();
+            let spline_pixels = render_and_read(gl, || {
+                spline.render([WIDTH as f32, HEIGHT as f32]);
+            });
+            let moments = MomentGridRenderer::new(gl.clone(), &font, &layout).unwrap();
+            let moment_pixels = render_and_read(gl, || {
+                moments.render([WIDTH as f32, HEIGHT as f32]);
+            });
+            let scale = glyph_px / f32::from(font.summary().units_per_em);
+            let rect = [
+                glyph.x + f32::from(bounds.x_min) * scale - 2.0,
+                glyph.baseline_y - f32::from(bounds.y_max) * scale - 2.0,
+                glyph.x + f32::from(bounds.x_max) * scale + 2.0,
+                glyph.baseline_y - f32::from(bounds.y_min) * scale + 2.0,
+            ];
+            let scores = [
+                alpha_mean_absolute_difference_in_rect(&haar_pixels, &reference, rect),
+                alpha_mean_absolute_difference_in_rect(&spline_pixels, &reference, rect),
+                alpha_mean_absolute_difference_in_rect(&moment_pixels, &reference, rect),
+            ];
+            let maximum = alpha_maximum_difference_in_rect(&spline_pixels, &reference, rect);
+            eprintln!(
+                "{font_name} {sample} {glyph_px}px Haar/spline/moment-grid MAE, spline max: {:.3}/{:.3}/{:.3}, {maximum}",
+                scores[0], scores[1], scores[2]
+            );
+            assert!(
+                scores[1] < 64.0 && maximum < 255,
+                "spline reconstruction failed for {font_name} {sample} at {glyph_px}px: {:.3}/{maximum}",
+                scores[1]
+            );
+            let totals = if glyph_px < 16.0 {
+                &mut tiny
+            } else {
+                &mut large
+            };
+            for (total, score) in totals.iter_mut().zip(scores) {
+                *total += score;
+            }
+        }
+    }
+    eprintln!(
+        "spline experiment aggregate Haar/spline/moment-grid MAE: 8px {:.3}/{:.3}/{:.3}, 192px {:.3}/{:.3}/{:.3}",
+        tiny[0], tiny[1], tiny[2], large[0], large[1], large[2]
     );
 }
 

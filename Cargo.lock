@@ -2703,6 +2703,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "spline-area-tree-renderer"
+version = "0.1.0"
+dependencies = [
+ "analytic-haar-renderer",
+]
+
+[[package]]
 name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2825,6 +2832,7 @@ dependencies = [
  "second-moment-grid-renderer",
  "slug-renderer",
  "spectral-glyph-renderer",
+ "spline-area-tree-renderer",
  "strip-cell-renderer",
  "summed-area-table-renderer",
  "text-render-core",

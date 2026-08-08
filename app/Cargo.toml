@@ -51,6 +51,7 @@ scanline-strip-renderer = { path = "../approaches/scanline-strips" }
 scale-cache-renderer = { path = "../approaches/scale-cache" }
 second-moment-grid-renderer = { path = "../approaches/second-moment-grid" }
 spectral-glyph-renderer = { path = "../approaches/spectral-glyph" }
+spline-area-tree-renderer = { path = "../approaches/spline-area-tree" }
 strip-cell-renderer = { path = "../approaches/strip-cells" }
 slug-renderer = { path = "../approaches/slug" }
 text-render-core = { path = "../crates/text-render-core" }

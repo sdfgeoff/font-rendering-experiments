@@ -52,6 +52,7 @@ use sdf_sat_renderer::SdfSatRenderer;
 use second_moment_grid_renderer::SecondMomentGridRenderer;
 use slug_renderer::SlugRenderer;
 use spectral_glyph_renderer::SpectralGlyphRenderer;
+use spline_area_tree_renderer::SplineAreaTreeRenderer;
 use strip_cell_renderer::StripCellRenderer;
 use summed_area_table_renderer::SummedAreaTableRenderer;
 use text_render_core::{
@@ -127,6 +128,9 @@ fn main() -> Result<()> {
     let started = Instant::now();
     let analytic_haar = AnalyticHaarRenderer::new(gl.clone(), &font, &layout)?;
     let analytic_haar_build = started.elapsed();
+    let started = Instant::now();
+    let spline_area_tree = SplineAreaTreeRenderer::new(gl.clone(), &font, &layout)?;
+    let spline_area_tree_build = started.elapsed();
     let started = Instant::now();
     let area_quadtree = IntegratedAreaTreeRenderer::new(gl.clone(), &font, &layout)?;
     let area_quadtree_build = started.elapsed();
@@ -245,6 +249,9 @@ fn main() -> Result<()> {
         }),
         benchmark(&gl, "Analytic Haar tree", || {
             analytic_haar.render([WIDTH as f32, HEIGHT as f32])
+        }),
+        benchmark(&gl, "Spline area tree", || {
+            spline_area_tree.render([WIDTH as f32, HEIGHT as f32])
         }),
         benchmark(&gl, "Integrated area tree", || {
             area_quadtree.render([WIDTH as f32, HEIGHT as f32])
@@ -416,6 +423,10 @@ fn main() -> Result<()> {
         "Analytic Haar tree: {} sparse nodes",
         analytic_haar.node_count()
     );
+    println!(
+        "Spline area tree: {} sparse nodes",
+        spline_area_tree.node_count()
+    );
     println!();
     println!("| Renderer | One-time build |");
     println!("|---|---:|");
@@ -424,6 +435,7 @@ fn main() -> Result<()> {
         ("Scale-keyed raster cache", scale_cache_build),
         ("Coverage pyramid", pyramid_build),
         ("Analytic Haar tree", analytic_haar_build),
+        ("Spline area tree", spline_area_tree_build),
         ("Integrated area tree", area_quadtree_build),
         ("Curve-residual area tree", curve_residual_build),
         ("Moment area tree", moment_area_tree_build),
@@ -567,6 +579,7 @@ fn benchmark_focused(
 ) -> Result<()> {
     let run_exact = focused.split(',').any(|name| name == "exact-strips");
     let run_area_tree = focused.split(',').any(|name| name == "area-quadtree");
+    let run_spline = focused.split(',').any(|name| name == "spline-area-tree");
     let run_interval = focused.split(',').any(|name| name == "interval-strips");
     let run_full_moment = focused.split(',').any(|name| name == "full-moment-grid");
     let run_cubic_moment = focused.split(',').any(|name| name == "cubic-moment-grid");
@@ -579,6 +592,7 @@ fn benchmark_focused(
     let run_curve_residual = focused.split(',').any(|name| name == "curve-residual-tree");
     if !run_exact
         && !run_area_tree
+        && !run_spline
         && !run_interval
         && !run_full_moment
         && !run_cubic_moment
@@ -589,13 +603,29 @@ fn benchmark_focused(
         && !run_curve_residual
     {
         bail!(
-            "focused benchmark supports area-quadtree, exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, spectral-glyph, legendre-glyph, low-rank-integral, half-low-rank-integral, and curve-residual-tree"
+            "focused benchmark supports spline-area-tree, area-quadtree, exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, spectral-glyph, legendre-glyph, low-rank-integral, half-low-rank-integral, and curve-residual-tree"
         );
     }
     println!("Font: {} ({})", font.summary().family, font_path.display());
     println!("GPU: {gl_description}");
     println!("| Renderer | GPU p50 | GPU p95 | VRAM | Build |");
     println!("|---|---:|---:|---:|---:|");
+    if run_spline {
+        let started = Instant::now();
+        let renderer = SplineAreaTreeRenderer::new(gl.clone(), font, layout)?;
+        let build = started.elapsed();
+        let result = benchmark(gl, "Spline area tree", || {
+            renderer.render([WIDTH as f32, HEIGHT as f32])
+        });
+        println!(
+            "| {} | {:.3} ms | {:.3} ms | {:.1} KiB | {:.3} ms |",
+            result.name,
+            millis(result.gpu_p50),
+            millis(result.gpu_p95),
+            result.metrics.gpu_bytes as f64 / 1024.0,
+            millis(build)
+        );
+    }
     if run_area_tree {
         let started = Instant::now();
         let renderer = IntegratedAreaTreeRenderer::new(gl.clone(), font, layout)?;

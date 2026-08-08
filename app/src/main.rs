@@ -44,6 +44,7 @@ use sdf_sat_renderer::SdfSatRenderer;
 use second_moment_grid_renderer::SecondMomentGridRenderer;
 use slug_renderer::SlugRenderer;
 use spectral_glyph_renderer::SpectralGlyphRenderer;
+use spline_area_tree_renderer::SplineAreaTreeRenderer;
 use strip_cell_renderer::StripCellRenderer;
 use summed_area_table_renderer::SummedAreaTableRenderer;
 use text_render_core::{
@@ -792,6 +793,9 @@ fn approach_summary(id: &str) -> &'static str {
         "analytic-haar" => {
             "Stores analytically integrated glyph energy in a sparse Haar quadtree that refines only boundary cells. At two adjacent derivative-selected depths, four queries reconstruct neighbouring dyadic cell averages before the levels are blended."
         }
+        "spline-area-tree" => {
+            "Reconstructs exact dyadic glyph-cell averages with compact linear B-splines, then integrates every overlapping tent over the derivative-sized pixel box. It provides localized, continuous energy filtering from one sparse hierarchy without an SDF or technique cutover."
+        }
         "area-quadtree" => {
             "Traverses a sparse analytic energy quadtree against each derivative-sized pixel rectangle. Contained cells contribute stored area immediately while only partial boundary cells descend, trading substantial shader work for accurate minification and low storage."
         }
@@ -918,6 +922,7 @@ fn technique_registry() -> Vec<TechniqueEntry> {
     add!("scale-cache", ScaleCacheRenderer);
     add!("coverage-pyramid", CoveragePyramidRenderer);
     add!("analytic-haar", AnalyticHaarRenderer);
+    add!("spline-area-tree", SplineAreaTreeRenderer);
     add!("area-quadtree", IntegratedAreaTreeRenderer);
     add!("curve-residual-tree", CurveResidualTreeRenderer);
     add!("moment-area-tree", MomentAreaTreeRenderer);
