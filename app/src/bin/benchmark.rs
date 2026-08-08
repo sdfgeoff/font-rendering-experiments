@@ -41,6 +41,7 @@ use mesh_renderer::MeshRenderer;
 use moment_area_tree_renderer::MomentAreaTreeRenderer;
 use moment_edge_grid_renderer::MomentEdgeGridRenderer;
 use moment_grid_renderer::MomentGridRenderer;
+use msdf_renderer::MsdfRenderer;
 use outline_bvh_renderer::BvhOutlineRenderer;
 use packed_moment_grid_renderer::PackedMomentGridRenderer;
 use packed_sdf_sat_renderer::PackedSdfSatRenderer;
@@ -207,6 +208,9 @@ fn main() -> Result<()> {
     let sdf = SdfRenderer::new(gl.clone(), &font, &layout)?;
     let sdf_build = started.elapsed();
     let started = Instant::now();
+    let msdf = MsdfRenderer::new(gl.clone(), &font, &layout)?;
+    let msdf_build = started.elapsed();
+    let started = Instant::now();
     let sdf_sat = SdfSatRenderer::new(gl.clone(), &font, &layout)?;
     let sdf_sat_build = started.elapsed();
     let started = Instant::now();
@@ -297,6 +301,9 @@ fn main() -> Result<()> {
         }),
         benchmark(&gl, "SDF atlas", || {
             sdf.render([WIDTH as f32, HEIGHT as f32])
+        }),
+        benchmark(&gl, "Multi-channel SDF", || {
+            msdf.render([WIDTH as f32, HEIGHT as f32])
         }),
         benchmark(&gl, "SDF + SAT atlas", || {
             sdf_sat.render([WIDTH as f32, HEIGHT as f32])
@@ -461,6 +468,7 @@ fn main() -> Result<()> {
         ("Interval-indexed strips", interval_strips_build),
         ("Strip cells", strip_cells_build),
         ("SDF atlas", sdf_build),
+        ("Multi-channel SDF", msdf_build),
         ("SDF + SAT atlas", sdf_sat_build),
         ("Packed SDF + SAT", packed_sdf_sat_build),
         ("Cubic SDF", cubic_sdf_build),
@@ -580,6 +588,7 @@ fn benchmark_focused(
     let run_exact = focused.split(',').any(|name| name == "exact-strips");
     let run_area_tree = focused.split(',').any(|name| name == "area-quadtree");
     let run_spline = focused.split(',').any(|name| name == "spline-area-tree");
+    let run_msdf = focused.split(',').any(|name| name == "msdf");
     let run_interval = focused.split(',').any(|name| name == "interval-strips");
     let run_full_moment = focused.split(',').any(|name| name == "full-moment-grid");
     let run_cubic_moment = focused.split(',').any(|name| name == "cubic-moment-grid");
@@ -593,6 +602,7 @@ fn benchmark_focused(
     if !run_exact
         && !run_area_tree
         && !run_spline
+        && !run_msdf
         && !run_interval
         && !run_full_moment
         && !run_cubic_moment
@@ -603,13 +613,29 @@ fn benchmark_focused(
         && !run_curve_residual
     {
         bail!(
-            "focused benchmark supports spline-area-tree, area-quadtree, exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, spectral-glyph, legendre-glyph, low-rank-integral, half-low-rank-integral, and curve-residual-tree"
+            "focused benchmark supports msdf, spline-area-tree, area-quadtree, exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, spectral-glyph, legendre-glyph, low-rank-integral, half-low-rank-integral, and curve-residual-tree"
         );
     }
     println!("Font: {} ({})", font.summary().family, font_path.display());
     println!("GPU: {gl_description}");
     println!("| Renderer | GPU p50 | GPU p95 | VRAM | Build |");
     println!("|---|---:|---:|---:|---:|");
+    if run_msdf {
+        let started = Instant::now();
+        let renderer = MsdfRenderer::new(gl.clone(), font, layout)?;
+        let build = started.elapsed();
+        let result = benchmark(gl, "Multi-channel SDF", || {
+            renderer.render([WIDTH as f32, HEIGHT as f32])
+        });
+        println!(
+            "| {} | {:.3} ms | {:.3} ms | {:.1} KiB | {:.3} ms |",
+            result.name,
+            millis(result.gpu_p50),
+            millis(result.gpu_p95),
+            result.metrics.gpu_bytes as f64 / 1024.0,
+            millis(build)
+        );
+    }
     if run_spline {
         let started = Instant::now();
         let renderer = SplineAreaTreeRenderer::new(gl.clone(), font, layout)?;

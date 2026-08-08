@@ -9,16 +9,14 @@ use analytic_outline::{OutlineStore, Segment};
 use anyhow::{Result, bail};
 use gl_timer::GpuTimer;
 use glow::{HasContext as _, PixelUnpackData};
-use half::f16;
 use text_render_core::{
     FontData, FrameMetrics, GlyphScene, Layout, RenderFrame, Renderer, RendererInfo, ResourceKind,
     ResourceLedger, layout_scene, orthographic_camera,
 };
 
 use super::{
-    ATLAS_WIDTH, DESIGN_PX, DesignSegment, DistanceGrid, GUARD, Instance, SPREAD, dot,
-    horizontal_crossing_events, length, line_closest_delta, mul, quadratic_closest_delta,
-    scale_point, sub,
+    ATLAS_WIDTH, DESIGN_PX, DesignSegment, DistanceGrid, GUARD, Instance, SPREAD, cubic_real_roots,
+    dot, horizontal_crossing_events, length, mul, scale_point, sub,
 };
 use crate::programs::create_msdf_program;
 
@@ -138,6 +136,7 @@ fn make_msdf(segments: &[Segment], bounds: [f32; 4], units_per_em: f32) -> Field
     let width = (right - left) as usize;
     let height = (top - bottom) as usize;
     let masks = edge_masks(segments);
+    let orientation = outline_orientation(segments);
     let design_segments: Vec<_> = segments
         .iter()
         .map(|segment| {
@@ -181,25 +180,28 @@ fn make_msdf(segments: &[Segment], bounds: [f32; 4], units_per_em: f32) -> Field
                 winding -= events[event_index].1;
                 event_index += 1;
             }
-            let mut distances = [SPREAD as f64; 3];
+            let expected_sign = if winding == 0 { -1.0 } else { 1.0 };
+            let mut distances = [expected_sign * SPREAD as f64; 3];
             for &index in grid.candidates(point) {
                 let segment = design_segments[index];
-                let delta = if segment.quadratic {
-                    quadratic_closest_delta(point, segment.p0, segment.p1, segment.p2)
-                } else {
-                    line_closest_delta(point, segment.p0, segment.p2)
-                };
-                let distance = length(delta).min(SPREAD as f64);
+                let distance = (orientation * oriented_distance(point, segment))
+                    .clamp(-(SPREAD as f64), SPREAD as f64);
                 for (channel, closest) in distances.iter_mut().enumerate() {
-                    if masks[index] & (1 << channel) != 0 {
-                        *closest = closest.min(distance);
+                    if masks[index] & (1 << channel) != 0 && distance.abs() < closest.abs() {
+                        *closest = distance;
                     }
                 }
             }
-            let sign = if winding == 0 { -1.0 } else { 1.0 };
-            pixels.push(distances.map(|distance| {
-                (0.5 + (sign * distance) as f32 / (2.0 * SPREAD as f32)).clamp(0.0, 1.0)
-            }));
+            let mut sorted = distances;
+            sorted.sort_by(f64::total_cmp);
+            if sorted[1].signum() != expected_sign {
+                distances = distances.map(|distance| -distance);
+            }
+            pixels.push(
+                distances.map(|distance| {
+                    (0.5 + distance as f32 / (2.0 * SPREAD as f32)).clamp(0.0, 1.0)
+                }),
+            );
         }
     }
     Field {
@@ -208,6 +210,100 @@ fn make_msdf(segments: &[Segment], bounds: [f32; 4], units_per_em: f32) -> Field
         height,
         design_rect: [left, -top, width as f32, height as f32],
     }
+}
+
+fn cross(left: [f64; 2], right: [f64; 2]) -> f64 {
+    left[0] * right[1] - left[1] * right[0]
+}
+
+fn oriented_distance(point: [f64; 2], segment: DesignSegment) -> f64 {
+    let (closest, tangent) = if segment.quadratic {
+        let a = [
+            segment.p0[0] - 2.0 * segment.p1[0] + segment.p2[0],
+            segment.p0[1] - 2.0 * segment.p1[1] + segment.p2[1],
+        ];
+        let b = mul(sub(segment.p1, segment.p0), 2.0);
+        let c = sub(segment.p0, point);
+        let mut closest_t = 0.0;
+        let mut closest_delta = sub(point, segment.p0);
+        for t in std::iter::once(1.0).chain(
+            cubic_real_roots(
+                2.0 * dot(a, a),
+                3.0 * dot(a, b),
+                dot(b, b) + 2.0 * dot(a, c),
+                dot(b, c),
+            )
+            .into_iter()
+            .flatten()
+            .filter(|t| (0.0..=1.0).contains(t)),
+        ) {
+            let curve = [
+                a[0] * t * t + b[0] * t + segment.p0[0],
+                a[1] * t * t + b[1] * t + segment.p0[1],
+            ];
+            let delta = sub(point, curve);
+            if dot(delta, delta) < dot(closest_delta, closest_delta) {
+                closest_t = t;
+                closest_delta = delta;
+            }
+        }
+        (
+            closest_delta,
+            [2.0 * a[0] * closest_t + b[0], 2.0 * a[1] * closest_t + b[1]],
+        )
+    } else {
+        let edge = sub(segment.p2, segment.p0);
+        let denominator = dot(edge, edge);
+        let t = if denominator > 1.0e-20 {
+            (dot(sub(point, segment.p0), edge) / denominator).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let curve = [segment.p0[0] + edge[0] * t, segment.p0[1] + edge[1] * t];
+        (sub(point, curve), edge)
+    };
+    let distance = length(closest);
+    let side = cross(tangent, closest);
+    if side.abs() <= 1.0e-14 {
+        0.0
+    } else {
+        distance.copysign(side)
+    }
+}
+
+fn outline_orientation(segments: &[Segment]) -> f64 {
+    contour_ranges(segments)
+        .into_iter()
+        .map(|range| {
+            range
+                .flat_map(|index| {
+                    let segment = segments[index];
+                    let samples = if segment.is_quadratic() { 8 } else { 1 };
+                    (0..samples).map(move |sample| {
+                        let t0 = sample as f64 / samples as f64;
+                        let t1 = (sample + 1) as f64 / samples as f64;
+                        let point = |t: f64| {
+                            let p0 = segment.p0();
+                            let p1 = segment.control();
+                            let p2 = segment.p2();
+                            let u = 1.0 - t;
+                            [
+                                u * u * f64::from(p0[0])
+                                    + 2.0 * u * t * f64::from(p1[0])
+                                    + t * t * f64::from(p2[0]),
+                                u * u * f64::from(p0[1])
+                                    + 2.0 * u * t * f64::from(p1[1])
+                                    + t * t * f64::from(p2[1]),
+                            ]
+                        };
+                        cross(point(t0), point(t1))
+                    })
+                })
+                .sum::<f64>()
+        })
+        .max_by(|left, right| left.abs().total_cmp(&right.abs()))
+        .unwrap_or(1.0)
+        .signum()
 }
 
 fn same_point(left: [f32; 2], right: [f32; 2]) -> bool {
@@ -361,7 +457,7 @@ impl MsdfRenderer {
     pub fn info() -> RendererInfo {
         RendererInfo {
             name: "Multi-channel SDF",
-            description: "Continuous-outline RGB16F edge-coloured distance atlas",
+            description: "Continuous-outline RGB8 edge-coloured distance atlas",
             resolution_independent: false,
         }
     }
@@ -422,8 +518,8 @@ impl MsdfRenderer {
         }
         self.ledger.set(
             ResourceKind::Texture,
-            "continuous-outline MSDF RGB16F atlas",
-            self.atlas.pixels.len() * 3 * size_of::<u16>(),
+            "continuous-outline MSDF RGB8 atlas",
+            self.atlas.pixels.len() * 3,
         );
         self.ledger.set(
             ResourceKind::VertexBuffer,
@@ -507,22 +603,22 @@ impl Drop for MsdfRenderer {
 }
 
 unsafe fn upload(gl: &glow::Context, atlas: &Atlas) {
-    let pixels: Vec<[u16; 3]> = atlas
+    let pixels: Vec<[u8; 3]> = atlas
         .pixels
         .iter()
-        .map(|pixel| pixel.map(|value| f16::from_f32(value).to_bits()))
+        .map(|pixel| pixel.map(|value| (value * 255.0).round().clamp(0.0, 255.0) as u8))
         .collect();
     unsafe {
-        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 2);
+        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
         gl.tex_image_2d(
             glow::TEXTURE_2D,
             0,
-            glow::RGB16F as i32,
+            glow::RGB8 as i32,
             atlas.width as i32,
             atlas.height as i32,
             0,
             glow::RGB,
-            glow::HALF_FLOAT,
+            glow::UNSIGNED_BYTE,
             PixelUnpackData::Slice(Some(bytemuck::cast_slice(&pixels))),
         );
         gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);

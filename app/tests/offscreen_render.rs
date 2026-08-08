@@ -41,6 +41,7 @@ use mesh_renderer::MeshRenderer;
 use moment_area_tree_renderer::MomentAreaTreeRenderer;
 use moment_edge_grid_renderer::MomentEdgeGridRenderer;
 use moment_grid_renderer::MomentGridRenderer;
+use msdf_renderer::MsdfRenderer;
 use outline_bvh_renderer::BvhOutlineRenderer;
 use packed_moment_grid_renderer::PackedMomentGridRenderer;
 use packed_sdf_sat_renderer::PackedSdfSatRenderer;
@@ -112,6 +113,20 @@ fn cpu_supersampling_reference_converges() {
         difference < 0.25,
         "CPU reference did not converge: {difference:.4}"
     );
+}
+
+#[test]
+fn msdf_corner_quality_offscreen() {
+    let font = FontData::load(corpus_font("DejaVuSans.ttf"), 0).unwrap();
+    let (gl, _current_context, _surface) = create_offscreen_context();
+    unsafe {
+        gl.viewport(0, 0, WIDTH as i32, HEIGHT as i32);
+        gl.clear_color(0.0, 0.0, 0.0, 0.0);
+        gl.enable(glow::BLEND);
+        gl.blend_equation(glow::FUNC_ADD);
+        gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+    }
+    validate_msdf_quality(&gl, &font);
 }
 
 #[test]
@@ -314,6 +329,13 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert_visible_output("SDF", &sdf_pixels);
     assert_gpu_timer(&gl, || sdf.render([WIDTH as f32, HEIGHT as f32]));
 
+    let msdf = MsdfRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let msdf_pixels = render_and_read(&gl, || {
+        msdf.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("multi-channel SDF", &msdf_pixels);
+    assert_gpu_timer(&gl, || msdf.render([WIDTH as f32, HEIGHT as f32]));
+
     let sdf_sat = SdfSatRenderer::new(gl.clone(), &font, &layout).unwrap();
     let sdf_sat_pixels = render_and_read(&gl, || {
         sdf_sat.render([WIDTH as f32, HEIGHT as f32]);
@@ -515,6 +537,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         Box::new(summed_area_table),
         Box::new(mesh),
         Box::new(sdf),
+        Box::new(msdf),
         Box::new(sdf_sat),
         Box::new(packed_sdf_sat),
         Box::new(cubic_sdf),
@@ -557,6 +580,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     let mesh_covered = covered_pixel_count(&mesh_pixels);
     let sat_covered = covered_pixel_count(&sat_pixels);
     let sdf_covered = covered_pixel_count(&sdf_pixels);
+    let msdf_covered = covered_pixel_count(&msdf_pixels);
     let sdf_sat_covered = covered_pixel_count(&sdf_sat_pixels);
     let packed_sdf_sat_covered = covered_pixel_count(&packed_sdf_sat_pixels);
     let cubic_sdf_covered = covered_pixel_count(&cubic_sdf_pixels);
@@ -572,6 +596,10 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert!(
         sdf_covered > bitmap_covered / 3 && sdf_covered < bitmap_covered * 3,
         "SDF coverage {sdf_covered} is implausible versus bitmap coverage {bitmap_covered}"
+    );
+    assert!(
+        msdf_covered > bitmap_covered / 3 && msdf_covered < bitmap_covered * 3,
+        "MSDF coverage {msdf_covered} is implausible versus bitmap coverage {bitmap_covered}"
     );
     assert!(
         sdf_sat_covered > bitmap_covered / 3 && sdf_sat_covered < bitmap_covered * 3,
@@ -2384,6 +2412,68 @@ fn validate_sdf_moderate_zoom(gl: &Arc<glow::Context>, font: &FontData) {
     );
 }
 
+fn validate_msdf_quality(gl: &Arc<glow::Context>, font: &FontData) {
+    let mut scalar_totals = [0.0_f32; 3];
+    let mut msdf_totals = [0.0_f32; 3];
+    for sample in ['A', 'M', 'S'] {
+        let glyph_id = font.face().glyph_index(sample).unwrap().0;
+        let bounds = font
+            .face()
+            .glyph_bounding_box(ttf_parser::GlyphId(glyph_id))
+            .unwrap();
+        for (size_index, glyph_px) in [8.0_f32, 192.0, 384.0].into_iter().enumerate() {
+            let glyph = GlyphInstance {
+                glyph_id,
+                x: 80.25,
+                baseline_y: 420.375,
+                px: glyph_px,
+            };
+            let layout = Layout {
+                glyphs: vec![glyph],
+                ..Layout::default()
+            };
+            let reference = gpu_reference(gl, font, &layout);
+            let scalar = SdfRenderer::new(gl.clone(), font, &layout).unwrap();
+            let scalar_pixels = render_and_read(gl, || {
+                scalar.render([WIDTH as f32, HEIGHT as f32]);
+            });
+            let multi = MsdfRenderer::new(gl.clone(), font, &layout).unwrap();
+            let multi_pixels = render_and_read(gl, || {
+                multi.render([WIDTH as f32, HEIGHT as f32]);
+            });
+            let scale = glyph_px / f32::from(font.summary().units_per_em);
+            let rect = [
+                glyph.x + f32::from(bounds.x_min) * scale - 3.0,
+                glyph.baseline_y - f32::from(bounds.y_max) * scale - 3.0,
+                glyph.x + f32::from(bounds.x_max) * scale + 3.0,
+                glyph.baseline_y - f32::from(bounds.y_min) * scale + 3.0,
+            ];
+            let scalar_error = alpha_edge_mean_absolute_difference(&scalar_pixels, &reference);
+            let multi_error = alpha_edge_mean_absolute_difference(&multi_pixels, &reference);
+            let scalar_max = alpha_maximum_difference_in_rect(&scalar_pixels, &reference, rect);
+            let multi_max = alpha_maximum_difference_in_rect(&multi_pixels, &reference, rect);
+            scalar_totals[size_index] += scalar_error;
+            msdf_totals[size_index] += multi_error;
+            eprintln!(
+                "MSDF {sample} {glyph_px}px scalar/multi edge MAE and max: {scalar_error:.3}/{multi_error:.3}, {scalar_max}/{multi_max}"
+            );
+            assert!(
+                multi_error < 80.0,
+                "MSDF reconstruction failed for {sample} at {glyph_px}px: {multi_error:.3}/{multi_max}"
+            );
+        }
+    }
+    eprintln!(
+        "MSDF A/M/S aggregate scalar/multi edge MAE: 8px {:.3}/{:.3}, 192px {:.3}/{:.3}, 384px {:.3}/{:.3}",
+        scalar_totals[0],
+        msdf_totals[0],
+        scalar_totals[1],
+        msdf_totals[1],
+        scalar_totals[2],
+        msdf_totals[2]
+    );
+}
+
 fn validate_complex_cjk_ttf(gl: &Arc<glow::Context>) {
     let path = corpus_font("ipag.ttf");
     if !path.is_file() {
@@ -2411,6 +2501,11 @@ fn validate_complex_cjk_ttf(gl: &Arc<glow::Context>) {
         sdf.render([WIDTH as f32, HEIGHT as f32]);
     });
     assert_visible_output("complex CJK SDF", &sdf_pixels);
+    let msdf = MsdfRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let msdf_pixels = render_and_read(gl, || {
+        msdf.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("complex CJK MSDF", &msdf_pixels);
     let pyramid = CoveragePyramidRenderer::new(gl.clone(), &font, &layout).unwrap();
     let pyramid_pixels = render_and_read(gl, || {
         pyramid.render([WIDTH as f32, HEIGHT as f32]);

@@ -33,6 +33,7 @@ use mesh_renderer::MeshRenderer;
 use moment_area_tree_renderer::MomentAreaTreeRenderer;
 use moment_edge_grid_renderer::MomentEdgeGridRenderer;
 use moment_grid_renderer::MomentGridRenderer;
+use msdf_renderer::MsdfRenderer;
 use outline_bvh_renderer::BvhOutlineRenderer;
 use packed_moment_grid_renderer::PackedMomentGridRenderer;
 use packed_sdf_sat_renderer::PackedSdfSatRenderer;
@@ -844,6 +845,9 @@ fn approach_summary(id: &str) -> &'static str {
         "sdf" => {
             "Stores signed distance to the original outline in a single-channel atlas. A derivative-scaled threshold reconstructs the edge cheaply, although fine features can be lost during strong minification."
         }
+        "msdf" => {
+            "Colours smooth outline spans across three distance channels so the two edges meeting at a sharp corner remain independently reconstructible. One filtered RGB8 lookup and a channel median retain SDF-like speed while reducing scalar distance-field corner rounding."
+        }
         "sdf-sat" => {
             "Packs an SDF and a coverage Summed Area Table into one spatial atlas. The shader uses SDF reconstruction for enlargement and switches to integrated coverage for reduction."
         }
@@ -939,6 +943,7 @@ fn technique_registry() -> Vec<TechniqueEntry> {
     add!("half-low-rank-integral", HalfLowRankIntegralRenderer);
     add!("summed-area-table", SummedAreaTableRenderer);
     add!("sdf", SdfRenderer);
+    add!("msdf", MsdfRenderer);
     add!("sdf-sat", SdfSatRenderer);
     add!("packed-sdf-sat", PackedSdfSatRenderer);
     add!("cubic-sdf", CubicSdfRenderer);

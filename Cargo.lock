@@ -1685,6 +1685,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "msdf-renderer"
+version = "0.1.0"
+dependencies = [
+ "sdf-renderer",
+]
+
+[[package]]
 name = "naga"
 version = "29.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2821,6 +2828,7 @@ dependencies = [
  "moment-area-tree-renderer",
  "moment-edge-grid-renderer",
  "moment-grid-renderer",
+ "msdf-renderer",
  "outline-bvh-renderer",
  "packed-moment-grid-renderer",
  "packed-sdf-sat-renderer",
