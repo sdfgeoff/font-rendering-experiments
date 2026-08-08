@@ -870,7 +870,7 @@ fn approach_summary(id: &str) -> &'static str {
             "Bilinearly samples continuous-outline scalar distance while fetching its analytic normal from the nearest texel. Transforming that normal by the transposed screen-to-atlas Jacobian yields rotationally invariant, anisotropic antialiasing without interpolating full closest-point vectors."
         }
         "unit-normal-sdf" => {
-            "Packs a signed-distance unit normal and scalar distance into one RGB10 texel. One filtered lookup supplies both values for covariant Jacobian antialiasing, trading discrete nearest-normal stability for lower texture-fetch cost."
+            "Packs a signed-distance unit normal and scalar distance into one RGB8 texel. One filtered lookup supplies both values for covariant Jacobian antialiasing, trading discrete nearest-normal stability for lower texture-fetch cost."
         }
         "curvature-sdf" => {
             "Estimates second-order distance variation from neighbouring gradient directions. It explores curvature-aware reconstruction, but its extra samples can amplify direction discontinuities."

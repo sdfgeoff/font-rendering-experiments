@@ -699,11 +699,7 @@ impl MsdfRenderer {
                 4,
                 "signed displacement instances",
             ),
-            FieldKind::UnitNormal => (
-                "unit-normal SDF RGB10 atlas",
-                4,
-                "unit-normal SDF instances",
-            ),
+            FieldKind::UnitNormal => ("unit-normal SDF RGB8 atlas", 3, "unit-normal SDF instances"),
         };
         self.ledger.set(
             ResourceKind::Texture,
@@ -850,7 +846,7 @@ impl UnitNormalSdfRenderer {
     pub fn info() -> RendererInfo {
         RendererInfo {
             name: "Unit-normal SDF",
-            description: "One-fetch RGB10 signed distance and covariant unit normal",
+            description: "One-fetch RGB8 signed distance and covariant unit normal",
             resolution_independent: false,
         }
     }
@@ -904,7 +900,7 @@ impl Drop for MsdfRenderer {
 unsafe fn upload(gl: &glow::Context, atlas: &Atlas, kind: FieldKind) {
     unsafe {
         match kind {
-            FieldKind::Msdf => {
+            FieldKind::Msdf | FieldKind::UnitNormal => {
                 let pixels: Vec<[u8; 3]> = atlas
                     .pixels
                     .iter()
@@ -924,7 +920,7 @@ unsafe fn upload(gl: &glow::Context, atlas: &Atlas, kind: FieldKind) {
                 );
                 gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
             }
-            FieldKind::Displacement | FieldKind::UnitNormal => gl.tex_image_2d(
+            FieldKind::Displacement => gl.tex_image_2d(
                 glow::TEXTURE_2D,
                 0,
                 glow::RGB10 as i32,

@@ -161,6 +161,28 @@ not precision-limited at the tested minification scales.
 39. **Multi-channel SDF:** colours smooth outline spans cyan, magenta, and yellow, stores exact line/quadratic distances in `RGB8`, and reconstructs the boundary from the median. Dense decorative and CJK outlines use conservative all-channel scalar encoding to avoid colour collisions.
 40. **Signed displacement field:** stores normalized closest-outline `dx`, `dy`, and signed distance in packed `RGB10`. The shader uses the vector as a local normal, transforms it by the transposed screen-to-atlas Jacobian, and converts design distance to a locally screen-correct distance.
 41. **Covariant SDF:** retains bilinearly sampled scalar `R16F` distance but fetches the analytic `R8` normal from the nearest texel. The normal transforms covariantly through the local derivative Jacobian, separating stable distance interpolation from transform-correct antialiasing.
+42. **Unit-normal SDF:** packs signed-distance unit normal x/y and signed distance into one `RGB8` texel. The filtered normal is renormalized and transformed covariantly, providing a one-fetch local edge model.
+
+### Unit-normal SDF experiment
+
+Separating normal direction from displacement magnitude made filtered vectors
+more stable. With RGB8, rotated similarity-transform MAE/max was **6.147/28**
+and severe anisotropic MAE/max was **6.068/49**, versus two-texture covariant
+SDF's 5.284/28 and 6.125/83. The packed field slightly sacrifices similarity
+mean error but halves the anisotropic worst-pixel error.
+
+At 8 px it measured 14.643, 39.000, 24.902, and 27.154 MAE on DejaVu,
+Dancing Script, Rubik Dirt, and IPA Gothic. At 192 px the values were 8.989,
+11.073, 45.305, and 14.142. Scalar SDF measured 21.296, 64.062, 45.902,
+46.878 and 14.636, 17.896, 54.236, 11.912 respectively. Thus the only mean
+regression against scalar was the magnified CJK case.
+
+Three DejaVu runs measured 0.171–0.184 ms median GPU time, 1,625.5 KiB, and
+41 ms builds; scalar measured 0.155–0.176 ms and 1,369.5 KiB, while two-texture
+covariant SDF measured 0.214–0.217 ms at the same 1,625.5 KiB. Rubik Dirt
+measured 0.195–0.210 ms versus scalar's 0.171–0.173 ms. An RGB10 trial improved
+magnified quality by roughly 1–3 MAE but required 1,881.5 KiB without a clear
+timing benefit, so RGB8 is retained as the stronger overall trade-off.
 
 ### Covariant SDF experiment
 
