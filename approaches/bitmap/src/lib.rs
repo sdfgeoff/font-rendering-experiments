@@ -41,6 +41,7 @@ struct Variant {
     mipmapped: bool,
     summed_area_table: bool,
     ewa: bool,
+    affine_quadrature: bool,
 }
 
 macro_rules! impl_scene_renderer {
@@ -62,6 +63,7 @@ macro_rules! impl_scene_renderer {
 impl_scene_renderer!(BitmapRenderer);
 impl_scene_renderer!(CoveragePyramidRenderer);
 impl_scene_renderer!(EwaCoverageRenderer);
+impl_scene_renderer!(AffineCoverageRenderer);
 impl_scene_renderer!(SummedAreaTableRenderer);
 
 const BITMAP_VARIANT: Variant = Variant {
@@ -71,6 +73,7 @@ const BITMAP_VARIANT: Variant = Variant {
     mipmapped: false,
     summed_area_table: false,
     ewa: false,
+    affine_quadrature: false,
 };
 const PYRAMID_VARIANT: Variant = Variant {
     design_px: PYRAMID_DESIGN_PX,
@@ -79,6 +82,7 @@ const PYRAMID_VARIANT: Variant = Variant {
     mipmapped: true,
     summed_area_table: false,
     ewa: false,
+    affine_quadrature: false,
 };
 const EWA_VARIANT: Variant = Variant {
     design_px: PYRAMID_DESIGN_PX,
@@ -87,6 +91,16 @@ const EWA_VARIANT: Variant = Variant {
     mipmapped: true,
     summed_area_table: false,
     ewa: true,
+    affine_quadrature: false,
+};
+const AFFINE_QUADRATURE_VARIANT: Variant = Variant {
+    design_px: PYRAMID_DESIGN_PX,
+    atlas_width: PYRAMID_ATLAS_WIDTH,
+    padding: PYRAMID_PADDING,
+    mipmapped: true,
+    summed_area_table: false,
+    ewa: false,
+    affine_quadrature: true,
 };
 const SUMMED_AREA_TABLE_VARIANT: Variant = Variant {
     design_px: PYRAMID_DESIGN_PX,
@@ -95,6 +109,7 @@ const SUMMED_AREA_TABLE_VARIANT: Variant = Variant {
     mipmapped: false,
     summed_area_table: true,
     ewa: false,
+    affine_quadrature: false,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -228,7 +243,9 @@ impl BitmapRenderer {
             variant.padding,
         )?;
         let (program, vao, instance_buffer, texture) = unsafe {
-            let program = if variant.ewa {
+            let program = if variant.affine_quadrature {
+                create_affine_quadrature_program(&gl)?
+            } else if variant.ewa {
                 create_ewa_program(&gl)?
             } else if variant.summed_area_table {
                 create_summed_area_table_program(&gl)?
@@ -456,6 +473,46 @@ pub struct EwaCoverageRenderer {
     inner: BitmapRenderer,
 }
 
+pub struct AffineCoverageRenderer {
+    inner: BitmapRenderer,
+}
+
+impl AffineCoverageRenderer {
+    pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Ok(Self {
+            inner: BitmapRenderer::new_variant(gl, font, layout, AFFINE_QUADRATURE_VARIANT)?,
+        })
+    }
+
+    pub fn info() -> RendererInfo {
+        RendererInfo {
+            name: "Affine coverage quadrature",
+            description: "192 px coverage pyramid integrated over the pixel parallelogram",
+            resolution_independent: false,
+        }
+    }
+
+    pub fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        self.inner.prepare(font, layout)
+    }
+
+    pub fn render(&self, viewport_points: [f32; 2]) -> FrameMetrics {
+        self.inner.render(viewport_points)
+    }
+
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        self.inner.update_scene(scene);
+    }
+
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
+        self.inner.render_frame(frame)
+    }
+
+    pub fn gpu_bytes(&self) -> usize {
+        self.inner.gpu_bytes()
+    }
+}
+
 impl EwaCoverageRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
         Ok(Self {
@@ -675,6 +732,17 @@ unsafe fn create_ewa_program(gl: &glow::Context) -> Result<glow::Program> {
             "EWA coverage",
             "approaches/bitmap/shaders/ewa-coverage.frag",
             include_str!("../shaders/ewa-coverage.frag"),
+        )
+    }
+}
+
+unsafe fn create_affine_quadrature_program(gl: &glow::Context) -> Result<glow::Program> {
+    unsafe {
+        create_named_program(
+            gl,
+            "affine coverage quadrature",
+            "approaches/bitmap/shaders/affine-coverage.frag",
+            include_str!("../shaders/affine-coverage.frag"),
         )
     }
 }
