@@ -1,15 +1,33 @@
 #version 330 core
+#ifdef PACKED_SEGMENTS
+uniform usampler2D u_segments;
+#else
 uniform sampler2D u_segments;
+#endif
 in vec2 v_font_pos;
 in vec4 v_color;
 flat in int v_segment_start;
 flat in int v_segment_count;
+#ifdef PACKED_SEGMENTS
+flat in vec4 v_glyph_bounds;
+#endif
 out vec4 color;
 
+#ifdef PACKED_SEGMENTS
+uvec2 load_packed_texel(int index) {
+    int width = textureSize(u_segments, 0).x;
+    return texelFetch(u_segments, ivec2(index % width, index / width), 0).xy;
+}
+
+float decode_coordinate(uint word, uint shift, float low, float high) {
+    return mix(low, high, float((word >> shift) & 1023u) / 1023.0);
+}
+#else
 vec4 load_texel(int index) {
     int width = textureSize(u_segments, 0).x;
     return texelFetch(u_segments, ivec2(index % width, index / width), 0);
 }
+#endif
 
 float cross2(vec2 a, vec2 b) {
     return a.x * b.y - a.y * b.x;
@@ -158,6 +176,31 @@ void main() {
     float inverse_determinant = 1.0 / determinant;
     float flux = 0.0;
     for (int i = 0; i < v_segment_count; ++i) {
+#ifdef PACKED_SEGMENTS
+        uvec2 words = load_packed_texel(v_segment_start + i);
+        vec2 q0 = vec2(
+            decode_coordinate(words.x, 0u, v_glyph_bounds.x, v_glyph_bounds.z),
+            decode_coordinate(words.x, 10u, v_glyph_bounds.y, v_glyph_bounds.w)
+        ) - v_font_pos;
+        vec2 q1 = vec2(
+            decode_coordinate(words.x, 20u, v_glyph_bounds.x, v_glyph_bounds.z),
+            decode_coordinate(words.y, 0u, v_glyph_bounds.y, v_glyph_bounds.w)
+        ) - v_font_pos;
+        vec2 q2 = vec2(
+            decode_coordinate(words.y, 10u, v_glyph_bounds.x, v_glyph_bounds.z),
+            decode_coordinate(words.y, 20u, v_glyph_bounds.y, v_glyph_bounds.w)
+        ) - v_font_pos;
+        bool quadratic = ((words.y >> 30u) & 1u) != 0u;
+        vec2 p0 = vec2(cross2(q0, dy), cross2(dx, q0)) * inverse_determinant;
+        vec2 p1 = vec2(cross2(q1, dy), cross2(dx, q1)) * inverse_determinant;
+        vec2 p2 = vec2(cross2(q2, dy), cross2(dx, q2)) * inverse_determinant;
+        if (!quadratic) p1 = 0.5 * (p0 + p2);
+        {
+            float min_y = min(p0.y, min(p1.y, p2.y));
+            float max_y = max(p0.y, max(p1.y, p2.y));
+            if (max_y > -0.5 && min_y < 0.5) flux += segment_flux(p0, p1, p2);
+        }
+#else
         int base = (v_segment_start + i) * 2;
         vec4 first = load_texel(base);
         vec4 second = load_texel(base + 1);
@@ -180,6 +223,7 @@ void main() {
             float max_y = max(p0.y, max(p1.y, p2.y));
             if (max_y > -0.5 && min_y < 0.5) flux += segment_flux(p0, p1, p2);
         }
+#endif
 #endif
     }
     float alpha = clamp(abs(flux), 0.0, 1.0) * v_color.a;

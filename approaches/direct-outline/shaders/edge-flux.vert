@@ -13,6 +13,9 @@ out vec2 v_font_pos;
 out vec4 v_color;
 flat out int v_segment_start;
 flat out int v_segment_count;
+#ifdef PACKED_SEGMENTS
+flat out vec4 v_glyph_bounds;
+#endif
 
 void main() {
     const vec2 corners[6] = vec2[6](
@@ -38,4 +41,7 @@ void main() {
     v_color = i_color;
     v_segment_start = int(i_range.x + 0.5);
     v_segment_count = int(i_range.y + 0.5);
+#ifdef PACKED_SEGMENTS
+    v_glyph_bounds = i_bounds;
+#endif
 }

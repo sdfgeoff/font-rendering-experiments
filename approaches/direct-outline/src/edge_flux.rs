@@ -49,11 +49,12 @@ pub struct EdgeFluxRenderer {
     timer: Mutex<GpuTimer>,
     polygon_union: bool,
     half_precision: bool,
+    packed_10bit: bool,
 }
 
 impl EdgeFluxRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
-        Self::new_variant(gl, font, layout, false, false)
+        Self::new_variant(gl, font, layout, false, false, false)
     }
 
     fn new_variant(
@@ -62,9 +63,10 @@ impl EdgeFluxRenderer {
         layout: &Layout,
         polygon_union: bool,
         half_precision: bool,
+        packed_10bit: bool,
     ) -> Result<Self> {
         let (program, vao, instance_buffer, segment_texture) = unsafe {
-            let program = create_program(&gl, polygon_union)?;
+            let program = create_program(&gl, polygon_union, packed_10bit)?;
             let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
             let instance_buffer = gl.create_buffer().map_err(anyhow::Error::msg)?;
             let segment_texture = gl.create_texture().map_err(anyhow::Error::msg)?;
@@ -99,6 +101,7 @@ impl EdgeFluxRenderer {
             timer: Mutex::new(GpuTimer::new(gl.clone())),
             polygon_union,
             half_precision,
+            packed_10bit,
             gl,
             program,
             vao,
@@ -161,7 +164,7 @@ impl EdgeFluxRenderer {
         self.ranges.clear();
         let mut glyph_ids: Vec<_> = self.glyph_segments.keys().copied().collect();
         glyph_ids.sort_unstable();
-        for glyph_id in glyph_ids {
+        for &glyph_id in &glyph_ids {
             let glyph_segments = &self.glyph_segments[&glyph_id];
             let bounds = font
                 .face()
@@ -184,6 +187,10 @@ impl EdgeFluxRenderer {
                 },
             );
             self.segments.extend_from_slice(glyph_segments);
+        }
+
+        if self.packed_10bit {
+            return self.upload_packed_segments(&glyph_ids);
         }
 
         let mut texels = Vec::<[f32; 4]>::with_capacity(self.segments.len() * 2);
@@ -230,6 +237,55 @@ impl EdgeFluxRenderer {
                 } else {
                     size_of::<[f32; 4]>()
                 },
+        );
+        Ok(())
+    }
+
+    fn upload_packed_segments(&mut self, glyph_ids: &[u16]) -> Result<()> {
+        let mut texels = Vec::<[u32; 2]>::with_capacity(self.segments.len());
+        for glyph_id in glyph_ids {
+            let bounds = self.ranges[glyph_id].bounds;
+            let extent = [
+                (bounds[2] - bounds[0]).max(1.0),
+                (bounds[3] - bounds[1]).max(1.0),
+            ];
+            let quantize = |point: [f32; 2]| -> [u32; 2] {
+                [
+                    (((point[0] - bounds[0]) / extent[0]).clamp(0.0, 1.0) * 1023.0).round() as u32,
+                    (((point[1] - bounds[1]) / extent[1]).clamp(0.0, 1.0) * 1023.0).round() as u32,
+                ]
+            };
+            for segment in &self.glyph_segments[glyph_id] {
+                let p0 = quantize(segment.p0);
+                let p1 = quantize(segment.p1);
+                let p2 = quantize(segment.p2);
+                texels.push([
+                    p0[0] | (p0[1] << 10) | (p1[0] << 20),
+                    p1[1] | (p2[0] << 10) | (p2[1] << 20) | (u32::from(segment.quadratic) << 30),
+                ]);
+            }
+        }
+        let height = texels.len().max(1).div_ceil(TEXTURE_WIDTH);
+        texels.resize(height * TEXTURE_WIDTH, [0; 2]);
+        unsafe {
+            self.gl
+                .bind_texture(glow::TEXTURE_2D, Some(self.segment_texture));
+            self.gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RG32UI as i32,
+                TEXTURE_WIDTH as i32,
+                height as i32,
+                0,
+                glow::RG_INTEGER,
+                glow::UNSIGNED_INT,
+                PixelUnpackData::Slice(Some(bytemuck::cast_slice(&texels))),
+            );
+        }
+        self.ledger.set(
+            ResourceKind::Texture,
+            "packed edge flux segments",
+            texels.len() * size_of::<[u32; 2]>(),
         );
         Ok(())
     }
@@ -328,7 +384,7 @@ pub struct PolygonFluxRenderer {
 impl PolygonFluxRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
         Ok(Self {
-            inner: EdgeFluxRenderer::new_variant(gl, font, layout, true, false)?,
+            inner: EdgeFluxRenderer::new_variant(gl, font, layout, true, false, false)?,
         })
     }
 
@@ -368,7 +424,7 @@ pub struct HalfEdgeFluxRenderer {
 impl HalfEdgeFluxRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
         Ok(Self {
-            inner: EdgeFluxRenderer::new_variant(gl, font, layout, false, true)?,
+            inner: EdgeFluxRenderer::new_variant(gl, font, layout, false, true, false)?,
         })
     }
 
@@ -402,6 +458,58 @@ impl HalfEdgeFluxRenderer {
 }
 
 impl Renderer for HalfEdgeFluxRenderer {
+    fn info(&self) -> RendererInfo {
+        Self::info()
+    }
+    fn update_scene(&mut self, scene: &GlyphScene) {
+        Self::update_scene(self, scene);
+    }
+    fn render(&mut self, frame: RenderFrame) -> FrameMetrics {
+        self.render_frame(frame)
+    }
+}
+
+pub struct PackedEdgeFluxRenderer {
+    inner: EdgeFluxRenderer,
+}
+
+impl PackedEdgeFluxRenderer {
+    pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Ok(Self {
+            inner: EdgeFluxRenderer::new_variant(gl, font, layout, false, false, true)?,
+        })
+    }
+
+    pub fn info() -> RendererInfo {
+        RendererInfo {
+            name: "Packed edge flux",
+            description: "Analytic edge flux with six 10-bit glyph-relative coordinates",
+            resolution_independent: true,
+        }
+    }
+
+    pub fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        self.inner.prepare(font, layout)
+    }
+
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        self.inner.update_scene(scene);
+    }
+
+    pub fn render(&self, viewport_points: [f32; 2]) -> FrameMetrics {
+        self.inner.render(viewport_points)
+    }
+
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
+        self.inner.render_frame(frame)
+    }
+
+    pub fn gpu_bytes(&self) -> usize {
+        self.inner.gpu_bytes()
+    }
+}
+
+impl Renderer for PackedEdgeFluxRenderer {
     fn info(&self) -> RendererInfo {
         Self::info()
     }
@@ -448,12 +556,29 @@ impl Drop for EdgeFluxRenderer {
     }
 }
 
-unsafe fn create_program(gl: &glow::Context, polygon_union: bool) -> Result<glow::Program> {
+unsafe fn create_program(
+    gl: &glow::Context,
+    polygon_union: bool,
+    packed_10bit: bool,
+) -> Result<glow::Program> {
     unsafe {
+        let vertex = if packed_10bit {
+            gl_shader::with_defines(
+                include_str!("../shaders/edge-flux.vert"),
+                &["#define PACKED_SEGMENTS"],
+            )
+        } else {
+            include_str!("../shaders/edge-flux.vert").into()
+        };
         let fragment = if polygon_union {
             gl_shader::with_defines(
                 include_str!("../shaders/edge-flux.frag"),
                 &["#define POLYGON_LINES"],
+            )
+        } else if packed_10bit {
+            gl_shader::with_defines(
+                include_str!("../shaders/edge-flux.frag"),
+                &["#define PACKED_SEGMENTS"],
             )
         } else {
             include_str!("../shaders/edge-flux.frag").into()
@@ -466,7 +591,7 @@ unsafe fn create_program(gl: &glow::Context, polygon_union: bool) -> Result<glow
                     glow::VERTEX_SHADER,
                     "vertex",
                     "approaches/direct-outline/shaders/edge-flux.vert",
-                    include_str!("../shaders/edge-flux.vert"),
+                    &vertex,
                 ),
                 gl_shader::ShaderSource::new(
                     glow::FRAGMENT_SHADER,

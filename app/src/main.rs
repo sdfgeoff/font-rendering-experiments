@@ -40,6 +40,7 @@ use moment_edge_grid_renderer::MomentEdgeGridRenderer;
 use moment_grid_renderer::MomentGridRenderer;
 use msdf_renderer::MsdfRenderer;
 use outline_bvh_renderer::BvhOutlineRenderer;
+use packed_edge_flux_renderer::PackedEdgeFluxRenderer;
 use packed_moment_grid_renderer::PackedMomentGridRenderer;
 use packed_sdf_sat_renderer::PackedSdfSatRenderer;
 use polygon_flux_renderer::PolygonFluxRenderer;
@@ -917,6 +918,9 @@ fn approach_summary(id: &str) -> &'static str {
         "half-edge-flux" => {
             "Runs the same closed-form Green-theorem area integral as edge flux, but stores the original line and quadratic control points in an RGBA16F texture. It tests the bandwidth and memory benefit of half precision against its coordinate-quantization error."
         }
+        "packed-edge-flux" => {
+            "Quantizes all six control-point coordinates to ten bits relative to each glyph's bounds and packs an edge into one RG32UI texel. The shader reconstructs the line or quadratic and performs the same analytic flux integral with one quarter of the original segment storage."
+        }
         "polygon-flux" => {
             "Resolves the TTF nonzero fill into a directed polygon-union boundary, discarding all interior tessellation edges. The edge-flux shader integrates that topology-correct boundary over the derivative-defined pixel without retaining interior triangles."
         }
@@ -1000,6 +1004,7 @@ fn technique_registry() -> Vec<TechniqueEntry> {
     add!("direct-outline", DirectOutlineRenderer);
     add!("edge-flux", EdgeFluxRenderer);
     add!("half-edge-flux", HalfEdgeFluxRenderer);
+    add!("packed-edge-flux", PackedEdgeFluxRenderer);
     add!("polygon-flux", PolygonFluxRenderer);
     add!("exact-strips", ExactAreaStripRenderer);
     add!("reference", ReferenceRenderer);
@@ -1314,7 +1319,7 @@ mod tests {
     #[test]
     fn technique_registry_is_lazy() {
         let registry = technique_registry();
-        assert_eq!(registry.len(), 50);
+        assert_eq!(registry.len(), 51);
         assert_eq!(registry.iter().filter(|entry| entry.visible).count(), 2);
         assert!(registry.iter().all(|entry| entry.renderer.is_none()));
     }

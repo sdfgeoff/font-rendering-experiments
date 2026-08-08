@@ -20,7 +20,7 @@ mod bvh;
 pub use bvh::BvhOutlineRenderer;
 mod edge_flux;
 pub use edge_flux::PolygonFluxRenderer;
-pub use edge_flux::{EdgeFluxRenderer, HalfEdgeFluxRenderer};
+pub use edge_flux::{EdgeFluxRenderer, HalfEdgeFluxRenderer, PackedEdgeFluxRenderer};
 mod scanline;
 pub use scanline::ScanlineStripRenderer;
 mod programs;

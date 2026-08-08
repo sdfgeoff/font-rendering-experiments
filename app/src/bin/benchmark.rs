@@ -48,6 +48,7 @@ use moment_edge_grid_renderer::MomentEdgeGridRenderer;
 use moment_grid_renderer::MomentGridRenderer;
 use msdf_renderer::MsdfRenderer;
 use outline_bvh_renderer::BvhOutlineRenderer;
+use packed_edge_flux_renderer::PackedEdgeFluxRenderer;
 use packed_moment_grid_renderer::PackedMomentGridRenderer;
 use packed_sdf_sat_renderer::PackedSdfSatRenderer;
 use polygon_flux_renderer::PolygonFluxRenderer;
@@ -653,6 +654,7 @@ fn benchmark_focused(
     let run_exact = focused.split(',').any(|name| name == "exact-strips");
     let run_edge_flux = focused.split(',').any(|name| name == "edge-flux");
     let run_half_edge_flux = focused.split(',').any(|name| name == "half-edge-flux");
+    let run_packed_edge_flux = focused.split(',').any(|name| name == "packed-edge-flux");
     let run_polygon_flux = focused.split(',').any(|name| name == "polygon-flux");
     let run_triangle_area = focused.split(',').any(|name| name == "triangle-area");
     let run_ewa = focused.split(',').any(|name| name == "ewa-coverage");
@@ -680,6 +682,7 @@ fn benchmark_focused(
     if !run_exact
         && !run_edge_flux
         && !run_half_edge_flux
+        && !run_packed_edge_flux
         && !run_polygon_flux
         && !run_triangle_area
         && !run_ewa
@@ -702,7 +705,7 @@ fn benchmark_focused(
         && !run_curve_residual
     {
         bail!(
-            "focused benchmark supports coverage-pyramid, ewa-coverage, affine-coverage, triangle-area, edge-flux, half-edge-flux, polygon-flux, sdf, msdf, signed-displacement-field, covariant-sdf, unit-normal-sdf, spline-area-tree, area-quadtree, exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, spectral-glyph, legendre-glyph, low-rank-integral, half-low-rank-integral, and curve-residual-tree"
+            "focused benchmark supports coverage-pyramid, ewa-coverage, affine-coverage, triangle-area, edge-flux, half-edge-flux, packed-edge-flux, polygon-flux, sdf, msdf, signed-displacement-field, covariant-sdf, unit-normal-sdf, spline-area-tree, area-quadtree, exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, spectral-glyph, legendre-glyph, low-rank-integral, half-low-rank-integral, and curve-residual-tree"
         );
     }
     println!("Font: {} ({})", font.summary().family, font_path.display());
@@ -730,6 +733,22 @@ fn benchmark_focused(
         let renderer = HalfEdgeFluxRenderer::new(gl.clone(), font, layout)?;
         let build = started.elapsed();
         let result = benchmark(gl, "Half edge flux", || {
+            renderer.render([WIDTH as f32, HEIGHT as f32])
+        });
+        println!(
+            "| {} | {:.3} ms | {:.3} ms | {:.1} KiB | {:.3} ms |",
+            result.name,
+            millis(result.gpu_p50),
+            millis(result.gpu_p95),
+            result.metrics.gpu_bytes as f64 / 1024.0,
+            millis(build)
+        );
+    }
+    if run_packed_edge_flux {
+        let started = Instant::now();
+        let renderer = PackedEdgeFluxRenderer::new(gl.clone(), font, layout)?;
+        let build = started.elapsed();
+        let result = benchmark(gl, "Packed edge flux", || {
             renderer.render([WIDTH as f32, HEIGHT as f32])
         });
         println!(
