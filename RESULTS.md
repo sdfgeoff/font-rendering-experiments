@@ -168,6 +168,23 @@ not precision-limited at the tested minification scales.
 46. **Edge flux integration:** maps original directed line/quadratic edges into the derivative-defined unit pixel. Green's theorem reduces covered area to closed-form integrals of clamped horizontal span against `dy`, without tessellating or sampling the interior.
 47. **Polygon-union flux:** resolves the TTF nonzero fill into a directed polygon boundary through tessellation, removes all shared interior edges, and applies the same analytic line-flux integral without retaining the interior mesh.
 48. **Half edge flux:** stores original directed line/quadratic edges in `RGBA16F` rather than `RGBA32F`, then executes the identical analytic flux shader. This isolates half-precision coordinate quantization from the area formulation.
+49. **Packed edge flux:** quantizes six control-point coordinates to ten bits relative to the glyph bounds and packs them plus the curve flag into one `RG32UI` texel. The shader reconstructs each edge before applying the same analytic area integral.
+
+### Packed edge flux experiment
+
+At 8 px its CPU-32x edge MAE/max was 0.464/2 for DejaVu `S`, 0.312/1 for
+Dancing Script `g`, 0.659/2 for Rubik Dirt `R`, and 2.692/8 for IPA Gothic
+`語`. Rotation measured 0.713/3. Coordinate quantization becomes visible under
+strong magnification: 4.756/19 at 192 px and 17.713/87 at 768 px, compared with
+0.797/8 and 5.918/32 for full-float edge flux.
+
+On tiny DejaVu it measured 6.018 ms and 865.5 KiB versus 5.540 ms and 873.5
+KiB; padding both compact variants to one texture row hides most storage
+savings. On Rubik Dirt it measured about 151.3 ms and 1,033.5 KiB versus 144.3
+ms and 1,561.5 KiB. The representation quarters segment storage, but integer
+unpacking and six coordinate reconstructions cost more than the saved fetch
+bandwidth on this GPU. It is a useful minimum-VRAM option, not the fastest
+default.
 
 ### Half edge flux experiment
 
