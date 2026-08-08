@@ -18,6 +18,8 @@ use text_render_core::{
     ResourceLedger, layout_scene, orthographic_camera,
 };
 
+mod legendre;
+
 const SOURCE_GRID: usize = 64;
 const MAX_FREQUENCY: i32 = 6;
 const MODE_COUNT: usize =
