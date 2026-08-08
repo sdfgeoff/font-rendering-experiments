@@ -18,7 +18,9 @@ use super::{
     ATLAS_WIDTH, DESIGN_PX, DesignSegment, DistanceGrid, GUARD, Instance, SPREAD, cubic_real_roots,
     dot, horizontal_crossing_events, length, mul, scale_point, sub, unsigned_distance_delta,
 };
-use crate::programs::{create_displacement_program, create_msdf_program};
+use crate::programs::{
+    create_displacement_program, create_msdf_program, create_unit_normal_program,
+};
 
 const CYAN: u8 = 0b110;
 const MAGENTA: u8 = 0b101;
@@ -33,6 +35,7 @@ const MAX_COLOURED_CONTOURS: usize = 4;
 enum FieldKind {
     Msdf,
     Displacement,
+    UnitNormal,
 }
 
 #[derive(Clone, Copy)]
@@ -94,6 +97,11 @@ impl Atlas {
                     f32::from(font.summary().units_per_em),
                 ),
                 FieldKind::Displacement => make_displacement_field(
+                    segments,
+                    glyph.bounds,
+                    f32::from(font.summary().units_per_em),
+                ),
+                FieldKind::UnitNormal => make_unit_normal_field(
                     segments,
                     glyph.bounds,
                     f32::from(font.summary().units_per_em),
@@ -246,6 +254,19 @@ fn make_msdf(segments: &[Segment], bounds: [f32; 4], units_per_em: f32) -> Field
 }
 
 fn make_displacement_field(segments: &[Segment], bounds: [f32; 4], units_per_em: f32) -> Field {
+    make_vector_field(segments, bounds, units_per_em, false)
+}
+
+fn make_unit_normal_field(segments: &[Segment], bounds: [f32; 4], units_per_em: f32) -> Field {
+    make_vector_field(segments, bounds, units_per_em, true)
+}
+
+fn make_vector_field(
+    segments: &[Segment],
+    bounds: [f32; 4],
+    units_per_em: f32,
+    unit_normal: bool,
+) -> Field {
     let design_scale = DESIGN_PX / units_per_em;
     let padding = (SPREAD + GUARD) as f32;
     let left = (bounds[0] * design_scale).floor() - padding;
@@ -299,16 +320,27 @@ fn make_displacement_field(segments: &[Segment], bounds: [f32; 4], units_per_em:
             }
             let (distance, delta) =
                 unsigned_distance_delta(point, grid.candidates(point), &design_segments);
-            let scale = if distance > SPREAD as f64 && distance > 0.0 {
+            let sign = if winding == 0 { -1.0 } else { 1.0 };
+            let vector_scale = if unit_normal {
+                if distance > 1.0e-12 {
+                    sign / distance
+                } else {
+                    0.0
+                }
+            } else if distance > SPREAD as f64 && distance > 0.0 {
                 SPREAD as f64 / distance
             } else {
                 1.0
             };
+            let vector_range = if unit_normal {
+                2.0
+            } else {
+                2.0 * SPREAD as f32
+            };
             pixels.push([
-                (0.5 + (delta[0] * scale) as f32 / (2.0 * SPREAD as f32)).clamp(0.0, 1.0),
-                (0.5 + (delta[1] * scale) as f32 / (2.0 * SPREAD as f32)).clamp(0.0, 1.0),
-                (0.5 + if winding == 0 { -1.0 } else { 1.0 } * distance.min(SPREAD as f64) as f32
-                    / (2.0 * SPREAD as f32))
+                (0.5 + (delta[0] * vector_scale) as f32 / vector_range).clamp(0.0, 1.0),
+                (0.5 + (delta[1] * vector_scale) as f32 / vector_range).clamp(0.0, 1.0),
+                (0.5 + sign as f32 * distance.min(SPREAD as f64) as f32 / (2.0 * SPREAD as f32))
                     .clamp(0.0, 1.0),
             ]);
         }
@@ -556,6 +588,7 @@ impl MsdfRenderer {
             let program = match kind {
                 FieldKind::Msdf => create_msdf_program(&gl)?,
                 FieldKind::Displacement => create_displacement_program(&gl)?,
+                FieldKind::UnitNormal => create_unit_normal_program(&gl)?,
             };
             let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
             let buffer = gl.create_buffer().map_err(anyhow::Error::msg)?;
@@ -665,6 +698,11 @@ impl MsdfRenderer {
                 "signed displacement RGB10 atlas",
                 4,
                 "signed displacement instances",
+            ),
+            FieldKind::UnitNormal => (
+                "unit-normal SDF RGB10 atlas",
+                4,
+                "unit-normal SDF instances",
             ),
         };
         self.ledger.set(
@@ -797,6 +835,61 @@ impl Renderer for DisplacementFieldRenderer {
     }
 }
 
+pub struct UnitNormalSdfRenderer(MsdfRenderer);
+
+impl UnitNormalSdfRenderer {
+    pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Ok(Self(MsdfRenderer::new_with_kind(
+            gl,
+            font,
+            layout,
+            FieldKind::UnitNormal,
+        )?))
+    }
+
+    pub fn info() -> RendererInfo {
+        RendererInfo {
+            name: "Unit-normal SDF",
+            description: "One-fetch RGB10 signed distance and covariant unit normal",
+            resolution_independent: false,
+        }
+    }
+
+    pub fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        self.0.prepare(font, layout)
+    }
+
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        self.0.update_scene(scene);
+    }
+
+    pub fn render(&self, viewport: [f32; 2]) -> FrameMetrics {
+        self.0.render(viewport)
+    }
+
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
+        self.0.render_frame(frame)
+    }
+}
+
+impl Renderer for UnitNormalSdfRenderer {
+    fn info(&self) -> RendererInfo {
+        Self::info()
+    }
+
+    fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        Self::prepare(self, font, layout)
+    }
+
+    fn update_scene(&mut self, scene: &GlyphScene) {
+        Self::update_scene(self, scene);
+    }
+
+    fn render(&mut self, frame: RenderFrame) -> FrameMetrics {
+        self.render_frame(frame)
+    }
+}
+
 impl Drop for MsdfRenderer {
     fn drop(&mut self) {
         unsafe {
@@ -831,7 +924,7 @@ unsafe fn upload(gl: &glow::Context, atlas: &Atlas, kind: FieldKind) {
                 );
                 gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
             }
-            FieldKind::Displacement => gl.tex_image_2d(
+            FieldKind::Displacement | FieldKind::UnitNormal => gl.tex_image_2d(
                 glow::TEXTURE_2D,
                 0,
                 glow::RGB10 as i32,
@@ -933,6 +1026,17 @@ mod tests {
             "unexpected displacement [{dx}, {dy}]"
         );
         assert!(sample[2] > 0.5);
+        assert_eq!(field.pixels[0], [1.0, 0.5, 0.0]);
+    }
+
+    #[test]
+    fn unit_normal_field_separates_direction_from_signed_distance() {
+        let field = make_unit_normal_field(&square(), [0.0, 0.0, 1.0, 1.0], 96.0);
+        let sample = field.pixels[14 * field.width + 14];
+        let nx = sample[0] * 2.0 - 1.0;
+        let ny = sample[1] * 2.0 - 1.0;
+        assert!(((nx * nx + ny * ny).sqrt() - 1.0).abs() < 1.0e-5);
+        assert!(sample[2] > 0.5, "inside signed distance must be positive");
         assert_eq!(field.pixels[0], [1.0, 0.5, 0.0]);
     }
 }

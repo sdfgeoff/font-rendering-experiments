@@ -22,6 +22,17 @@ pub(crate) unsafe fn create_displacement_program(gl: &glow::Context) -> Result<g
     }
 }
 
+pub(crate) unsafe fn create_unit_normal_program(gl: &glow::Context) -> Result<glow::Program> {
+    unsafe {
+        create(
+            gl,
+            "unit-normal SDF",
+            "unit-normal.frag",
+            include_str!("../shaders/unit-normal.frag"),
+        )
+    }
+}
+
 pub(crate) unsafe fn create_gradient_program(gl: &glow::Context) -> Result<glow::Program> {
     unsafe {
         create(
