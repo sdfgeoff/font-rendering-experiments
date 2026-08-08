@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Flux BVH — technical explainer</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --background: #101318;
+      --panel: #171c23;
+      --line: #303946;
+      --text: #e8edf3;
+      --muted: #aeb9c7;
+      --accent: #78d6c6;
+      --code: #0b0e12;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--background);
+      color: var(--text);
+      font: 16px/1.58 system-ui, sans-serif;
+    }
+    main { width: min(920px, calc(100% - 32px)); margin: 0 auto; padding: 56px 0 80px; }
+    h1 { margin: 0 0 8px; font-size: clamp(2rem, 5vw, 3.4rem); line-height: 1.05; }
+    h2 { margin-top: 48px; padding-top: 8px; border-top: 1px solid var(--line); }
+    h3 { margin-top: 28px; }
+    p, li { max-width: 76ch; }
+    a { color: var(--accent); }
+    .lede { color: var(--muted); font-size: 1.18rem; max-width: 70ch; }
+    .summary {
+      margin: 28px 0;
+      padding: 18px 22px;
+      border-left: 4px solid var(--accent);
+      background: var(--panel);
+    }
+    nav {
+      margin: 28px 0;
+      padding: 18px 22px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--panel);
+    }
+    nav ol { margin-bottom: 0; columns: 2; }
+    ol { padding-left: 1.5rem; }
+    li + li { margin-top: 0.35rem; }
+    code { color: #d9f5ee; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+    pre {
+      overflow-x: auto;
+      padding: 18px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--code);
+      line-height: 1.45;
+    }
+    .formula {
+      overflow-x: auto;
+      padding: 18px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--panel);
+      font: 1.05rem ui-monospace, SFMono-Regular, Consolas, monospace;
+      text-align: center;
+    }
+    table { width: 100%; border-collapse: collapse; margin: 20px 0; }
+    th, td { padding: 10px 12px; border: 1px solid var(--line); text-align: left; vertical-align: top; }
+    th { background: var(--panel); }
+    td:first-child { white-space: nowrap; }
+    figure { margin: 28px 0; }
+    figure svg { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+    figcaption { margin-top: 8px; color: var(--muted); font-size: 0.92rem; }
+    .note { color: var(--muted); }
+    footer { margin-top: 56px; padding-top: 20px; border-top: 1px solid var(--line); color: var(--muted); }
+    @media (max-width: 620px) {
+      nav ol { columns: 1; }
+      th, td { padding: 7px; }
+      td:first-child { white-space: normal; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Flux BVH</h1>
+      <p class="lede">An analytic glyph renderer that computes pixel coverage from the original outline, while using a stackless bounding-volume hierarchy to avoid visiting every curve.</p>
+    </header>
+
+    <div class="summary">
+      <strong>In one sentence:</strong> Flux BVH retains Edge Flux's closed-form area calculation, but groups outline segments into spatial subtrees that a fragment can reject or integrate as a whole.
+    </div>
+
+    <nav aria-label="Contents">
+      <strong>Contents</strong>
+      <ol>
+        <li><a href="#problem">The problem</a></li>
+        <li><a href="#coverage">Coverage by boundary flux</a></li>
+        <li><a href="#build">Building the BVH</a></li>
+        <li><a href="#traversal">Fragment traversal</a></li>
+        <li><a href="#moments">Whole-subtree moments</a></li>
+        <li><a href="#transforms">Transforms and 3D</a></li>
+        <li><a href="#layout">GPU representation</a></li>
+        <li><a href="#results">Measured behaviour</a></li>
+        <li><a href="#limits">Limits and next steps</a></li>
+      </ol>
+    </nav>
+
+    <section id="problem">
+      <h2>1. The problem</h2>
+      <p>Edge Flux obtains accurate antialiasing and minification by integrating every directed line or quadratic Bézier in a glyph against the current screen pixel. Its cost is proportional to the number of outline segments for every covered fragment. That is reasonable for a simple Latin glyph, but very expensive for decorative or CJK outlines.</p>
+      <p>Flux BVH changes the acceleration structure, not the coverage model. It stores the same source curves in a binary hierarchy. A fragment traverses only nodes that might affect its pixel and can replace some complete subtrees with a small fixed calculation.</p>
+    </section>
+
+    <section id="coverage">
+      <h2>2. Coverage by boundary flux</h2>
+      <p>After mapping the outline into pixel-local coordinates, the pixel is the unit square <code>[-½,+½]²</code>. Green's theorem expresses its covered area as an integral around the directed glyph boundary:</p>
+      <div class="formula" aria-label="Coverage equals the boundary integral of clamped x plus one half with respect to y">
+        coverage = | ∮ clamp(x + ½, 0, 1) dy |
+      </div>
+      <p>The clamped horizontal term has three useful regions:</p>
+      <ol>
+        <li>An edge left of the pixel contributes zero.</li>
+        <li>An edge right of the pixel contributes only its vertical endpoint difference, <code>Δy</code>.</li>
+        <li>An edge crossing the pixel contributes <code>∫(x + ½)dy</code>, clipped to the pixel's horizontal and vertical boundaries.</li>
+      </ol>
+      <p>For a line, the last integral is quadratic in its parameter. For a quadratic Bézier it is quartic. The shader finds curve intersections with the four pixel boundaries, splits the parameter interval at those roots, classifies each interval, and evaluates closed-form primitives. It does not supersample the interior.</p>
+    </section>
+
+    <section id="build">
+      <h2>3. Building the BVH</h2>
+      <p>A BVH is constructed independently for each glyph when that glyph enters the renderer's cache:</p>
+      <ol>
+        <li>Compute an axis-aligned font-space bound for every source segment.</li>
+        <li>Form a node around the current segment set.</li>
+        <li>Choose the node's widest axis, sort by segment centroid, and split at the median.</li>
+        <li>Repeat until each leaf contains one line or quadratic Bézier.</li>
+        <li>Emit nodes in preorder and store an <code>escape</code> index pointing just past each subtree.</li>
+      </ol>
+
+      <figure>
+        <svg viewBox="0 0 860 310" role="img" aria-labelledby="bvh-title bvh-desc">
+          <title id="bvh-title">Preorder stackless BVH</title>
+          <desc id="bvh-desc">A root contains two internal nodes and four curve leaves. Rejected nodes jump to an escape index after their subtree.</desc>
+          <g fill="none" stroke="#596575" stroke-width="2">
+            <path d="M430 74 L230 130 M430 74 L630 130 M230 174 L140 226 M230 174 L320 226 M630 174 L540 226 M630 174 L720 226"/>
+          </g>
+          <g fill="#202833" stroke="#78d6c6" stroke-width="2">
+            <rect x="350" y="30" width="160" height="52" rx="7"/>
+            <rect x="150" y="122" width="160" height="52" rx="7"/>
+            <rect x="550" y="122" width="160" height="52" rx="7"/>
+          </g>
+          <g fill="#242b35" stroke="#8f9bac" stroke-width="2">
+            <rect x="75" y="220" width="130" height="52" rx="7"/>
+            <rect x="255" y="220" width="130" height="52" rx="7"/>
+            <rect x="475" y="220" width="130" height="52" rx="7"/>
+            <rect x="655" y="220" width="130" height="52" rx="7"/>
+          </g>
+          <g fill="#e8edf3" font-family="system-ui, sans-serif" font-size="15" text-anchor="middle">
+            <text x="430" y="53">0 · root</text><text x="430" y="72" fill="#aeb9c7">escape 7</text>
+            <text x="230" y="145">1 · internal</text><text x="230" y="164" fill="#aeb9c7">escape 4</text>
+            <text x="630" y="145">4 · internal</text><text x="630" y="164" fill="#aeb9c7">escape 7</text>
+            <text x="140" y="243">2 · curve</text><text x="140" y="262" fill="#aeb9c7">escape 3</text>
+            <text x="320" y="243">3 · curve</text><text x="320" y="262" fill="#aeb9c7">escape 4</text>
+            <text x="540" y="243">5 · curve</text><text x="540" y="262" fill="#aeb9c7">escape 6</text>
+            <text x="720" y="243">6 · curve</text><text x="720" y="262" fill="#aeb9c7">escape 7</text>
+          </g>
+        </svg>
+        <figcaption>A preorder layout makes the first child simply <code>node + 1</code>. Rejecting or consuming a node jumps to <code>escape</code>, so traversal needs no stack.</figcaption>
+      </figure>
+    </section>
+
+    <section id="traversal">
+      <h2>4. Fragment traversal</h2>
+      <p>Each fragment transforms a node's font-space AABB conservatively into pixel-local space. It then follows this decision order:</p>
+      <pre><code>node = glyph.start
+while node &lt; glyph.end:
+    bounds, data, escape, type = load(node)
+    pixel_bounds = transform_conservatively(bounds)
+
+    if pixel_bounds is left of, above, or below the pixel:
+        node = escape                         // zero contribution
+    else if node is internal and wholly inside the pixel:
+        flux += transform(node.moments)       // exact integral
+        node = escape
+    else if node is internal, wholly right, and vertically inside:
+        flux += transform(node.endpoint_delta)
+        node = escape
+    else if node is internal:
+        node += 1                             // visit first child
+    else:
+        flux += exact_curve_flux(node.curve)
+        node += 1</code></pre>
+      <p>The final alpha is <code>clamp(abs(flux), 0, 1)</code>. Colour remains a per-glyph input and the shader emits premultiplied alpha.</p>
+    </section>
+
+    <section id="moments">
+      <h2>5. Whole-subtree moments</h2>
+      <p>Rejecting empty space is only half the acceleration. A large pixel can fully contain many curves, especially during minification. Each internal node therefore sums six additive boundary quantities from its descendants:</p>
+      <div class="formula" aria-label="The six moments stored per node">
+        ½Δx², &nbsp; ∫x dy, &nbsp; Δ(xy) − ∫x dy, &nbsp; ½Δy², &nbsp; Δx, &nbsp; Δy
+      </div>
+      <p>These are the terms needed to transform <code>∫(x + ½)dy</code> through the fragment's local affine map. If a node lies wholly inside the unit pixel, the shader combines its six sums with that map and obtains the same integral as descending to every curve. If the node lies wholly to the right, only the transformed endpoint delta is needed.</p>
+      <p>This is important: a subtree shortcut is analytic, not a lower-detail approximation. Bounds decide whether the shortcut is legal; moments provide its exact value.</p>
+    </section>
+
+    <section id="transforms">
+      <h2>6. Transforms and 3D</h2>
+      <p>The technique receives glyph geometry, a per-glyph model transform and colour. The surrounding renderer remains responsible for layout, view/projection matrices, depth testing, and composition with other scene objects.</p>
+      <ol>
+        <li>The vertex shader draws a padded proxy quad around each glyph. It applies the ordinary model-view-projection transform.</li>
+        <li>The fragment shader uses <code>dFdx(v_font_pos)</code> and <code>dFdy(v_font_pos)</code> to derive the local screen-pixel footprint in font space.</li>
+        <li>Outline points and conservative node bounds are mapped into the corresponding unit pixel before traversal.</li>
+      </ol>
+      <p>This handles rotation, anisotropic scale, shear, and locally affine perspective footprints. Under perspective the derivative map is evaluated per fragment; curvature of the projection inside one pixel is therefore approximated as affine, as in normal texture filtering.</p>
+    </section>
+
+    <section id="layout">
+      <h2>7. GPU representation</h2>
+      <table>
+        <thead><tr><th>Variant</th><th>Per-node storage</th><th>Purpose</th></tr></thead>
+        <tbody>
+          <tr><td>Flux BVH</td><td>Three <code>RGBA32F</code> texels</td><td>Bounds; four geometry/moment values; two geometry/moment values plus escape index and node type.</td></tr>
+          <tr><td>Compact Flux BVH</td><td>Two <code>RGBA32F</code> data texels plus one <code>RGBA16F</code> bounds texel</td><td>Keeps exact curve/moment data but moves bounds to half precision. Bounds are deliberately inflated before quantization so they can cause extra traversal, never false rejection.</td></tr>
+        </tbody>
+      </table>
+      <p>Internal nodes and leaves reuse the same fields. Internal nodes carry moments; leaves carry the three curve control points. The final type value distinguishes an internal node, a line, and a quadratic.</p>
+    </section>
+
+    <section id="results">
+      <h2>8. Measured behaviour</h2>
+      <p>Current tiny-text GPU benchmarks show that the hierarchy is a dense-outline specialist, not a universal replacement for linear Edge Flux:</p>
+      <table>
+        <thead><tr><th>Font workload</th><th>Edge Flux</th><th>Flux BVH</th><th>Compact Flux BVH</th></tr></thead>
+        <tbody>
+          <tr><td>DejaVu Sans</td><td>5.534 ms<br>747.6 KiB</td><td>8.175 ms<br>799.0 KiB</td><td>8.493 ms<br>765.6 KiB</td></tr>
+          <tr><td>Rubik Dirt</td><td>144.984 ms<br>1,439.0 KiB</td><td>58.836 ms<br>2,815.0 KiB</td><td>69.829 ms<br>2,495.0 KiB</td></tr>
+        </tbody>
+      </table>
+      <p>On Rubik Dirt's dense decorative outlines, full Flux BVH is about 59% faster than linear edge iteration. On ordinary DejaVu it is about 48% slower because traversal tests and larger node records cost more than the skipped curves save.</p>
+      <p>Before the straight-line specialization, full Flux BVH and Edge Flux produced the same measured error at 8 px, 192 px, 768 px, and under rotation. The specialized line primitive changes floating-point operation order; the largest observed mean-absolute-error shift was 0.020 intensity levels. Full and compact BVH produced identical pixels in those tests.</p>
+      <p class="note">Times are workload- and GPU-specific. They are useful for comparing this implementation's crossover behaviour, not as general hardware predictions.</p>
+    </section>
+
+    <section id="limits">
+      <h2>9. Limits and next steps</h2>
+      <ol>
+        <li><strong>Traversal has a fixed cost.</strong> Bounds tests, branches, texture loads, and divergent paths can be slower than walking a short edge list.</li>
+        <li><strong>The hierarchy consumes memory.</strong> Every source curve adds a leaf and almost one internal node; storing full-precision bounds and six moments is expensive.</li>
+        <li><strong>Median spatial splits are generic.</strong> They do not directly minimize expected fragment traversal cost, so a surface-area or glyph-specific cost heuristic may build better trees.</li>
+        <li><strong>Perspective is locally approximated.</strong> The pixel footprint is affine at the fragment. Extreme projective curvature across a single pixel is not analytically integrated.</li>
+        <li><strong>A banded flux index is a natural alternative.</strong> Y-bands could cheaply select a small edge range, closer to Slug's access pattern, while retaining the exact flux leaf calculation. The trade-off would be duplicated references and less effective rejection for rotated footprints.</li>
+      </ol>
+
+      <h3>Relationship to neighbouring techniques</h3>
+      <table>
+        <thead><tr><th>Technique</th><th>Shared idea</th><th>Main difference</th></tr></thead>
+        <tbody>
+          <tr><td>Edge Flux</td><td>The same exact line/quadratic boundary integral.</td><td>Visits every edge; no hierarchy or subtree moments.</td></tr>
+          <tr><td>Slug / scanline strips</td><td>Retains vector outline information and prunes candidate curves.</td><td>Uses band-oriented indexing and axial coverage estimates; generally cheaper, but its approximation is less stable under strong minification.</td></tr>
+          <tr><td>SDF</td><td>Moves expensive outline work away from each fragment.</td><td>Samples a lossy distance grid and reconstructs a boundary instead of integrating average pixel energy from original curves.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <footer>
+      <p>Implementation references: <a href="../approaches/flux-bvh/README.md">approach README</a>, <a href="../approaches/direct-outline/src/bvh.rs">BVH builder and renderer</a>, and <a href="../approaches/direct-outline/shaders/flux-bvh.frag">fragment shader</a>. See also the <a href="approaches.html">all-approaches summary</a>.</p>
+    </footer>
+  </main>
+</body>
+</html>

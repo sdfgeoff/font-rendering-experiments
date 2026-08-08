@@ -10,6 +10,8 @@ See [docs/approaches.html](docs/approaches.html) for a measured, interactive sum
 
 See [docs/scanline-strips.html](docs/scanline-strips.html) for an illustrated, interactive explanation of analytic scanline strips, including rotation and perspective considerations.
 
+See [docs/flux-bvh.html](docs/flux-bvh.html) for a technical explanation of analytic boundary-flux coverage, stackless BVH traversal, and whole-subtree moments.
+
 See [test-fonts/](test-fonts/) for the redistributable font corpus, including rough decorative, blackletter, script, serif, baseline sans, and complex CJK cases.
 
 ## Implemented approaches
