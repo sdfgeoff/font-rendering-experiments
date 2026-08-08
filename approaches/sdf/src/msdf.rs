@@ -15,13 +15,13 @@ use text_render_core::{
 };
 
 use super::{
-    ATLAS_WIDTH, DESIGN_PX, DesignSegment, DistanceGrid, GUARD, Instance, SPREAD,
-    affine_model_rows, cubic_real_roots, dot, horizontal_crossing_events, length, mul, scale_point,
-    sub, unsigned_distance_delta,
+    ATLAS_WIDTH, DESIGN_PX, DesignSegment, DistanceGrid, GUARD, Instance, SPREAD, cubic_real_roots,
+    dot, horizontal_crossing_events, length, mul, scale_point, sub, unsigned_distance_delta,
 };
 use crate::programs::{
     create_displacement_program, create_msdf_program, create_unit_normal_program,
 };
+use text_render_core::affine_model_rows;
 
 const CYAN: u8 = 0b110;
 const MAGENTA: u8 = 0b101;

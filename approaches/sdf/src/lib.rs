@@ -18,7 +18,7 @@ use glow::{HasContext, PixelUnpackData};
 use half::f16;
 use text_render_core::{
     FontData, FrameMetrics, GlyphScene, Layout, RenderFrame, Renderer, RendererInfo, ResourceKind,
-    ResourceLedger, layout_scene, orthographic_camera,
+    ResourceLedger, affine_model_rows, layout_scene, orthographic_camera,
 };
 
 mod msdf;
@@ -535,13 +535,6 @@ struct Instance {
     uv: [f32; 4],
     model_rows: [f32; 12],
     color: [f32; 4],
-}
-
-fn affine_model_rows(model: [f32; 16]) -> [f32; 12] {
-    [
-        model[0], model[4], model[8], model[12], model[1], model[5], model[9], model[13], model[2],
-        model[6], model[10], model[14],
-    ]
 }
 
 pub struct SdfRenderer {
