@@ -177,7 +177,7 @@ not precision-limited at the tested minification scales.
 Compact and full Flux BVH produced identical pixels across all four 8 px
 glyphs, 192/768 px magnification, and rotation. On Rubik Dirt it measured
 69.829 ms and 2,495.0 KiB versus 58.836 ms and 2,815.0 KiB for full nodes.
-On DejaVu it measured 8.497 ms and 775.0 KiB versus 8.175 ms and 799.0 KiB.
+On DejaVu it measured 8.493 ms and 765.6 KiB versus 8.174 ms and 799.0 KiB.
 The split saves 320 KiB on the dense font while retaining full-quality edge
 data, but the second texture fetch costs throughput.
 

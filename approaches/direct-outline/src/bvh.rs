@@ -309,7 +309,7 @@ impl BvhOutlineRenderer {
             return self.upload_flux_nodes();
         }
         let texels = (self.nodes.len() * 3).max(1);
-        let width = texels.next_power_of_two().min(2048);
+        let width = texels.min(2048);
         let height = texels.div_ceil(width);
         let mut data = vec![0.0f32; width * height * 4];
         for (index, node) in self.nodes.iter().enumerate() {
@@ -373,12 +373,12 @@ impl BvhOutlineRenderer {
 
     fn upload_flux_nodes(&mut self) -> Result<()> {
         let data_texels = (self.nodes.len() * 2).max(1);
-        let data_width = data_texels.next_power_of_two().min(2048);
+        let data_width = data_texels.min(2048);
         let data_height = data_texels.div_ceil(data_width);
         let mut data = vec![0.0f32; data_width * data_height * 4];
 
         let bounds_texels = self.nodes.len().max(1);
-        let bounds_width = bounds_texels.next_power_of_two().min(2048);
+        let bounds_width = bounds_texels.min(2048);
         let bounds_height = bounds_texels.div_ceil(bounds_width);
         let mut bounds_data = vec![0.0f32; bounds_width * bounds_height * 4];
         for (index, node) in self.nodes.iter().enumerate() {
