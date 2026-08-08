@@ -40,6 +40,7 @@ struct Variant {
     padding: usize,
     mipmapped: bool,
     summed_area_table: bool,
+    ewa: bool,
 }
 
 macro_rules! impl_scene_renderer {
@@ -60,6 +61,7 @@ macro_rules! impl_scene_renderer {
 
 impl_scene_renderer!(BitmapRenderer);
 impl_scene_renderer!(CoveragePyramidRenderer);
+impl_scene_renderer!(EwaCoverageRenderer);
 impl_scene_renderer!(SummedAreaTableRenderer);
 
 const BITMAP_VARIANT: Variant = Variant {
@@ -68,6 +70,7 @@ const BITMAP_VARIANT: Variant = Variant {
     padding: 1,
     mipmapped: false,
     summed_area_table: false,
+    ewa: false,
 };
 const PYRAMID_VARIANT: Variant = Variant {
     design_px: PYRAMID_DESIGN_PX,
@@ -75,6 +78,15 @@ const PYRAMID_VARIANT: Variant = Variant {
     padding: PYRAMID_PADDING,
     mipmapped: true,
     summed_area_table: false,
+    ewa: false,
+};
+const EWA_VARIANT: Variant = Variant {
+    design_px: PYRAMID_DESIGN_PX,
+    atlas_width: PYRAMID_ATLAS_WIDTH,
+    padding: PYRAMID_PADDING,
+    mipmapped: true,
+    summed_area_table: false,
+    ewa: true,
 };
 const SUMMED_AREA_TABLE_VARIANT: Variant = Variant {
     design_px: PYRAMID_DESIGN_PX,
@@ -82,6 +94,7 @@ const SUMMED_AREA_TABLE_VARIANT: Variant = Variant {
     padding: SUMMED_AREA_TABLE_PADDING,
     mipmapped: false,
     summed_area_table: true,
+    ewa: false,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -215,7 +228,9 @@ impl BitmapRenderer {
             variant.padding,
         )?;
         let (program, vao, instance_buffer, texture) = unsafe {
-            let program = if variant.summed_area_table {
+            let program = if variant.ewa {
+                create_ewa_program(&gl)?
+            } else if variant.summed_area_table {
                 create_summed_area_table_program(&gl)?
             } else if variant.mipmapped {
                 create_pyramid_program(&gl)?
@@ -437,6 +452,46 @@ pub struct CoveragePyramidRenderer {
     inner: BitmapRenderer,
 }
 
+pub struct EwaCoverageRenderer {
+    inner: BitmapRenderer,
+}
+
+impl EwaCoverageRenderer {
+    pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Ok(Self {
+            inner: BitmapRenderer::new_variant(gl, font, layout, EWA_VARIANT)?,
+        })
+    }
+
+    pub fn info() -> RendererInfo {
+        RendererInfo {
+            name: "EWA coverage",
+            description: "192 px coverage pyramid with bounded elliptical filtering",
+            resolution_independent: false,
+        }
+    }
+
+    pub fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        self.inner.prepare(font, layout)
+    }
+
+    pub fn render(&self, viewport_points: [f32; 2]) -> FrameMetrics {
+        self.inner.render(viewport_points)
+    }
+
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        self.inner.update_scene(scene);
+    }
+
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
+        self.inner.render_frame(frame)
+    }
+
+    pub fn gpu_bytes(&self) -> usize {
+        self.inner.gpu_bytes()
+    }
+}
+
 impl CoveragePyramidRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
         Ok(Self {
@@ -613,6 +668,17 @@ unsafe fn create_pyramid_program(gl: &glow::Context) -> Result<glow::Program> {
     }
 }
 
+unsafe fn create_ewa_program(gl: &glow::Context) -> Result<glow::Program> {
+    unsafe {
+        create_named_program(
+            gl,
+            "EWA coverage",
+            "approaches/bitmap/shaders/ewa-coverage.frag",
+            include_str!("../shaders/ewa-coverage.frag"),
+        )
+    }
+}
+
 unsafe fn create_summed_area_table_program(gl: &glow::Context) -> Result<glow::Program> {
     unsafe {
         create_named_program(
@@ -694,5 +760,23 @@ mod tests {
     fn mip_accounting_includes_every_level() {
         assert_eq!(mip_byte_len(4, 2), 8 + 2 + 1);
         assert_eq!(mip_byte_len(1, 4), 4 + 2 + 1);
+    }
+
+    #[test]
+    fn ewa_footprint_eigenvalues_recover_rotated_axes() {
+        let (sin, cos) = 0.7_f32.sin_cos();
+        let major = 8.0;
+        let minor = 2.0;
+        let dx = [major * cos, major * sin];
+        let dy = [-minor * sin, minor * cos];
+        let a = dx[0] * dx[0] + dy[0] * dy[0];
+        let b = dx[0] * dx[1] + dy[0] * dy[1];
+        let c = dx[1] * dx[1] + dy[1] * dy[1];
+        let discriminant = ((a - c) * (a - c) + 4.0 * b * b).sqrt();
+        let recovered_major = (0.5 * (a + c + discriminant)).sqrt();
+        let recovered_minor = (0.5 * (a + c - discriminant)).sqrt();
+        assert!((recovered_major - major).abs() < 1.0e-5);
+        assert!((recovered_minor - minor).abs() < 1.0e-5);
+        assert!((recovered_minor.log2() - 1.0).abs() < 1.0e-5);
     }
 }
