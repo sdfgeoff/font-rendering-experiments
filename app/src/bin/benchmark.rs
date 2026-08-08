@@ -7,6 +7,7 @@ use std::{
 };
 
 use adaptive_renderer::AdaptiveRenderer;
+use affine_coverage_renderer::AffineCoverageRenderer;
 use analytic_haar_renderer::AnalyticHaarRenderer;
 use anyhow::{Context as _, Result, bail};
 use area_quadtree_renderer::IntegratedAreaTreeRenderer;
@@ -133,6 +134,9 @@ fn main() -> Result<()> {
     let started = Instant::now();
     let ewa = EwaCoverageRenderer::new(gl.clone(), &font, &layout)?;
     let ewa_build = started.elapsed();
+    let started = Instant::now();
+    let affine = AffineCoverageRenderer::new(gl.clone(), &font, &layout)?;
+    let affine_build = started.elapsed();
     let started = Instant::now();
     let analytic_haar = AnalyticHaarRenderer::new(gl.clone(), &font, &layout)?;
     let analytic_haar_build = started.elapsed();
@@ -269,6 +273,9 @@ fn main() -> Result<()> {
         }),
         benchmark(&gl, "EWA coverage", || {
             ewa.render([WIDTH as f32, HEIGHT as f32])
+        }),
+        benchmark(&gl, "Affine coverage quadrature", || {
+            affine.render([WIDTH as f32, HEIGHT as f32])
         }),
         benchmark(&gl, "Analytic Haar tree", || {
             analytic_haar.render([WIDTH as f32, HEIGHT as f32])
@@ -470,6 +477,7 @@ fn main() -> Result<()> {
         ("Scale-keyed raster cache", scale_cache_build),
         ("Coverage pyramid", pyramid_build),
         ("EWA coverage", ewa_build),
+        ("Affine coverage quadrature", affine_build),
         ("Analytic Haar tree", analytic_haar_build),
         ("Spline area tree", spline_area_tree_build),
         ("Integrated area tree", area_quadtree_build),
@@ -619,6 +627,7 @@ fn benchmark_focused(
 ) -> Result<()> {
     let run_exact = focused.split(',').any(|name| name == "exact-strips");
     let run_ewa = focused.split(',').any(|name| name == "ewa-coverage");
+    let run_affine = focused.split(',').any(|name| name == "affine-coverage");
     let run_pyramid = focused.split(',').any(|name| name == "coverage-pyramid");
     let run_area_tree = focused.split(',').any(|name| name == "area-quadtree");
     let run_spline = focused.split(',').any(|name| name == "spline-area-tree");
@@ -641,6 +650,7 @@ fn benchmark_focused(
     let run_curve_residual = focused.split(',').any(|name| name == "curve-residual-tree");
     if !run_exact
         && !run_ewa
+        && !run_affine
         && !run_pyramid
         && !run_area_tree
         && !run_spline
@@ -659,7 +669,7 @@ fn benchmark_focused(
         && !run_curve_residual
     {
         bail!(
-            "focused benchmark supports coverage-pyramid, ewa-coverage, sdf, msdf, signed-displacement-field, covariant-sdf, unit-normal-sdf, spline-area-tree, area-quadtree, exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, spectral-glyph, legendre-glyph, low-rank-integral, half-low-rank-integral, and curve-residual-tree"
+            "focused benchmark supports coverage-pyramid, ewa-coverage, affine-coverage, sdf, msdf, signed-displacement-field, covariant-sdf, unit-normal-sdf, spline-area-tree, area-quadtree, exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, spectral-glyph, legendre-glyph, low-rank-integral, half-low-rank-integral, and curve-residual-tree"
         );
     }
     println!("Font: {} ({})", font.summary().family, font_path.display());
@@ -687,6 +697,22 @@ fn benchmark_focused(
         let renderer = EwaCoverageRenderer::new(gl.clone(), font, layout)?;
         let build = started.elapsed();
         let result = benchmark(gl, "EWA coverage", || {
+            renderer.render([WIDTH as f32, HEIGHT as f32])
+        });
+        println!(
+            "| {} | {:.3} ms | {:.3} ms | {:.1} KiB | {:.3} ms |",
+            result.name,
+            millis(result.gpu_p50),
+            millis(result.gpu_p95),
+            result.metrics.gpu_bytes as f64 / 1024.0,
+            millis(build)
+        );
+    }
+    if run_affine {
+        let started = Instant::now();
+        let renderer = AffineCoverageRenderer::new(gl.clone(), font, layout)?;
+        let build = started.elapsed();
+        let result = benchmark(gl, "Affine coverage quadrature", || {
             renderer.render([WIDTH as f32, HEIGHT as f32])
         });
         println!(

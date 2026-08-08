@@ -6,6 +6,7 @@ use std::{
 };
 
 use adaptive_renderer::AdaptiveRenderer;
+use affine_coverage_renderer::AffineCoverageRenderer;
 use analytic_haar_renderer::AnalyticHaarRenderer;
 use analytic_outline::{OutlineStore, Segment};
 use area_quadtree_renderer::IntegratedAreaTreeRenderer;
@@ -174,6 +175,13 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     });
     assert_visible_output("EWA coverage", &ewa_pixels);
     assert_gpu_timer(&gl, || ewa.render([WIDTH as f32, HEIGHT as f32]));
+
+    let affine = AffineCoverageRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let affine_pixels = render_and_read(&gl, || {
+        affine.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("affine coverage quadrature", &affine_pixels);
+    assert_gpu_timer(&gl, || affine.render([WIDTH as f32, HEIGHT as f32]));
 
     let analytic_haar = AnalyticHaarRenderer::new(gl.clone(), &font, &layout).unwrap();
     let analytic_haar_pixels = render_and_read(&gl, || {
@@ -538,6 +546,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         Box::new(scale_cache),
         Box::new(pyramid),
         Box::new(ewa),
+        Box::new(affine),
         Box::new(analytic_haar),
         Box::new(spline_area_tree),
         Box::new(area_quadtree),

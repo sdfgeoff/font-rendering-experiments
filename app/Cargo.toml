@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 adaptive-renderer = { path = "../approaches/adaptive" }
+affine-coverage-renderer = { path = "../approaches/affine-coverage" }
 analytic-haar-renderer = { path = "../approaches/analytic-haar" }
 area-quadtree-renderer = { path = "../approaches/area-quadtree" }
 anyhow.workspace = true

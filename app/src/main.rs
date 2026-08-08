@@ -6,6 +6,7 @@ use std::{
 };
 
 use adaptive_renderer::AdaptiveRenderer;
+use affine_coverage_renderer::AffineCoverageRenderer;
 use analytic_haar_renderer::AnalyticHaarRenderer;
 use anyhow::{Context as _, Result, bail};
 use area_quadtree_renderer::IntegratedAreaTreeRenderer;
@@ -798,6 +799,9 @@ fn approach_summary(id: &str) -> &'static str {
         "ewa-coverage" => {
             "Filters a 192 px coverage mip pyramid over the derivative-derived source-space pixel ellipse. A minor-axis mip choice plus bounded Gaussian major-axis samples preserves average energy under rotation, anisotropic scale, and perspective."
         }
+        "affine-coverage" => {
+            "Integrates a 192 px coverage mip pyramid over the actual derivative-derived pixel parallelogram. Sixteen fixed midpoint samples follow rotation, shear, anisotropic scale, and locally affine perspective while a mip level represents each sub-footprint."
+        }
         "analytic-haar" => {
             "Stores analytically integrated glyph energy in a sparse Haar quadtree that refines only boundary cells. At two adjacent derivative-selected depths, four queries reconstruct neighbouring dyadic cell averages before the levels are blended."
         }
@@ -942,6 +946,7 @@ fn technique_registry() -> Vec<TechniqueEntry> {
     add!("scale-cache", ScaleCacheRenderer);
     add!("coverage-pyramid", CoveragePyramidRenderer);
     add!("ewa-coverage", EwaCoverageRenderer);
+    add!("affine-coverage", AffineCoverageRenderer);
     add!("analytic-haar", AnalyticHaarRenderer);
     add!("spline-area-tree", SplineAreaTreeRenderer);
     add!("area-quadtree", IntegratedAreaTreeRenderer);
