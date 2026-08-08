@@ -51,6 +51,7 @@ use scanline_strip_renderer::ScanlineStripRenderer;
 use sdf_renderer::SdfRenderer;
 use sdf_sat_renderer::SdfSatRenderer;
 use second_moment_grid_renderer::SecondMomentGridRenderer;
+use signed_displacement_field_renderer::DisplacementFieldRenderer;
 use slug_renderer::SlugRenderer;
 use spectral_glyph_renderer::SpectralGlyphRenderer;
 use spline_area_tree_renderer::SplineAreaTreeRenderer;
@@ -211,6 +212,9 @@ fn main() -> Result<()> {
     let msdf = MsdfRenderer::new(gl.clone(), &font, &layout)?;
     let msdf_build = started.elapsed();
     let started = Instant::now();
+    let displacement = DisplacementFieldRenderer::new(gl.clone(), &font, &layout)?;
+    let displacement_build = started.elapsed();
+    let started = Instant::now();
     let sdf_sat = SdfSatRenderer::new(gl.clone(), &font, &layout)?;
     let sdf_sat_build = started.elapsed();
     let started = Instant::now();
@@ -304,6 +308,9 @@ fn main() -> Result<()> {
         }),
         benchmark(&gl, "Multi-channel SDF", || {
             msdf.render([WIDTH as f32, HEIGHT as f32])
+        }),
+        benchmark(&gl, "Signed displacement field", || {
+            displacement.render([WIDTH as f32, HEIGHT as f32])
         }),
         benchmark(&gl, "SDF + SAT atlas", || {
             sdf_sat.render([WIDTH as f32, HEIGHT as f32])
@@ -469,6 +476,7 @@ fn main() -> Result<()> {
         ("Strip cells", strip_cells_build),
         ("SDF atlas", sdf_build),
         ("Multi-channel SDF", msdf_build),
+        ("Signed displacement field", displacement_build),
         ("SDF + SAT atlas", sdf_sat_build),
         ("Packed SDF + SAT", packed_sdf_sat_build),
         ("Cubic SDF", cubic_sdf_build),
@@ -589,6 +597,9 @@ fn benchmark_focused(
     let run_area_tree = focused.split(',').any(|name| name == "area-quadtree");
     let run_spline = focused.split(',').any(|name| name == "spline-area-tree");
     let run_msdf = focused.split(',').any(|name| name == "msdf");
+    let run_displacement = focused
+        .split(',')
+        .any(|name| name == "signed-displacement-field");
     let run_sdf = focused.split(',').any(|name| name == "sdf");
     let run_interval = focused.split(',').any(|name| name == "interval-strips");
     let run_full_moment = focused.split(',').any(|name| name == "full-moment-grid");
@@ -604,6 +615,7 @@ fn benchmark_focused(
         && !run_area_tree
         && !run_spline
         && !run_msdf
+        && !run_displacement
         && !run_sdf
         && !run_interval
         && !run_full_moment
@@ -615,7 +627,7 @@ fn benchmark_focused(
         && !run_curve_residual
     {
         bail!(
-            "focused benchmark supports sdf, msdf, spline-area-tree, area-quadtree, exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, spectral-glyph, legendre-glyph, low-rank-integral, half-low-rank-integral, and curve-residual-tree"
+            "focused benchmark supports sdf, msdf, signed-displacement-field, spline-area-tree, area-quadtree, exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, spectral-glyph, legendre-glyph, low-rank-integral, half-low-rank-integral, and curve-residual-tree"
         );
     }
     println!("Font: {} ({})", font.summary().family, font_path.display());
@@ -643,6 +655,22 @@ fn benchmark_focused(
         let renderer = MsdfRenderer::new(gl.clone(), font, layout)?;
         let build = started.elapsed();
         let result = benchmark(gl, "Multi-channel SDF", || {
+            renderer.render([WIDTH as f32, HEIGHT as f32])
+        });
+        println!(
+            "| {} | {:.3} ms | {:.3} ms | {:.1} KiB | {:.3} ms |",
+            result.name,
+            millis(result.gpu_p50),
+            millis(result.gpu_p95),
+            result.metrics.gpu_bytes as f64 / 1024.0,
+            millis(build)
+        );
+    }
+    if run_displacement {
+        let started = Instant::now();
+        let renderer = DisplacementFieldRenderer::new(gl.clone(), font, layout)?;
+        let build = started.elapsed();
+        let result = benchmark(gl, "Signed displacement field", || {
             renderer.render([WIDTH as f32, HEIGHT as f32])
         });
         println!(

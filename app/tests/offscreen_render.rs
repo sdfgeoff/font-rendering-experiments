@@ -51,6 +51,7 @@ use scanline_strip_renderer::ScanlineStripRenderer;
 use sdf_renderer::SdfRenderer;
 use sdf_sat_renderer::SdfSatRenderer;
 use second_moment_grid_renderer::SecondMomentGridRenderer;
+use signed_displacement_field_renderer::DisplacementFieldRenderer;
 use slug_renderer::SlugRenderer;
 use spectral_glyph_renderer::SpectralGlyphRenderer;
 use spline_area_tree_renderer::SplineAreaTreeRenderer;
@@ -321,6 +322,13 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     });
     assert_visible_output("multi-channel SDF", &msdf_pixels);
     assert_gpu_timer(&gl, || msdf.render([WIDTH as f32, HEIGHT as f32]));
+
+    let displacement = DisplacementFieldRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let displacement_pixels = render_and_read(&gl, || {
+        displacement.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("signed displacement field", &displacement_pixels);
+    assert_gpu_timer(&gl, || displacement.render([WIDTH as f32, HEIGHT as f32]));
 
     let sdf_sat = SdfSatRenderer::new(gl.clone(), &font, &layout).unwrap();
     let sdf_sat_pixels = render_and_read(&gl, || {

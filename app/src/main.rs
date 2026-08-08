@@ -43,6 +43,7 @@ use scanline_strip_renderer::ScanlineStripRenderer;
 use sdf_renderer::SdfRenderer;
 use sdf_sat_renderer::SdfSatRenderer;
 use second_moment_grid_renderer::SecondMomentGridRenderer;
+use signed_displacement_field_renderer::DisplacementFieldRenderer;
 use slug_renderer::SlugRenderer;
 use spectral_glyph_renderer::SpectralGlyphRenderer;
 use spline_area_tree_renderer::SplineAreaTreeRenderer;
@@ -848,6 +849,9 @@ fn approach_summary(id: &str) -> &'static str {
         "msdf" => {
             "Colours smooth outline spans across three distance channels so the two edges meeting at a sharp corner remain independently reconstructible. One filtered RGB8 lookup and a channel median retain SDF-like speed while reducing scalar distance-field corner rounding."
         }
+        "signed-displacement-field" => {
+            "Stores the full closest-outline displacement vector and winding sign in an RGB16F atlas. The shader maps that vector through the inverse local screen-to-atlas Jacobian, recovering transform-aware distance under rotation, anisotropic scaling, and locally affine perspective."
+        }
         "sdf-sat" => {
             "Packs an SDF and a coverage Summed Area Table into one spatial atlas. The shader uses SDF reconstruction for enlargement and switches to integrated coverage for reduction."
         }
@@ -944,6 +948,7 @@ fn technique_registry() -> Vec<TechniqueEntry> {
     add!("summed-area-table", SummedAreaTableRenderer);
     add!("sdf", SdfRenderer);
     add!("msdf", MsdfRenderer);
+    add!("signed-displacement-field", DisplacementFieldRenderer);
     add!("sdf-sat", SdfSatRenderer);
     add!("packed-sdf-sat", PackedSdfSatRenderer);
     add!("cubic-sdf", CubicSdfRenderer);
@@ -1269,7 +1274,7 @@ mod tests {
     #[test]
     fn technique_registry_is_lazy() {
         let registry = technique_registry();
-        assert_eq!(registry.len(), 41);
+        assert_eq!(registry.len(), 42);
         assert_eq!(registry.iter().filter(|entry| entry.visible).count(), 2);
         assert!(registry.iter().all(|entry| entry.renderer.is_none()));
     }
