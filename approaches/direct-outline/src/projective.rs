@@ -16,7 +16,7 @@ use text_render_core::{
 };
 
 use crate::{
-    collect_segments,
+    affine_model_rows, collect_segments,
     scanline::{Strip, build_strips},
 };
 
@@ -34,7 +34,7 @@ const INTERVAL_NODES: usize = (1 << INTERVAL_LEVELS) - 1;
 struct Instance {
     bounds: [f32; 4],
     strip_range: [f32; 4],
-    model: [f32; 16],
+    model_rows: [f32; 12],
     color: [f32; 4],
 }
 
@@ -102,7 +102,7 @@ impl ProjectiveStripRenderer {
             gl.bind_vertex_array(Some(vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
             let stride = size_of::<Instance>() as i32;
-            for location in 0..7 {
+            for location in 0..6 {
                 gl.enable_vertex_attrib_array(location);
                 gl.vertex_attrib_pointer_f32(
                     location,
@@ -222,7 +222,7 @@ impl ProjectiveStripRenderer {
                         .unwrap_or(0) as f32,
                     0.0,
                 ],
-                model: glyph.model,
+                model_rows: affine_model_rows(glyph.model),
                 color: glyph.color,
             });
         }

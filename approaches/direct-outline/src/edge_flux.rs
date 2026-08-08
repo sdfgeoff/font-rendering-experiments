@@ -13,7 +13,7 @@ use text_render_core::{
     ResourceLedger, layout_scene, orthographic_camera,
 };
 
-use crate::{Segment, collect_segments};
+use crate::{Segment, affine_model_rows, collect_segments};
 
 const TEXTURE_WIDTH: usize = 1024;
 
@@ -36,17 +36,6 @@ struct Instance {
     range: [f32; 4],
     model_rows: [f32; 12],
     color: [f32; 4],
-}
-
-fn affine_model_rows(model: [f32; 16]) -> [f32; 12] {
-    debug_assert!(model[3].abs() < 1.0e-6);
-    debug_assert!(model[7].abs() < 1.0e-6);
-    debug_assert!(model[11].abs() < 1.0e-6);
-    debug_assert!((model[15] - 1.0).abs() < 1.0e-6);
-    [
-        model[0], model[4], model[8], model[12], model[1], model[5], model[9], model[13], model[2],
-        model[6], model[10], model[14],
-    ]
 }
 
 pub struct EdgeFluxRenderer {

@@ -11,7 +11,7 @@ The 2026-08-06 exact-strip experiment analytically integrates affine quadratic
 strip area instead of testing a 4×4 sample grid. On the same release
 benchmark executable it renders the 8 px workload in 7.663 ms and the 16 px
 workload in 8.702 ms, versus sampled strips at 15.485 ms and 24.965 ms. Both use
-889.5 KiB, one draw, and 15,680 triangles. Focused CPU-outline tests reduce
+767.0 KiB, one draw, and 15,680 triangles. Focused CPU-outline tests reduce
 cropped MAE by more than 3× across sans, script, decorative, and CJK cases.
 For a rotated 48 px glyph, it measures 0.208/1 edge MAE/maximum against CPU32,
 versus 5.024/22 for sampled strips. Separate box and transformed shader variants
@@ -67,11 +67,10 @@ variant. A second `RGB8` texture raises normal GPU time only 8% over radial
 moments in this paired run. This is the strongest fixed-cost, single-representation
 result in the moment family.
 For exact original-curve strips, a six-level conservative y-interval index
-reduces the ordinary workload from 8.689 to 6.617 ms and the 8 px workload from
-7.621 to 5.976 ms without changing a pixel in axis-aligned, rotated, or
-perspective regression scenes. Ordinary storage rises from 889.5 to 921.5 KiB.
-On Rubik Dirt it reduces 225.252 ms to 134.482 ms, but duplicated interval
-references raise storage from 2,585.5 to 3,521.5 KiB. Local rejection helps
+reduces the tiny DejaVu workload from 7.598 to 5.952 ms without changing a
+pixel in axis-aligned, rotated, or perspective regression scenes. Storage rises
+from 767.0 to 799.0 KiB. On Rubik Dirt it reduces 213.993 ms to 155.493 ms, but
+duplicated interval references raise storage from 2,463.0 to 3,399.0 KiB. Local rejection helps
 substantially, yet dense horizontal detail still leaves hundreds of candidates
 per pixel; indexing alone does not make pathological exact integration viable.
 Packing all six full-moment bytes into one `RGB16UI` texel preserves output and
@@ -265,9 +264,9 @@ original quadratics, so it has no finite atlas resolution or tessellation scale.
 
 The compressed three-row affine instance stream leaves perspective to the
 camera matrix and saves 16 bytes per glyph. DejaVu tiny text measured
-**5.534 ms** median GPU time and **747.6 KiB**, versus 7.607 ms and 889.5 KiB
+**5.534 ms** median GPU time and **747.6 KiB**, versus 7.598 ms and 767.0 KiB
 for exact strips. Rubik Dirt measured **144.984 ms** and **1,439.0 KiB**, versus
-213.987 ms and 2,585.5 KiB. Build time was about 6 ms for DejaVu and 10 ms for
+213.993 ms and 2,463.0 KiB. Build time was about 6 ms for DejaVu and 10 ms for
 Rubik Dirt.
 This is the strongest all-scale analytic performance/accuracy result from the
 current experiments, although very detailed fonts still leave substantial
@@ -290,7 +289,7 @@ glyph volume is practical and transform-covariant.
 Performance is not competitive in this form. The BVH reduced a single 8 px
 DejaVu `S` from 0.518 ms to 0.340 ms, but repeated tiny-text runs measured
 39.280–39.328 ms median GPU time and 1,129.5 KiB. Exact scanline strips measured
-7.602–7.621 ms and 889.5 KiB on the same workload. Triangle tessellation trades
+7.598 ms and 767.0 KiB on the same workload. Triangle tessellation trades
 Bézier math for many overlapping spatial bounds, so a more specialized volume
 partition would be needed for production.
 
@@ -491,7 +490,7 @@ against the older full-table run above.
 | Renderer | GPU p50 | VRAM | Build |
 |---|---:|---:|---:|
 | Integrated area tree | 3.49 ms | 1,401.5 KiB | 40.0 ms |
-| Exact area strips | 8.68 ms | 889.5 KiB | 8.0 ms |
+| Exact area strips | 8.68 ms | 767.0 KiB | 8.0 ms |
 | Curve-residual area tree | 6.24 ms | 1,090.2 KiB | 14.5 ms |
 | Fourier spectral glyph | 2.43 ms | 873.4 KiB | 19.6 ms |
 | Legendre glyph | 1.11 ms | 866.9 KiB | 8.1 ms |

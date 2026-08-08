@@ -15,7 +15,7 @@ investigated.
 
 On the release 1440×900 dense benchmark, the exact path costs 8.702 ms at 16 px
 and 7.663 ms at 8 px, versus sampled scanline strips at 24.965 ms and 15.485 ms.
-It uses the same 889.5 KiB and one draw. Against the matched CPU outline
+The current compressed affine instance stream uses 767.0 KiB and one draw. Against the matched CPU outline
 sampler, cropped MAE falls from 2.61 to 0.13 at 8 px and from 0.99 to 0.04 at
 48 px for DejaVu Sans `S`. The script and decorative cases show the same large
 improvement; a 64× CPU comparison for an 8 px CJK glyph reports 0.48 MAE and a

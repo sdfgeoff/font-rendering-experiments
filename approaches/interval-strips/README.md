@@ -16,11 +16,11 @@ depends on local outline complexity rather than every strip in the glyph.
 ## Measured result
 
 On the 9,213-glyph DejaVu benchmark the index reduces exact-strip GPU p50 from
-8.689 to 6.617 ms while storage rises from 889.5 to 921.5 KiB. At 8 px it
-reduces 7.621 to 5.976 ms. Pixel output matches unindexed exact strips in the
+7.598 to 5.952 ms while storage rises from 767.0 to 799.0 KiB. Pixel output
+matches unindexed exact strips in the
 axis-aligned corpus, a rotated CPU-reference test, and the perspective scene.
 
-Rubik Dirt improves from 225.252 to 134.482 ms, but index duplication raises
-storage from 2,585.5 to 3,521.5 KiB. Dense features sharing the same y range
+Rubik Dirt improves from 213.993 to 155.493 ms, but index duplication raises
+storage from 2,463.0 to 3,399.0 KiB. Dense features sharing the same y range
 remain a worst case, so this is a useful acceleration rather than a complete
 solution to pathological strip complexity.

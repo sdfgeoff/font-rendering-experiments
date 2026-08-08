@@ -19,6 +19,6 @@ pixel coordinates. With that correction, 8 px CPU-32x edge MAE/max measured
 `R`, and 2.788/7 for IPA Gothic `語`; a rotated 32 px `S` measured 0.235/2.
 The per-glyph stream stores the three nontrivial rows of its affine model
 matrix, leaving perspective to the camera projection. Tiny DejaVu measured
-5.534 ms and 747.6 KiB, versus 7.607 ms and 889.5 KiB for exact strips. Rubik
-Dirt measured 144.984 ms and 1,439.0 KiB, versus 213.987 ms and 2,585.5 KiB for
+5.534 ms and 747.6 KiB, versus 7.598 ms and 767.0 KiB for exact strips. Rubik
+Dirt measured 144.984 ms and 1,439.0 KiB, versus 213.993 ms and 2,463.0 KiB for
 exact strips.
