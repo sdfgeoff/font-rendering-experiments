@@ -891,6 +891,26 @@ mod tests {
 
     use super::*;
 
+    fn tent(x: f64) -> f64 {
+        (1.0 - x.abs()).max(0.0)
+    }
+
+    fn tent_antiderivative(x: f64) -> f64 {
+        if x <= -1.0 {
+            0.0
+        } else if x < 0.0 {
+            0.5 * (x + 1.0).powi(2)
+        } else if x < 1.0 {
+            1.0 - 0.5 * (1.0 - x).powi(2)
+        } else {
+            1.0
+        }
+    }
+
+    fn tent_average_weight(lo: f64, hi: f64, center: f64) -> f64 {
+        (tent_antiderivative(hi - center) - tent_antiderivative(lo - center)) / (hi - lo)
+    }
+
     #[test]
     fn packed_children_preserve_coverage_and_index() {
         let code = encode_child(0.375, Some(12345));
@@ -934,5 +954,46 @@ mod tests {
             .sum::<f32>()
             / 4.0;
         assert!((root_average - 4.0 / 9.0).abs() < 0.002);
+    }
+
+    #[test]
+    fn tent_antiderivative_matches_dense_numerical_integration() {
+        for (lo, hi) in [(-1.5, -0.2), (-0.8, 0.3), (-0.25, 0.75), (0.2, 1.4)] {
+            let analytic = tent_antiderivative(hi) - tent_antiderivative(lo);
+            let samples = 200_000;
+            let step = (hi - lo) / samples as f64;
+            let numerical = (0..samples)
+                .map(|sample| tent(lo + (sample as f64 + 0.5) * step) * step)
+                .sum::<f64>();
+            assert!((analytic - numerical).abs() < 1.0e-10);
+        }
+    }
+
+    #[test]
+    fn four_tents_reproduce_a_constant_for_sub_two_cell_footprints() {
+        for (lo, hi) in [
+            (-0.7_f64, 0.1_f64),
+            (0.2, 1.7),
+            (2.499, 3.501),
+            (8.1, 9.999),
+        ] {
+            let first = (lo - 0.5).floor() as i32;
+            let weight = (0..4)
+                .map(|offset| tent_average_weight(lo, hi, f64::from(first + offset) + 0.5))
+                .sum::<f64>();
+            assert!((weight - 1.0).abs() < 1.0e-12, "[{lo}, {hi}] => {weight}");
+        }
+    }
+
+    #[test]
+    fn tent_footprint_weights_are_symmetric() {
+        let lo = 3.1;
+        let hi = 3.9;
+        let center = 3.5;
+        assert!(
+            (tent_average_weight(lo, hi, center - 1.0) - tent_average_weight(lo, hi, center + 1.0))
+                .abs()
+                < 1.0e-12
+        );
     }
 }
