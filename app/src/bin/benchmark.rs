@@ -12,6 +12,7 @@ use anyhow::{Context as _, Result, bail};
 use area_quadtree_renderer::IntegratedAreaTreeRenderer;
 use bitmap_renderer::BitmapRenderer;
 use cell_axial_renderer::CellAxialRenderer;
+use covariant_sdf_renderer::CovariantSdfRenderer;
 use coverage_pyramid_renderer::CoveragePyramidRenderer;
 use cubic_moment_grid_renderer::CubicMomentGridRenderer;
 use cubic_sdf_renderer::CubicSdfRenderer;
@@ -227,6 +228,9 @@ fn main() -> Result<()> {
     let gradient_sdf = GradientSdfRenderer::new(gl.clone(), &font, &layout)?;
     let gradient_sdf_build = started.elapsed();
     let started = Instant::now();
+    let covariant_sdf = CovariantSdfRenderer::new(gl.clone(), &font, &layout)?;
+    let covariant_sdf_build = started.elapsed();
+    let started = Instant::now();
     let curvature_sdf = CurvatureSdfRenderer::new(gl.clone(), &font, &layout)?;
     let curvature_sdf_build = started.elapsed();
     let started = Instant::now();
@@ -323,6 +327,9 @@ fn main() -> Result<()> {
         }),
         benchmark(&gl, "Gradient SDF", || {
             gradient_sdf.render([WIDTH as f32, HEIGHT as f32])
+        }),
+        benchmark(&gl, "Covariant SDF", || {
+            covariant_sdf.render([WIDTH as f32, HEIGHT as f32])
         }),
         benchmark(&gl, "Curvature SDF", || {
             curvature_sdf.render([WIDTH as f32, HEIGHT as f32])
@@ -481,6 +488,7 @@ fn main() -> Result<()> {
         ("Packed SDF + SAT", packed_sdf_sat_build),
         ("Cubic SDF", cubic_sdf_build),
         ("Gradient SDF", gradient_sdf_build),
+        ("Covariant SDF", covariant_sdf_build),
         ("Curvature SDF", curvature_sdf_build),
         ("Slug bands", slug_build),
         ("Cell-seeded analytic", hybrid_build),
@@ -600,6 +608,7 @@ fn benchmark_focused(
     let run_displacement = focused
         .split(',')
         .any(|name| name == "signed-displacement-field");
+    let run_covariant = focused.split(',').any(|name| name == "covariant-sdf");
     let run_sdf = focused.split(',').any(|name| name == "sdf");
     let run_interval = focused.split(',').any(|name| name == "interval-strips");
     let run_full_moment = focused.split(',').any(|name| name == "full-moment-grid");
@@ -616,6 +625,7 @@ fn benchmark_focused(
         && !run_spline
         && !run_msdf
         && !run_displacement
+        && !run_covariant
         && !run_sdf
         && !run_interval
         && !run_full_moment
@@ -627,7 +637,7 @@ fn benchmark_focused(
         && !run_curve_residual
     {
         bail!(
-            "focused benchmark supports sdf, msdf, signed-displacement-field, spline-area-tree, area-quadtree, exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, spectral-glyph, legendre-glyph, low-rank-integral, half-low-rank-integral, and curve-residual-tree"
+            "focused benchmark supports sdf, msdf, signed-displacement-field, covariant-sdf, spline-area-tree, area-quadtree, exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, spectral-glyph, legendre-glyph, low-rank-integral, half-low-rank-integral, and curve-residual-tree"
         );
     }
     println!("Font: {} ({})", font.summary().family, font_path.display());
@@ -671,6 +681,22 @@ fn benchmark_focused(
         let renderer = DisplacementFieldRenderer::new(gl.clone(), font, layout)?;
         let build = started.elapsed();
         let result = benchmark(gl, "Signed displacement field", || {
+            renderer.render([WIDTH as f32, HEIGHT as f32])
+        });
+        println!(
+            "| {} | {:.3} ms | {:.3} ms | {:.1} KiB | {:.3} ms |",
+            result.name,
+            millis(result.gpu_p50),
+            millis(result.gpu_p95),
+            result.metrics.gpu_bytes as f64 / 1024.0,
+            millis(build)
+        );
+    }
+    if run_covariant {
+        let started = Instant::now();
+        let renderer = CovariantSdfRenderer::new(gl.clone(), font, layout)?;
+        let build = started.elapsed();
+        let result = benchmark(gl, "Covariant SDF", || {
             renderer.render([WIDTH as f32, HEIGHT as f32])
         });
         println!(

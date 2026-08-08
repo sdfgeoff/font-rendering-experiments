@@ -11,6 +11,7 @@ use anyhow::{Context as _, Result, bail};
 use area_quadtree_renderer::IntegratedAreaTreeRenderer;
 use bitmap_renderer::BitmapRenderer;
 use cell_axial_renderer::CellAxialRenderer;
+use covariant_sdf_renderer::CovariantSdfRenderer;
 use coverage_pyramid_renderer::CoveragePyramidRenderer;
 use cubic_moment_grid_renderer::CubicMomentGridRenderer;
 use cubic_sdf_renderer::CubicSdfRenderer;
@@ -864,6 +865,9 @@ fn approach_summary(id: &str) -> &'static str {
         "gradient-sdf" => {
             "Adds the closest-edge gradient direction beside each scalar distance sample. The shader reconstructs a local tangent plane, improving enlarged curves and corners over bilinear distance interpolation."
         }
+        "covariant-sdf" => {
+            "Bilinearly samples continuous-outline scalar distance while fetching its analytic normal from the nearest texel. Transforming that normal by the transposed screen-to-atlas Jacobian yields rotationally invariant, anisotropic antialiasing without interpolating full closest-point vectors."
+        }
         "curvature-sdf" => {
             "Estimates second-order distance variation from neighbouring gradient directions. It explores curvature-aware reconstruction, but its extra samples can amplify direction discontinuities."
         }
@@ -953,6 +957,7 @@ fn technique_registry() -> Vec<TechniqueEntry> {
     add!("packed-sdf-sat", PackedSdfSatRenderer);
     add!("cubic-sdf", CubicSdfRenderer);
     add!("gradient-sdf", GradientSdfRenderer);
+    add!("covariant-sdf", CovariantSdfRenderer);
     add!("curvature-sdf", CurvatureSdfRenderer);
     add!("slug", SlugRenderer);
     add!("hybrid", HybridRenderer);
@@ -1274,7 +1279,7 @@ mod tests {
     #[test]
     fn technique_registry_is_lazy() {
         let registry = technique_registry();
-        assert_eq!(registry.len(), 42);
+        assert_eq!(registry.len(), 43);
         assert_eq!(registry.iter().filter(|entry| entry.visible).count(), 2);
         assert!(registry.iter().all(|entry| entry.renderer.is_none()));
     }

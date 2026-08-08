@@ -461,6 +461,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "covariant-sdf-renderer"
+version = "0.1.0"
+dependencies = [
+ "sdf-renderer",
+]
+
+[[package]]
 name = "coverage-pyramid-renderer"
 version = "0.1.0"
 dependencies = [
@@ -2807,6 +2814,7 @@ dependencies = [
  "area-quadtree-renderer",
  "bitmap-renderer",
  "cell-axial-renderer",
+ "covariant-sdf-renderer",
  "coverage-pyramid-renderer",
  "cubic-moment-grid-renderer",
  "cubic-sdf-renderer",

@@ -14,6 +14,7 @@ anyhow.workspace = true
 bitmap-renderer = { path = "../approaches/bitmap" }
 cell-axial-renderer = { path = "../approaches/cell-axial" }
 coverage-pyramid-renderer = { path = "../approaches/coverage-pyramid" }
+covariant-sdf-renderer = { path = "../approaches/covariant-sdf" }
 cubic-sdf-renderer = { path = "../approaches/cubic-sdf" }
 cubic-moment-grid-renderer = { path = "../approaches/cubic-moment-grid" }
 curvature-sdf-renderer = { path = "../approaches/curvature-sdf" }
