@@ -48,6 +48,7 @@ moment-edge-grid-renderer = { path = "../approaches/moment-edge-grid" }
 moment-grid-renderer = { path = "../approaches/moment-grid" }
 msdf-renderer = { path = "../approaches/msdf" }
 packed-sdf-sat-renderer = { path = "../approaches/packed-sdf-sat" }
+polygon-flux-renderer = { path = "../approaches/polygon-flux" }
 packed-moment-grid-renderer = { path = "../approaches/packed-moment-grid" }
 reference-renderer = { path = "../approaches/reference" }
 sdf-renderer = { path = "../approaches/sdf" }

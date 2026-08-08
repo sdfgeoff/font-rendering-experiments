@@ -49,6 +49,7 @@ use msdf_renderer::MsdfRenderer;
 use outline_bvh_renderer::BvhOutlineRenderer;
 use packed_moment_grid_renderer::PackedMomentGridRenderer;
 use packed_sdf_sat_renderer::PackedSdfSatRenderer;
+use polygon_flux_renderer::PolygonFluxRenderer;
 use reference_renderer::ReferenceRenderer;
 use scale_cache_renderer::ScaleCacheRenderer;
 use scanline_strip_renderer::ScanlineStripRenderer;
@@ -694,6 +695,13 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert_visible_output("edge flux integration", &edge_flux_pixels);
     assert_gpu_timer(&gl, || edge_flux.render([WIDTH as f32, HEIGHT as f32]));
 
+    let polygon_flux = PolygonFluxRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let polygon_flux_pixels = render_and_read(&gl, || {
+        polygon_flux.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("polygon-union flux", &polygon_flux_pixels);
+    assert_gpu_timer(&gl, || polygon_flux.render([WIDTH as f32, HEIGHT as f32]));
+
     let outline_bvh = BvhOutlineRenderer::new(gl.clone(), &font, &layout).unwrap();
     let outline_bvh_pixels = render_and_read(&gl, || {
         outline_bvh.render([WIDTH as f32, HEIGHT as f32]);
@@ -795,6 +803,7 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         Box::new(implicit_quadrature),
         Box::new(direct),
         Box::new(edge_flux),
+        Box::new(polygon_flux),
         Box::new(outline_bvh),
         Box::new(reference),
         Box::new(exact_strips),

@@ -41,6 +41,7 @@ use msdf_renderer::MsdfRenderer;
 use outline_bvh_renderer::BvhOutlineRenderer;
 use packed_moment_grid_renderer::PackedMomentGridRenderer;
 use packed_sdf_sat_renderer::PackedSdfSatRenderer;
+use polygon_flux_renderer::PolygonFluxRenderer;
 use reference_renderer::ReferenceRenderer;
 use scale_cache_renderer::ScaleCacheRenderer;
 use scanline_strip_renderer::ScanlineStripRenderer;
@@ -912,6 +913,9 @@ fn approach_summary(id: &str) -> &'static str {
         "edge-flux" => {
             "Maps original directed line and quadratic segments into the derivative-defined unit pixel. Green's theorem turns covered area into a sum of closed-form clamped boundary-flux integrals, avoiding interior tessellation, raster sampling, and inside/outside probes."
         }
+        "polygon-flux" => {
+            "Resolves the TTF nonzero fill into a directed polygon-union boundary, discarding all interior tessellation edges. The edge-flux shader integrates that topology-correct boundary over the derivative-defined pixel without retaining interior triangles."
+        }
         "exact-strips" => {
             "Integrates the box-filtered area between quadratic scanline-strip boundaries for arbitrary affine pixel footprints. It splits at curve/footprint-edge intersections and uses closed-form contour integrals, with a screen-space sampled fallback only for perspective."
         }
@@ -991,6 +995,7 @@ fn technique_registry() -> Vec<TechniqueEntry> {
     add!("triangle-area", TriangleAreaRenderer);
     add!("direct-outline", DirectOutlineRenderer);
     add!("edge-flux", EdgeFluxRenderer);
+    add!("polygon-flux", PolygonFluxRenderer);
     add!("exact-strips", ExactAreaStripRenderer);
     add!("reference", ReferenceRenderer);
     add!("outline-bvh", BvhOutlineRenderer);

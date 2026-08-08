@@ -49,6 +49,7 @@ use msdf_renderer::MsdfRenderer;
 use outline_bvh_renderer::BvhOutlineRenderer;
 use packed_moment_grid_renderer::PackedMomentGridRenderer;
 use packed_sdf_sat_renderer::PackedSdfSatRenderer;
+use polygon_flux_renderer::PolygonFluxRenderer;
 use reference_renderer::ReferenceRenderer;
 use scale_cache_renderer::ScaleCacheRenderer;
 use scanline_strip_renderer::ScanlineStripRenderer;
@@ -205,6 +206,9 @@ fn main() -> Result<()> {
     let started = Instant::now();
     let edge_flux = EdgeFluxRenderer::new(gl.clone(), &font, &layout)?;
     let edge_flux_build = started.elapsed();
+    let started = Instant::now();
+    let polygon_flux = PolygonFluxRenderer::new(gl.clone(), &font, &layout)?;
+    let polygon_flux_build = started.elapsed();
     let started = Instant::now();
     let reference = ReferenceRenderer::new(gl.clone(), &font, &layout)?;
     let reference_build = started.elapsed();
@@ -396,6 +400,9 @@ fn main() -> Result<()> {
         benchmark(&gl, "Edge flux integration", || {
             edge_flux.render([WIDTH as f32, HEIGHT as f32])
         }),
+        benchmark(&gl, "Polygon-union flux", || {
+            polygon_flux.render([WIDTH as f32, HEIGHT as f32])
+        }),
         benchmark_n(&gl, "8×8 outline reference", 1, 3, || {
             reference.render([WIDTH as f32, HEIGHT as f32])
         }),
@@ -514,6 +521,7 @@ fn main() -> Result<()> {
         ("Implicit quadrature", implicit_quadrature_build),
         ("Direct outline", direct_build),
         ("Edge flux integration", edge_flux_build),
+        ("Polygon-union flux", polygon_flux_build),
         ("8×8 outline reference", reference_build),
         ("Outline BVH", outline_bvh_build),
         ("Scanline strips", scanline_strips_build),
@@ -643,6 +651,7 @@ fn benchmark_focused(
 ) -> Result<()> {
     let run_exact = focused.split(',').any(|name| name == "exact-strips");
     let run_edge_flux = focused.split(',').any(|name| name == "edge-flux");
+    let run_polygon_flux = focused.split(',').any(|name| name == "polygon-flux");
     let run_triangle_area = focused.split(',').any(|name| name == "triangle-area");
     let run_ewa = focused.split(',').any(|name| name == "ewa-coverage");
     let run_affine = focused.split(',').any(|name| name == "affine-coverage");
@@ -668,6 +677,7 @@ fn benchmark_focused(
     let run_curve_residual = focused.split(',').any(|name| name == "curve-residual-tree");
     if !run_exact
         && !run_edge_flux
+        && !run_polygon_flux
         && !run_triangle_area
         && !run_ewa
         && !run_affine
@@ -689,7 +699,7 @@ fn benchmark_focused(
         && !run_curve_residual
     {
         bail!(
-            "focused benchmark supports coverage-pyramid, ewa-coverage, affine-coverage, triangle-area, edge-flux, sdf, msdf, signed-displacement-field, covariant-sdf, unit-normal-sdf, spline-area-tree, area-quadtree, exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, spectral-glyph, legendre-glyph, low-rank-integral, half-low-rank-integral, and curve-residual-tree"
+            "focused benchmark supports coverage-pyramid, ewa-coverage, affine-coverage, triangle-area, edge-flux, polygon-flux, sdf, msdf, signed-displacement-field, covariant-sdf, unit-normal-sdf, spline-area-tree, area-quadtree, exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, spectral-glyph, legendre-glyph, low-rank-integral, half-low-rank-integral, and curve-residual-tree"
         );
     }
     println!("Font: {} ({})", font.summary().family, font_path.display());
@@ -701,6 +711,22 @@ fn benchmark_focused(
         let renderer = EdgeFluxRenderer::new(gl.clone(), font, layout)?;
         let build = started.elapsed();
         let result = benchmark(gl, "Edge flux integration", || {
+            renderer.render([WIDTH as f32, HEIGHT as f32])
+        });
+        println!(
+            "| {} | {:.3} ms | {:.3} ms | {:.1} KiB | {:.3} ms |",
+            result.name,
+            millis(result.gpu_p50),
+            millis(result.gpu_p95),
+            result.metrics.gpu_bytes as f64 / 1024.0,
+            millis(build)
+        );
+    }
+    if run_polygon_flux {
+        let started = Instant::now();
+        let renderer = PolygonFluxRenderer::new(gl.clone(), font, layout)?;
+        let build = started.elapsed();
+        let result = benchmark(gl, "Polygon-union flux", || {
             renderer.render([WIDTH as f32, HEIGHT as f32])
         });
         println!(

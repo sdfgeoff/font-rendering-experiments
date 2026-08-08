@@ -548,6 +548,7 @@ dependencies = [
  "gl-shader",
  "gl-timer",
  "glow",
+ "mesh-renderer",
  "text-render-core",
  "ttf-parser",
 ]
@@ -2259,6 +2260,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "polygon-flux-renderer"
+version = "0.1.0"
+dependencies = [
+ "direct-outline-renderer",
+]
+
+[[package]]
 name = "portable-atomic"
 version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2871,6 +2879,7 @@ dependencies = [
  "outline-bvh-renderer",
  "packed-moment-grid-renderer",
  "packed-sdf-sat-renderer",
+ "polygon-flux-renderer",
  "reference-renderer",
  "scale-cache-renderer",
  "scanline-strip-renderer",
