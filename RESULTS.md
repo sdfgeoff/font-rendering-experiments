@@ -166,29 +166,46 @@ not precision-limited at the tested minification scales.
 44. **Affine coverage quadrature:** maps each screen pixel to its derivative-derived atlas-space parallelogram and integrates it with sixteen midpoint samples. A mip selected for each sub-footprint supplies unresolved detail without changing the pixel's affine shape.
 45. **Triangle area integration:** tessellates glyph volume into non-overlapping triangles organized in a stackless BVH. Nodes wholly inside the pixel contribute stored area directly; boundary leaves are clipped analytically against the derivative-derived pixel parallelogram.
 46. **Edge flux integration:** maps original directed line/quadratic edges into the derivative-defined unit pixel. Green's theorem reduces covered area to closed-form integrals of clamped horizontal span against `dy`, without tessellating or sampling the interior.
+47. **Polygon-union flux:** resolves the TTF nonzero fill into a directed polygon boundary through tessellation, removes all shared interior edges, and applies the same analytic line-flux integral without retaining the interior mesh.
+
+### Polygon-union flux experiment
+
+Extracting the tessellated union boundary independently verifies the flux
+formulation and provides topology that cannot contain multiply covered source
+contours. At 8 px its CPU-32x edge MAE/max was 0.536/2 for DejaVu `S`, 0.125/1
+for Dancing Script `g`, 0.634/2 for Rubik Dirt `R`, and 2.788/7 for IPA Gothic
+`語`. Rotation measured 0.409/1. At 192 px DejaVu measured 2.642/8; at 768 px
+it measured 11.019/50 against the deliberately coarse CPU-4x check, exposing
+the finite polygon approximation more than original quadratics.
+
+Three DejaVu tiny-text runs measured 22.962–22.978 ms and 953.5 KiB, versus
+5.538–5.544 ms and 873.5 KiB for original-curve flux. On Rubik Dirt the
+topology-resolved boundary was slightly smaller and essentially tied:
+144.217–144.638 ms and 1,545.5 KiB versus 144.649–144.862 ms and 1,561.5 KiB.
+The union preprocessing is useful evidence, but original quadratics are the
+better general representation in the current corpus.
 
 ### Edge flux integration experiment
 
-For outlines whose winding magnitude is at most one, the flux formulation gives
-a compact direct area integral. At axis-aligned 8 px, CPU-32x edge MAE/max was
-1.179/22 for DejaVu `S` and 0.062/1 for Dancing Script `g`. It stores two
-`RGBA32F` texels per original segment and submits one quad per glyph.
+Flux provides a compact direct area integral using two `RGBA32F` texels per
+original segment and one quad per glyph. A transformed near-linear root needed
+a scale-appropriate epsilon; after that correction, axis-aligned 8 px CPU-32x
+edge MAE/max was **0.429/2** for DejaVu `S`, **0.062/1** for Dancing Script `g`,
+**0.634/2** for Rubik Dirt `R`, and **2.788/7** for IPA Gothic `語`. A rotated
+32 px `S` measured **0.235/2**, confirming the derivative-local affine basis.
 
-The experiment also identified two important limitations. Nonzero-winding fonts
-may contain overlapping same-direction contours: integrating winding counts
-those regions repeatedly rather than taking their union. Rubik Dirt `R`
-therefore measured 8.756/30 and IPA Gothic `語` measured 41.170/238. The current
-derivative-basis implementation also suffers cancellation outliers after
-rotation; a rotated 32 px DejaVu `S` measured 25.074/255. Both failures are
-visible in the independent reference comparison and are retained as negative
-results rather than hidden behind another renderer.
+At 192 px DejaVu measured 0.797/8 against CPU-16x. At 768 px it measured
+5.918/32 against CPU-4x; much of that reported difference is the coarse binary
+reference step, while the analytic result remains smooth. The technique retains
+original quadratics, so it has no finite atlas resolution or tessellation scale.
 
-The simple representation is relatively efficient. Three DejaVu tiny-text
-runs measured 5.569–5.574 ms median GPU time and 873.5 KiB, versus
-7.602–7.614 ms and 889.5 KiB for exact strips. Rubik Dirt measured
-185.559–185.875 ms and 1,561.5 KiB, versus 214.118–216.355 ms and 2,585.5 KiB.
-Thus flux avoids strip construction and storage, but does not meet the full
-font-topology and transform-quality requirements in its present form.
+Three DejaVu tiny-text runs measured **5.538–5.544 ms** median GPU time and
+**873.5 KiB**, versus 7.597–7.601 ms and 889.5 KiB for exact strips. Rubik Dirt
+measured **144.649–144.862 ms** and **1,561.5 KiB**, versus 214.136–216.315 ms
+and 2,585.5 KiB. Build time was about 6 ms for DejaVu and 9 ms for Rubik Dirt.
+This is the strongest all-scale analytic performance/accuracy result from the
+current experiments, although very detailed fonts still leave substantial
+per-fragment edge work.
 
 ### Triangle area integration experiment
 

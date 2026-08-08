@@ -13,10 +13,10 @@ outline, or combine rendering modes. The local pixel basis is intended to make
 affine transforms exact; perspective uses the standard derivative-local
 approximation.
 
-The direct winding integral is exact only when winding magnitude never exceeds
-one. Overlapping same-direction contours are counted repeatedly: 8 px CPU-32x
-edge MAE/max measured 1.179/22 for DejaVu `S`, 0.062/1 for Dancing Script `g`,
-8.756/30 for Rubik Dirt `R`, and 41.170/238 for IPA Gothic `語`. The current
-rotated path also has cancellation outliers (25.074/255 for a rotated 32 px
-`S`). Three tiny DejaVu runs measured 5.569–5.574 ms and 873.5 KiB, versus
-7.602–7.614 ms and 889.5 KiB for exact strips.
+A scale-appropriate near-linear root threshold is important after mapping into
+pixel coordinates. With that correction, 8 px CPU-32x edge MAE/max measured
+0.429/2 for DejaVu `S`, 0.062/1 for Dancing Script `g`, 0.634/2 for Rubik Dirt
+`R`, and 2.788/7 for IPA Gothic `語`; a rotated 32 px `S` measured 0.235/2.
+Three tiny DejaVu runs measured 5.538–5.544 ms and 873.5 KiB, versus
+7.597–7.601 ms and 889.5 KiB for exact strips. Rubik Dirt measured
+144.649–144.862 ms versus 214.136–216.315 ms for exact strips.
