@@ -175,6 +175,45 @@ fn tessellate_glyph(font: &FontData, glyph_id: u16) -> Result<GlyphMesh> {
     })
 }
 
+/// Resolves the font's nonzero fill and returns only directed exterior edges.
+/// Shared tessellation edges cancel, so overlapping source contours do not
+/// appear more than once in the resulting filled-region boundary.
+pub fn tessellated_boundary_segments(
+    font: &FontData,
+    glyph_id: u16,
+) -> Result<Vec<([f32; 2], [f32; 2])>> {
+    let mesh = tessellate_glyph(font, glyph_id)?;
+    let mut edges = HashMap::<(u32, u32), (u32, u32)>::new();
+    for triangle in mesh.indices[..mesh.fill_index_count as usize].chunks_exact(3) {
+        let mut indices = [triangle[0], triangle[1], triangle[2]];
+        let a = mesh.vertices[indices[0] as usize].position;
+        let b = mesh.vertices[indices[1] as usize].position;
+        let c = mesh.vertices[indices[2] as usize].position;
+        if (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) < 0.0 {
+            indices.swap(1, 2);
+        }
+        for (from, to) in [
+            (indices[0], indices[1]),
+            (indices[1], indices[2]),
+            (indices[2], indices[0]),
+        ] {
+            let key = if from < to { (from, to) } else { (to, from) };
+            if edges.remove(&key).is_none() {
+                edges.insert(key, (from, to));
+            }
+        }
+    }
+    Ok(edges
+        .into_values()
+        .map(|(from, to)| {
+            (
+                mesh.vertices[from as usize].position,
+                mesh.vertices[to as usize].position,
+            )
+        })
+        .collect())
+}
+
 pub struct MeshRenderer {
     gl: Arc<glow::Context>,
     program: glow::Program,

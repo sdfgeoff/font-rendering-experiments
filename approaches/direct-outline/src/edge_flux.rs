@@ -47,10 +47,20 @@ pub struct EdgeFluxRenderer {
     ledger: ResourceLedger,
     prepare_micros: u128,
     timer: Mutex<GpuTimer>,
+    polygon_union: bool,
 }
 
 impl EdgeFluxRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Self::new_variant(gl, font, layout, false)
+    }
+
+    fn new_variant(
+        gl: Arc<glow::Context>,
+        font: &FontData,
+        layout: &Layout,
+        polygon_union: bool,
+    ) -> Result<Self> {
         let (program, vao, instance_buffer, segment_texture) = unsafe {
             let program = create_program(&gl)?;
             let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
@@ -85,6 +95,7 @@ impl EdgeFluxRenderer {
         };
         let mut renderer = Self {
             timer: Mutex::new(GpuTimer::new(gl.clone())),
+            polygon_union,
             gl,
             program,
             vao,
@@ -117,7 +128,20 @@ impl EdgeFluxRenderer {
             if let std::collections::hash_map::Entry::Vacant(entry) =
                 self.glyph_segments.entry(glyph.glyph_id)
             {
-                entry.insert(collect_segments(font, glyph.glyph_id));
+                let segments = if self.polygon_union {
+                    mesh_renderer::tessellated_boundary_segments(font, glyph.glyph_id)?
+                        .into_iter()
+                        .map(|(p0, p2)| Segment {
+                            p0,
+                            p1: p2,
+                            p2,
+                            quadratic: false,
+                        })
+                        .collect()
+                } else {
+                    collect_segments(font, glyph.glyph_id)
+                };
+                entry.insert(segments);
                 changed = true;
             }
         }
@@ -278,6 +302,58 @@ impl EdgeFluxRenderer {
 
     pub fn gpu_bytes(&self) -> usize {
         self.ledger.gpu_bytes()
+    }
+}
+
+pub struct PolygonFluxRenderer {
+    inner: EdgeFluxRenderer,
+}
+
+impl PolygonFluxRenderer {
+    pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Ok(Self {
+            inner: EdgeFluxRenderer::new_variant(gl, font, layout, true)?,
+        })
+    }
+
+    pub fn info() -> RendererInfo {
+        RendererInfo {
+            name: "Polygon-union flux",
+            description: "Topology-resolved polygon boundary with analytic pixel flux integration",
+            resolution_independent: true,
+        }
+    }
+
+    pub fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        self.inner.prepare(font, layout)
+    }
+
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        self.inner.update_scene(scene);
+    }
+
+    pub fn render(&self, viewport_points: [f32; 2]) -> FrameMetrics {
+        self.inner.render(viewport_points)
+    }
+
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
+        self.inner.render_frame(frame)
+    }
+
+    pub fn gpu_bytes(&self) -> usize {
+        self.inner.gpu_bytes()
+    }
+}
+
+impl Renderer for PolygonFluxRenderer {
+    fn info(&self) -> RendererInfo {
+        Self::info()
+    }
+    fn update_scene(&mut self, scene: &GlyphScene) {
+        Self::update_scene(self, scene);
+    }
+    fn render(&mut self, frame: RenderFrame) -> FrameMetrics {
+        self.render_frame(frame)
     }
 }
 

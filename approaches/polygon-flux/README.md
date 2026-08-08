@@ -1,0 +1,13 @@
+# Polygon-union flux integration
+
+This approach first resolves the TTF's nonzero fill with a high-precision Lyon
+tessellation. It discards every shared interior triangle edge and retains only
+the directed polygon boundary of the filled union. The edge-flux shader then
+maps those lines into the derivative-defined unit pixel and integrates clamped
+horizontal span against `dy` in closed form.
+
+The preprocessing step prevents overlapping same-direction contours from being
+counted repeatedly. Compared with triangle-area integration, no interior
+geometry remains on the GPU; compared with original-curve edge flux, the
+boundary has correct filled-region topology but more line segments and finite
+tessellation accuracy.
