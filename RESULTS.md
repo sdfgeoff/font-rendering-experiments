@@ -164,6 +164,28 @@ not precision-limited at the tested minification scales.
 42. **Unit-normal SDF:** packs signed-distance unit normal x/y and signed distance into one `RGB8` texel. The filtered normal is renormalized and transformed covariantly, providing a one-fetch local edge model.
 43. **EWA coverage:** derives a local source-space pixel ellipse from UV derivatives, chooses a coverage-pyramid mip from its minor axis, and takes eight Gaussian-weighted samples along the residual major axis.
 44. **Affine coverage quadrature:** maps each screen pixel to its derivative-derived atlas-space parallelogram and integrates it with sixteen midpoint samples. A mip selected for each sub-footprint supplies unresolved detail without changing the pixel's affine shape.
+45. **Triangle area integration:** tessellates glyph volume into non-overlapping triangles organized in a stackless BVH. Nodes wholly inside the pixel contribute stored area directly; boundary leaves are clipped analytically against the derivative-derived pixel parallelogram.
+
+### Triangle area integration experiment
+
+This is a direct volumetric answer to pixel energy: curves are tessellated once,
+then rendering integrates filled triangles rather than evaluating the original
+boundary or sampling an atlas. A stackless BVH stores total covered area at
+every branch. Disjoint branches are skipped, enclosed branches contribute in
+one step, and only intersected leaves require polygon clipping.
+
+Accuracy was excellent against CPU-32x outline sampling. Axis-aligned 8 px edge
+MAE/max was 0.536/2 for DejaVu `S`, 0.125/1 for Dancing Script `g`, 0.634/2 for
+Rubik Dirt `R`, and 2.808/7 for IPA Gothic `語`. A rotated 32 px DejaVu `S`
+measured 0.409/1. This confirms that area-wise integration of a tessellated
+glyph volume is practical and transform-covariant.
+
+Performance is not competitive in this form. The BVH reduced a single 8 px
+DejaVu `S` from 0.518 ms to 0.340 ms, but repeated tiny-text runs measured
+39.280–39.328 ms median GPU time and 1,129.5 KiB. Exact scanline strips measured
+7.602–7.621 ms and 889.5 KiB on the same workload. Triangle tessellation trades
+Bézier math for many overlapping spatial bounds, so a more specialized volume
+partition would be needed for production.
 
 ### Affine coverage quadrature experiment
 
