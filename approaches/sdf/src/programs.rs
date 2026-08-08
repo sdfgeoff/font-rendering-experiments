@@ -33,6 +33,17 @@ pub(crate) unsafe fn create_gradient_program(gl: &glow::Context) -> Result<glow:
     }
 }
 
+pub(crate) unsafe fn create_covariant_program(gl: &glow::Context) -> Result<glow::Program> {
+    unsafe {
+        create(
+            gl,
+            "covariant SDF",
+            "covariant.frag",
+            include_str!("../shaders/covariant.frag"),
+        )
+    }
+}
+
 pub(crate) unsafe fn create_curvature_program(gl: &glow::Context) -> Result<glow::Program> {
     unsafe {
         create(

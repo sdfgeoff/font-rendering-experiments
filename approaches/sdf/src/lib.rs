@@ -25,8 +25,8 @@ mod msdf;
 mod programs;
 pub use msdf::{DisplacementFieldRenderer, MsdfRenderer};
 use programs::{
-    create_combined_sat_program, create_cubic_program, create_curvature_program,
-    create_gradient_program, create_packed_sat_program, create_program,
+    create_combined_sat_program, create_covariant_program, create_cubic_program,
+    create_curvature_program, create_gradient_program, create_packed_sat_program, create_program,
 };
 
 const DESIGN_PX: f32 = 96.0;
@@ -912,24 +912,31 @@ pub struct GradientSdfRenderer {
     units_per_em: f32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GradientVariant {
+    Taylor,
+    Curvature,
+    Covariant,
+}
+
 impl GradientSdfRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
-        Self::new_variant(gl, font, layout, false)
+        Self::new_variant(gl, font, layout, GradientVariant::Taylor)
     }
 
     fn new_variant(
         gl: Arc<glow::Context>,
         font: &FontData,
         layout: &Layout,
-        curvature: bool,
+        variant: GradientVariant,
     ) -> Result<Self> {
         let atlas = Atlas::build(font, layout.glyphs.iter().map(|glyph| glyph.glyph_id))?;
         let angle_pixels = angle_pixels(&atlas);
         let (program, vao, buffer, textures) = unsafe {
-            let program = if curvature {
-                create_curvature_program(&gl)?
-            } else {
-                create_gradient_program(&gl)?
+            let program = match variant {
+                GradientVariant::Taylor => create_gradient_program(&gl)?,
+                GradientVariant::Curvature => create_curvature_program(&gl)?,
+                GradientVariant::Covariant => create_covariant_program(&gl)?,
             };
             let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
             let buffer = gl.create_buffer().map_err(anyhow::Error::msg)?;
@@ -951,10 +958,17 @@ impl GradientSdfRenderer {
                 );
                 gl.vertex_attrib_divisor(location, 1);
             }
-            for texture in textures {
-                gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-                configure_atlas_sampler(&gl, glow::NEAREST);
-            }
+            gl.bind_texture(glow::TEXTURE_2D, Some(textures[0]));
+            configure_atlas_sampler(
+                &gl,
+                if variant == GradientVariant::Covariant {
+                    glow::LINEAR
+                } else {
+                    glow::NEAREST
+                },
+            );
+            gl.bind_texture(glow::TEXTURE_2D, Some(textures[1]));
+            configure_atlas_sampler(&gl, glow::NEAREST);
             gl.bind_texture(glow::TEXTURE_2D, Some(textures[0]));
             upload_atlas(&gl, &atlas);
             gl.bind_texture(glow::TEXTURE_2D, Some(textures[1]));
@@ -1130,7 +1144,7 @@ pub struct CurvatureSdfRenderer {
 impl CurvatureSdfRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
         Ok(Self {
-            inner: GradientSdfRenderer::new_variant(gl, font, layout, true)?,
+            inner: GradientSdfRenderer::new_variant(gl, font, layout, GradientVariant::Curvature)?,
         })
     }
 
@@ -1153,6 +1167,48 @@ impl CurvatureSdfRenderer {
     pub fn update_scene(&mut self, scene: &GlyphScene) {
         self.inner.update_scene(scene);
     }
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
+        self.inner.render_frame(frame)
+    }
+
+    pub fn gpu_bytes(&self) -> usize {
+        self.inner.gpu_bytes()
+    }
+}
+
+/// Scalar distance with a separately sampled analytic normal transformed by
+/// the local screen-to-atlas Jacobian.
+pub struct CovariantSdfRenderer {
+    inner: GradientSdfRenderer,
+}
+
+impl CovariantSdfRenderer {
+    pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Ok(Self {
+            inner: GradientSdfRenderer::new_variant(gl, font, layout, GradientVariant::Covariant)?,
+        })
+    }
+
+    pub fn info() -> RendererInfo {
+        RendererInfo {
+            name: "Covariant SDF",
+            description: "R16F distance + nearest R8 normal with Jacobian filtering",
+            resolution_independent: false,
+        }
+    }
+
+    pub fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        self.inner.prepare(font, layout)
+    }
+
+    pub fn render(&self, viewport_points: [f32; 2]) -> FrameMetrics {
+        self.inner.render(viewport_points)
+    }
+
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        self.inner.update_scene(scene);
+    }
+
     pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
         self.inner.render_frame(frame)
     }
@@ -1197,6 +1253,7 @@ impl_scene_renderer!(SdfSatRenderer);
 impl_scene_renderer!(PackedSdfSatRenderer);
 impl_scene_renderer!(GradientSdfRenderer);
 impl_scene_renderer!(CurvatureSdfRenderer);
+impl_scene_renderer!(CovariantSdfRenderer);
 
 fn angle_pixels(atlas: &Atlas) -> Vec<u8> {
     atlas
@@ -1552,6 +1609,25 @@ mod tests {
         };
         let angles = angle_pixels(&atlas);
         assert_eq!(angles[1], 128);
+    }
+
+    #[test]
+    fn covariant_normal_converts_design_distance_to_screen_distance() {
+        let convert = |distance: f32, normal: [f32; 2], jacobian: [[f32; 2]; 2]| {
+            let screen_gradient = [
+                jacobian[0][0] * normal[0] + jacobian[1][0] * normal[1],
+                jacobian[0][1] * normal[0] + jacobian[1][1] * normal[1],
+            ];
+            distance
+                / (screen_gradient[0] * screen_gradient[0]
+                    + screen_gradient[1] * screen_gradient[1])
+                    .sqrt()
+        };
+        let rotation = [[0.0, -1.0], [1.0, 0.0]];
+        assert!((convert(3.0, [0.6, 0.8], rotation) - 3.0).abs() < 1.0e-6);
+        let anisotropic = [[2.0, 0.0], [0.0, 0.5]];
+        assert!((convert(3.0, [1.0, 0.0], anisotropic) - 1.5).abs() < 1.0e-6);
+        assert!((convert(3.0, [0.0, 1.0], anisotropic) - 6.0).abs() < 1.0e-6);
     }
 
     fn square_segments(offset: f32) -> Vec<Segment> {
