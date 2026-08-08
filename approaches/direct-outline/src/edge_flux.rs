@@ -17,6 +17,11 @@ use crate::{Segment, collect_segments};
 
 const TEXTURE_WIDTH: usize = 1024;
 
+fn texture_dimensions(texel_count: usize) -> (usize, usize) {
+    let width = texel_count.clamp(1, TEXTURE_WIDTH);
+    (width, texel_count.max(1).div_ceil(width))
+}
+
 #[derive(Clone, Copy)]
 struct GlyphRange {
     offset: usize,
@@ -203,8 +208,8 @@ impl EdgeFluxRenderer {
                 0.0,
             ]);
         }
-        let height = texels.len().max(1).div_ceil(TEXTURE_WIDTH);
-        texels.resize(height * TEXTURE_WIDTH, [0.0; 4]);
+        let (width, height) = texture_dimensions(texels.len());
+        texels.resize(height * width, [0.0; 4]);
         unsafe {
             self.gl
                 .bind_texture(glow::TEXTURE_2D, Some(self.segment_texture));
@@ -216,7 +221,7 @@ impl EdgeFluxRenderer {
                 } else {
                     glow::RGBA32F as i32
                 },
-                TEXTURE_WIDTH as i32,
+                width as i32,
                 height as i32,
                 0,
                 glow::RGBA,
@@ -265,8 +270,8 @@ impl EdgeFluxRenderer {
                 ]);
             }
         }
-        let height = texels.len().max(1).div_ceil(TEXTURE_WIDTH);
-        texels.resize(height * TEXTURE_WIDTH, [0; 2]);
+        let (width, height) = texture_dimensions(texels.len());
+        texels.resize(height * width, [0; 2]);
         unsafe {
             self.gl
                 .bind_texture(glow::TEXTURE_2D, Some(self.segment_texture));
@@ -274,7 +279,7 @@ impl EdgeFluxRenderer {
                 glow::TEXTURE_2D,
                 0,
                 glow::RG32UI as i32,
-                TEXTURE_WIDTH as i32,
+                width as i32,
                 height as i32,
                 0,
                 glow::RG_INTEGER,
@@ -601,5 +606,17 @@ unsafe fn create_program(
                 ),
             ],
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TEXTURE_WIDTH, texture_dimensions};
+
+    #[test]
+    fn segment_texture_avoids_short_row_padding() {
+        assert_eq!(texture_dimensions(0), (1, 1));
+        assert_eq!(texture_dimensions(417), (417, 1));
+        assert_eq!(texture_dimensions(TEXTURE_WIDTH + 1), (TEXTURE_WIDTH, 2));
     }
 }

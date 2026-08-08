@@ -178,13 +178,13 @@ Dancing Script `g`, 0.659/2 for Rubik Dirt `R`, and 2.692/8 for IPA Gothic
 strong magnification: 4.756/19 at 192 px and 17.713/87 at 768 px, compared with
 0.797/8 and 5.918/32 for full-float edge flux.
 
-On tiny DejaVu it measured 6.018 ms and 865.5 KiB versus 5.540 ms and 873.5
-KiB; padding both compact variants to one texture row hides most storage
-savings. On Rubik Dirt it measured about 151.3 ms and 1,033.5 KiB versus 144.3
-ms and 1,561.5 KiB. The representation quarters segment storage, but integer
-unpacking and six coordinate reconstructions cost more than the saved fetch
-bandwidth on this GPU. It is a useful minimum-VRAM option, not the fastest
-default.
+On tiny DejaVu it measured 6.023 ms and 860.7 KiB versus 5.539 ms and 870.1
+KiB. The instance stream dominates this small active glyph set even after
+removing short-row texture padding. On Rubik Dirt it measured about 151.2 ms
+and 1,033.5 KiB versus 144.5 ms and 1,561.5 KiB. The representation quarters
+segment storage, but integer unpacking and six coordinate reconstructions cost
+more than the saved fetch bandwidth on this GPU. It is a useful minimum-VRAM
+option, not the fastest default.
 
 ### Half edge flux experiment
 
@@ -194,9 +194,9 @@ all four tested fonts: 0.429/2 for DejaVu `S`, 0.062/1 for Dancing Script `g`,
 case changed from 0.235/2 to 0.282/2. At 192 px it changed from 0.797/8 to
 1.127/11, and at 768 px against CPU-4x from 5.918/32 to 6.102/32.
 
-DejaVu tiny text measured 5.542 ms and 865.5 KiB, effectively identical in
-time to full precision at 5.545 ms and 873.5 KiB because its segment texture
-occupies only one padded row. Rubik Dirt measured 143.901–144.022 ms and
+DejaVu tiny text measured 5.541 ms and 863.8 KiB, effectively identical in
+time to full precision at 5.539 ms and 870.1 KiB; the instance stream dominates
+this small active glyph set. Rubik Dirt measured 143.623–144.022 ms and
 1,209.5 KiB versus 144.833 ms and 1,561.5 KiB. Half storage therefore saves
 352 KiB and a small amount of bandwidth on the dense font, with very modest
 quality loss at strong magnification.
