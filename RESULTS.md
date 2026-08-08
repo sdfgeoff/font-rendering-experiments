@@ -156,7 +156,7 @@ not precision-limited at the tested minification scales.
 34. **Low-rank integral:** factorizes an exact 64×64 coverage matrix into eight separable components, prefix-integrates both axes, and packs the resulting 1D functions into two `RGBA32F` arrays. Eight filtered reads recover an axis-aligned rectangular average.
 35. **Half low-rank integral:** stores the identical rank-eight prefix factors and uses the identical query in `RGBA16F`. It isolates bandwidth/storage gains from half-float cancellation error.
 36. **Curve-residual area tree:** stores exact area in a sparse quadtree, but retains original scanline strips at boundary leaves. Whole nodes answer coarse footprints while small boundary footprints fall through to exact curve integration.
-37. **Legendre glyph:** projects exact cell coverage into a 171-mode total-degree triangular shifted-Legendre basis. Fifty `RGBA16F` texels store each glyph; closed-form basis antiderivatives evaluate average energy over the derivative-derived pixel box.
+37. **Legendre glyph:** integrates original line and quadratic contours directly into a 171-mode total-degree triangular shifted-Legendre basis using Green's theorem. Fifty `RGBA16F` texels store each glyph; closed-form basis antiderivatives evaluate average energy over the derivative-derived pixel box.
 
 ## Large-text benchmark
 
@@ -238,15 +238,17 @@ against the older full-table run above.
 | Exact area strips | 8.68 ms | 889.5 KiB | 8.0 ms |
 | Curve-residual area tree | 6.24 ms | 1,090.2 KiB | 14.5 ms |
 | Fourier spectral glyph | 2.43 ms | 873.4 KiB | 19.6 ms |
-| Legendre glyph | 1.11 ms | 866.9 KiB | 10.4 ms |
+| Legendre glyph | 1.11 ms | 866.9 KiB | 8.1 ms |
 
 The curve-residual tree is an intentional middle point: it is slower than a
 finite integrated tree but recovers original-curve accuracy when magnified.
 The Legendre basis is cheaper than Fourier, but the six-font 8 px corpus still
 favours Fourier at 13.464 MAE / 203 maximum-alpha sum versus Legendre's
-16.031 / 208. The rotated 48 px `S` comparison is nearly tied in mean error
-(30.638 Fourier, 30.060 Legendre), though Fourier has the lower maximum error
-(105 versus 139).
+15.788 / 207. The rotated 48 px `S` comparison is nearly tied in mean error
+(30.638 Fourier, 30.150 Legendre), though Fourier has the lower maximum error
+(105 versus 138). Direct outline construction takes a median 8.1 ms on DejaVu
+Sans and 50.6 ms on Rubik Dirt, down from 11.4 and 91.4 ms for the former
+48-cell projection.
 
 For this font subset, CSAC stores 404 unique segments, 384 cells, and 2,185 local indices. A fragment sees 5.7 candidate edges on average and 14 at worst.
 

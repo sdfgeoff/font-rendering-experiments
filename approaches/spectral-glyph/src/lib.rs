@@ -19,17 +19,16 @@ use text_render_core::{
 };
 
 mod legendre;
+use legendre::{
+    COEFFICIENT_COUNT as LEGENDRE_COEFFICIENT_COUNT, DEGREE as LEGENDRE_DEGREE,
+    PACKED_TEXELS as LEGENDRE_PACKED_TEXELS,
+};
 
 const SOURCE_GRID: usize = 64;
 const MAX_FREQUENCY: i32 = 6;
 const MODE_COUNT: usize =
     MAX_FREQUENCY as usize + MAX_FREQUENCY as usize * (2 * MAX_FREQUENCY as usize + 1);
 const COEFFICIENT_COUNT: usize = MODE_COUNT + 1;
-const LEGENDRE_DEGREE: usize = 17;
-const LEGENDRE_COEFFICIENT_COUNT: usize = (LEGENDRE_DEGREE + 1) * (LEGENDRE_DEGREE + 2) / 2;
-const LEGENDRE_PACKED_TEXELS: usize = 50;
-const LEGENDRE_SOURCE_GRID: usize = 48;
-const _: () = assert!(LEGENDRE_SOURCE_GRID >= 2 * (LEGENDRE_DEGREE + 1));
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Basis {
@@ -171,11 +170,17 @@ impl SpectralGlyphRenderer {
                     f64::from(outline.bounds[0] + outline.bounds[2]) + padding,
                     f64::from(outline.bounds[1] + outline.bounds[3]) + padding,
                 ];
-                let area = GlyphArea::from_store(&outlines, glyph_id);
                 let row = self.coefficients.len();
                 self.coefficients.push(match self.basis {
-                    Basis::Fourier => build_coefficients(&area, rect).to_vec(),
-                    Basis::Legendre => build_legendre_coefficients(&area, rect),
+                    Basis::Fourier => {
+                        let area = GlyphArea::from_store(&outlines, glyph_id);
+                        build_coefficients(&area, rect).to_vec()
+                    }
+                    Basis::Legendre => {
+                        let segments = &outlines.segments
+                            [outline.segment_start..outline.segment_start + outline.segment_count];
+                        legendre::build_coefficients(segments, rect)
+                    }
                 });
                 self.glyphs.insert(
                     glyph_id,
@@ -386,7 +391,7 @@ impl LegendreGlyphRenderer {
     pub fn info() -> RendererInfo {
         RendererInfo {
             name: "Legendre glyph",
-            description: "Real polynomial occupancy moments with closed-form box integration",
+            description: "Direct outline moments with closed-form polynomial box integration",
             resolution_independent: false,
         }
     }
@@ -495,85 +500,6 @@ fn build_coefficients(area: &GlyphArea, rect: [f64; 4]) -> [[f32; 2]; COEFFICIEN
     coefficients
 }
 
-fn shifted_legendre_values(x: f64) -> [f64; LEGENDRE_DEGREE + 2] {
-    let mut values = [0.0; LEGENDRE_DEGREE + 2];
-    let t = 2.0 * x - 1.0;
-    values[0] = 1.0;
-    values[1] = t;
-    for degree in 1..=LEGENDRE_DEGREE {
-        values[degree + 1] = ((2 * degree + 1) as f64 * t * values[degree]
-            - degree as f64 * values[degree - 1])
-            / (degree + 1) as f64;
-    }
-    values
-}
-
-fn shifted_legendre_integrals(lo: f64, hi: f64) -> [f64; LEGENDRE_DEGREE + 1] {
-    let at_lo = shifted_legendre_values(lo);
-    let at_hi = shifted_legendre_values(hi);
-    let mut integrals = [0.0; LEGENDRE_DEGREE + 1];
-    integrals[0] = hi - lo;
-    for degree in 1..=LEGENDRE_DEGREE {
-        integrals[degree] = (at_hi[degree + 1] - at_hi[degree - 1] - at_lo[degree + 1]
-            + at_lo[degree - 1])
-            / (2 * (2 * degree + 1)) as f64;
-    }
-    integrals
-}
-
-fn build_legendre_coefficients(area: &GlyphArea, rect: [f64; 4]) -> Vec<[f32; 2]> {
-    let width = rect[2] - rect[0];
-    let height = rect[3] - rect[1];
-    let cell_area = width * height / (LEGENDRE_SOURCE_GRID * LEGENDRE_SOURCE_GRID) as f64;
-    let mut coverage = vec![0.0; LEGENDRE_SOURCE_GRID * LEGENDRE_SOURCE_GRID];
-    for y in 0..LEGENDRE_SOURCE_GRID {
-        for x in 0..LEGENDRE_SOURCE_GRID {
-            let bounds = [
-                rect[0] + width * x as f64 / LEGENDRE_SOURCE_GRID as f64,
-                rect[1] + height * y as f64 / LEGENDRE_SOURCE_GRID as f64,
-                rect[0] + width * (x + 1) as f64 / LEGENDRE_SOURCE_GRID as f64,
-                rect[1] + height * (y + 1) as f64 / LEGENDRE_SOURCE_GRID as f64,
-            ];
-            coverage[y * LEGENDRE_SOURCE_GRID + x] = area.covered_area(bounds) / cell_area;
-        }
-    }
-    let cell_integrals: Vec<_> = (0..LEGENDRE_SOURCE_GRID)
-        .map(|cell| {
-            shifted_legendre_integrals(
-                cell as f64 / LEGENDRE_SOURCE_GRID as f64,
-                (cell + 1) as f64 / LEGENDRE_SOURCE_GRID as f64,
-            )
-        })
-        .collect();
-    let mut vertical = vec![0.0_f64; (LEGENDRE_DEGREE + 1) * LEGENDRE_SOURCE_GRID];
-    for degree_y in 0..=LEGENDRE_DEGREE {
-        for x in 0..LEGENDRE_SOURCE_GRID {
-            vertical[degree_y * LEGENDRE_SOURCE_GRID + x] = (0..LEGENDRE_SOURCE_GRID)
-                .map(|y| coverage[y * LEGENDRE_SOURCE_GRID + x] * cell_integrals[y][degree_y])
-                .sum();
-        }
-    }
-    let mut coefficients = vec![[0.0_f32; 2]; LEGENDRE_COEFFICIENT_COUNT];
-    let mut coefficient_index = 0;
-    for degree_y in 0..=LEGENDRE_DEGREE {
-        for (degree_x, _) in cell_integrals
-            .iter()
-            .enumerate()
-            .take(LEGENDRE_DEGREE + 1 - degree_y)
-        {
-            let projection: f64 = (0..LEGENDRE_SOURCE_GRID)
-                .map(|x| {
-                    vertical[degree_y * LEGENDRE_SOURCE_GRID + x] * cell_integrals[x][degree_x]
-                })
-                .sum();
-            coefficients[coefficient_index][0] =
-                (projection * (2 * degree_x + 1) as f64 * (2 * degree_y + 1) as f64) as f32;
-            coefficient_index += 1;
-        }
-    }
-    coefficients
-}
-
 fn frequency_roots(frequency: i32) -> Vec<[f64; 2]> {
     (0..SOURCE_GRID)
         .map(|coordinate| {
@@ -661,24 +587,6 @@ mod tests {
     }
 
     #[test]
-    fn shifted_legendre_projection_preserves_constant_occupancy() {
-        let area = GlyphArea::from_segments(&[
-            Segment::line([0.0, 0.0], [1.0, 0.0]),
-            Segment::line([1.0, 0.0], [1.0, 1.0]),
-            Segment::line([1.0, 1.0], [0.0, 1.0]),
-            Segment::line([0.0, 1.0], [0.0, 0.0]),
-        ]);
-        let coefficients = build_legendre_coefficients(&area, [0.0, 0.0, 1.0, 1.0]);
-        assert_eq!(coefficients.len(), LEGENDRE_COEFFICIENT_COUNT);
-        assert!((coefficients[0][0] - 1.0).abs() < 1.0e-6);
-        assert!(
-            coefficients[1..]
-                .iter()
-                .all(|coefficient| coefficient[0].abs() < 1.0e-5)
-        );
-    }
-
-    #[test]
     fn triangular_legendre_rows_fit_the_packed_texture() {
         let coefficients: usize = (0..=LEGENDRE_DEGREE)
             .map(|degree_y| LEGENDRE_DEGREE + 1 - degree_y)
@@ -688,12 +596,5 @@ mod tests {
             .sum();
         assert_eq!(coefficients, LEGENDRE_COEFFICIENT_COUNT);
         assert_eq!(texels, LEGENDRE_PACKED_TEXELS);
-    }
-
-    #[test]
-    fn shifted_legendre_antiderivative_integrates_linear_mode() {
-        let integrals = shifted_legendre_integrals(0.25, 0.75);
-        assert!((integrals[0] - 0.5).abs() < 1.0e-12);
-        assert!(integrals[1].abs() < 1.0e-12);
     }
 }

@@ -1,7 +1,9 @@
 # Legendre glyph
 
-This experiment projects exact 48 by 48 cell coverage onto shifted Legendre
-polynomials with total degree at most seventeen. The triangular truncation
+This experiment uses Green's theorem to integrate original TTF line and
+quadratic contours directly into shifted Legendre polynomials with total degree
+at most seventeen. Exact Gauss-Legendre contour quadrature replaces the former
+48 by 48 intermediate coverage grid. The triangular truncation
 stores 171 real coefficients: it reaches degree seventeen along either axis
 while omitting expensive high-x/high-y corner modes. Packed four at a time,
 the ragged rows fit exactly into 50 `RGBA16F` texels (400 bytes per unique
@@ -20,13 +22,13 @@ ringing near discontinuous glyph boundaries, especially under magnification.
 The triangular basis is consistently cheaper than the Fourier experiment on
 the test Radeon: dense 16 px text takes 1.11 ms GPU p50 versus 2.43 ms, and
 dense 8 px text takes 0.510 ms versus 1.16 ms. Total ordinary allocation is
-866.9 versus 873.4 KiB. A separable projection keeps construction comparable;
-the most recent tiny workload measured 9.4 versus 21.1 ms. At 16 px, Legendre
-construction measured 10.4 ms versus 19.6 ms for Fourier.
+866.9 versus 873.4 KiB. Direct outline construction now takes a median 8.1 ms
+on DejaVu Sans and 50.6 ms on rough Rubik Dirt, down from 11.4 and 91.4 ms for
+the former 48-cell projection.
 
 Accuracy does not win the equal-storage comparison. Across six fonts at 8 px,
-Legendre totals 16.031 MAE / 208 maximum-alpha sum versus Fourier's
-13.464 / 203. Rotated 48 px `S` scores 30.060 / 139 versus Fourier's
+Legendre totals 15.788 MAE / 207 maximum-alpha sum versus Fourier's
+13.464 / 203. Rotated 48 px `S` scores 30.150 / 138 versus Fourier's
 30.638 / 105. It remains a global approximation and ringing expands the
 nonzero fringe, but triangular allocation is materially better than the
 same-storage 13 by 13 tensor basis, which scored 18.164 corpus MAE and 34.120

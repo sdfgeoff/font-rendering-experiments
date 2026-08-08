@@ -826,7 +826,7 @@ fn approach_summary(id: &str) -> &'static str {
             "Represents glyph area with a compact two-dimensional Fourier series rather than a spatial atlas. The shader applies the exact sinc response of the derivative-derived pixel axes to every mode, directly reconstructing average pixel energy under scale, rotation, and locally affine perspective."
         }
         "legendre-glyph" => {
-            "Projects glyph occupancy onto a compact tensor basis of real shifted Legendre polynomials. The shader integrates every polynomial over the derivative-sized pixel rectangle in closed form, avoiding trigonometry and outline traversal at the cost of global boundary ringing."
+            "Integrates original line and quadratic outlines directly into a compact basis of real shifted Legendre polynomials. The shader integrates every polynomial over the derivative-sized pixel rectangle in closed form, avoiding trigonometry and outline traversal at the cost of global boundary ringing."
         }
         "low-rank-integral" => {
             "Factorizes exact glyph coverage into eight separable components and prefix-integrates each one-dimensional factor. Eight packed texture reads recover the average over a rectangular pixel footprint, providing a compact SAT-like query whose work is independent of outline complexity."
