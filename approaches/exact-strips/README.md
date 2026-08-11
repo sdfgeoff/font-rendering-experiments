@@ -1,9 +1,12 @@
-# Exact scanline-strip area
+# Exact curved-trapezoid area
 
-This experiment reuses the original-curve scanline-strip decomposition but
-replaces the 4×4 point grid with closed-form coverage. For each pixel and
-relevant strip, the shader splits at curve/footprint-edge intersections and
-integrates `x dy` along the quadratic boundaries.
+This experiment resolves the nonzero fill into non-overlapping curved
+trapezoids. Each trapezoid spans a y interval and retains one original line or
+quadratic curve on each side. For each pixel and relevant trapezoid, the shader
+splits at curve/footprint-edge intersections and integrates `x dy` along the
+boundaries in closed form. This is also an exact scanline-area integral: the
+trapezoids are the filled spans obtained by pairing the ordered scanline
+crossings during preprocessing.
 
 Axis-aligned pixels use a compact rectangular integral. Rotation, non-uniform
 scale, and affine shear use an exact parallelogram cross-section whose sides are

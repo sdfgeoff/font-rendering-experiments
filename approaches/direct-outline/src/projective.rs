@@ -563,7 +563,7 @@ impl ExactAreaStripRenderer {
     pub fn info() -> RendererInfo {
         RendererInfo {
             name: "Exact strip area",
-            description: "Closed-form coverage for affine curve strips; perspective fallback",
+            description: "Closed-form affine area over non-overlapping curved trapezoids",
             resolution_independent: true,
         }
     }

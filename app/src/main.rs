@@ -933,7 +933,7 @@ fn approach_summary(id: &str) -> &'static str {
             "Resolves the TTF nonzero fill into a directed polygon-union boundary, discarding all interior tessellation edges. The edge-flux shader integrates that topology-correct boundary over the derivative-defined pixel without retaining interior triangles."
         }
         "exact-strips" => {
-            "Integrates the box-filtered area between quadratic scanline-strip boundaries for arbitrary affine pixel footprints. It splits at curve/footprint-edge intersections and uses closed-form contour integrals, with a screen-space sampled fallback only for perspective."
+            "Resolves the glyph fill into non-overlapping curved trapezoids bounded by original lines or quadratics, then integrates their clipped area in closed form for arbitrary affine pixel footprints. This is exact scanline integration with crossing order and pairing moved into preprocessing; perspective currently uses a sampled fallback."
         }
         "reference" => {
             "Evaluates the original line and quadratic outlines at an 8×8 subpixel grid, producing 64 exact non-zero-winding tests per output pixel. It is deliberately too expensive for production and serves as the visual and numerical ground truth for the other techniques."
