@@ -2,6 +2,45 @@
 
 Results captured on 2026-08-04–05. They are a point-in-time comparison on one GPU, not universal performance claims.
 
+## Curved trapezoid and direct scanline comparison (2026-08-12)
+
+The proposed curved-trapezoid and analytic scanline formulations were already
+represented by two existing approaches. `exact-strips` resolves the nonzero
+fill during preprocessing into non-overlapping curved trapezoids, pairs the
+ordered scanline crossings, and integrates each clipped span in closed form.
+If the crossings are not paired into spans, their signed clamped `x dy` sum is
+Green-theorem boundary flux: the existing `edge-flux` formulation. A second
+direct scanline renderer would therefore duplicate Edge Flux, while another
+prepaired scanline renderer would duplicate exact strips.
+
+Fresh tiny-Lorem runs used 8 warmup frames and 40 measured frames per renderer
+in the same off-screen OpenGL pbuffer context. The interval variant changes
+only candidate selection; it produces the same curved-trapezoid coverage.
+
+| Font | Edge Flux | Flux BVH | Curved trapezoids | Indexed trapezoids |
+|---|---:|---:|---:|---:|
+| DejaVu Sans | **5.541 ms** | 8.185 ms | 7.610 ms | 5.955 ms |
+| DejaVu Serif Italic | **6.654 ms** | 9.921 ms | 8.804 ms | 7.028 ms |
+| Dancing Script | **9.105 ms** | 12.196 ms | 16.283 ms | 13.611 ms |
+| UnifrakturCook | **5.752 ms** | 8.419 ms | 8.023 ms | 6.218 ms |
+| Rubik Dirt | 143.543 ms | **58.924 ms** | 216.151 ms | 155.580 ms |
+| IPA Gothic | **3.443 ms** | 5.408 ms | 4.662 ms | 3.824 ms |
+
+The p95 values stayed within 0.006–1.177 ms of p50, so the ordering is not a
+single-frame scheduling accident. Direct boundary flux wins the five ordinary,
+script, blackletter, and CJK workloads because it retains fewer primitives and
+does no hierarchy traversal. Curved trapezoids become competitive after local
+interval rejection, but resolving the interior can create more spans than the
+source outline has curves. Rubik Dirt is the reversal: its extreme outline
+complexity makes the BVH's 58.924 ms substantially better than direct Flux's
+143.543 ms or indexed trapezoids' 155.580 ms, at the cost of 2,815.0 KiB versus
+1,439.0 KiB for direct Flux.
+
+The full off-screen suite passed after this comparison, including shared
+rotation, perspective, depth, overlap, colour, complex-font, and reference
+contracts. Curved-trapezoid coverage is closed-form for axis-aligned and affine
+footprints; its current perspective path remains the documented 4×4 fallback.
+
 The tables below predate the 2026-08-06 outline reference renderer and retain
 their original CPU-reference measurements. The current benchmark adds
 glyph-region alpha MAE against the shared, transform-capable 8×8 outline
