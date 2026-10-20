@@ -13,6 +13,7 @@ analytic-haar-renderer = { path = "../approaches/analytic-haar" }
 area-quadtree-renderer = { path = "../approaches/area-quadtree" }
 anyhow.workspace = true
 bitmap-renderer = { path = "../approaches/bitmap" }
+bilinear-area-renderer = { path = "../approaches/bilinear-area" }
 cell-axial-renderer = { path = "../approaches/cell-axial" }
 compact-flux-bvh-renderer = { path = "../approaches/compact-flux-bvh" }
 coverage-pyramid-renderer = { path = "../approaches/coverage-pyramid" }
@@ -23,6 +24,7 @@ curvature-sdf-renderer = { path = "../approaches/curvature-sdf" }
 curve-residual-tree-renderer = { path = "../approaches/curve-residual-tree" }
 direct-outline-renderer = { path = "../approaches/direct-outline" }
 edge-flux-renderer = { path = "../approaches/edge-flux" }
+event-flux-renderer = { path = "../approaches/event-flux" }
 exact-strip-renderer = { path = "../approaches/exact-strips" }
 ewa-coverage-renderer = { path = "../approaches/ewa-coverage" }
 full-moment-grid-renderer = { path = "../approaches/full-moment-grid" }

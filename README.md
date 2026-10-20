@@ -69,6 +69,8 @@ See [test-fonts/](test-fonts/) for the redistributable font corpus, including ro
 51. `approaches/packed-edge-flux`: packs six glyph-relative 10-bit control-point coordinates and a curve flag into one `RG32UI` texel per edge. It quarters original segment storage at the cost of decode work and visible quantization under extreme enlargement.
 52. `approaches/flux-bvh`: bounds original edges in a stackless hierarchy, rejects nodes outside the transformed pixel, and consumes accepted subtrees through endpoint deltas or exact boundary moments. It preserves exact flux while accelerating very dense outlines.
 53. `approaches/compact-flux-bvh`: keeps flux geometry and moments at full precision while storing inflated conservative node bounds in `RGBA16F`. It reduces hierarchy VRAM without changing coverage, at some traversal/fetch cost.
+54. `approaches/event-flux`: computes original-curve pixel area by intersecting quadratic parameter intervals instead of sorting crossings. Exact local polynomial integration avoids large antiderivative cancellation; lines use a separate clipped-ramp integral. It retains ordinary glyph quads and original full-precision outlines without a hierarchy.
+55. `approaches/bilinear-area`: integrates a finite coverage pyramid over the oriented pixel parallelogram using analytic polygon moments. This separates integration error from representation error: it integrates the bilinear field accurately, but source rasterization and mip filtering still soften edges.
 
 The comparison shell loads one TTF face, lays out realistic text, initializes a `glow` OpenGL context, and submits the same scene to every renderer through `GlyphScene`. Each glyph carries its ID, full 4×4 model transform, premultiplied-compatible RGBA colour, and ordering. A shared `RenderFrame` supplies the camera view/projection matrices and viewport. Techniques own font resources, geometry, shaders, and draw submission; the bench owns layout, scene animation, the framebuffer, depth testing, and common blending.
 
@@ -82,6 +84,8 @@ cargo run --release -p text-render-lab --bin benchmark -- --size-ladder
 cargo run --release -p text-render-lab --bin benchmark -- --tiny
 cargo run --release -p text-render-lab --bin benchmark -- test-fonts/RubikDirt-Regular.ttf
 cargo run --release -p text-render-lab --bin benchmark -- 'test-fonts/DancingScript[wght].ttf'
+cargo run --release -p text-render-lab --bin benchmark -- test-fonts/DejaVuSans.ttf --tiny --only event-flux,bilinear-area,edge-flux,slug
+cargo run --release -p text-render-lab --bin benchmark -- test-fonts/ipag.ttf --cjk --only event-flux,bilinear-area,edge-flux,flux-bvh,slug
 ```
 
 The default font search covers common Linux, macOS, and Windows locations.
@@ -102,6 +106,27 @@ The application shows any selected approaches side-by-side in horizontally scrol
 Every approach receives the same already-positioned glyph stream and camera. The single-sample transparent text pass uses depth testing against opaque scene objects, premultiplied-alpha blending, and no MSAA dependency. It explicitly accounts for allocated GPU buffers and textures and reports font preparation, scene upload, CPU submission, non-blocking asynchronous GPU timer-query duration, glyph count, draw calls, and triangles. Source TTF bytes are tracked separately from VRAM.
 
 ## Automated rendering validation
+
+The focused area experiment suite compares all six representative font glyphs
+against an independent f64 nonzero-winding CPU sampler. It checks subpixel
+phases, minification, magnified edge crops, rotation, shear, reflection, and a
+true projective camera. CPU sampling increases when 32×32 and 64×64 disagree;
+the hardest current cases need 512×512. Perspective is independently checked
+by inverse-mapping screen subpixels. Atlas growth also verifies newly prepared
+glyphs through the GUI's dynamic renderer interface.
+Optional image output contains the CPU reference, Edge Flux, Event Flux, and
+bilinear-area results from left to right:
+
+```sh
+cargo test --release -p text-render-lab --test area_experiments -- --nocapture
+TEXT_RENDER_AREA_IMAGES=/tmp/text-area-images cargo test --release -p text-render-lab --test area_experiments -- --nocapture
+# Mesa-specific check that newer OpenGL/GLSL features are not required:
+MESA_GL_VERSION_OVERRIDE=3.3 MESA_GLSL_VERSION_OVERRIDE=330 cargo test --release -p text-render-lab --test area_experiments
+```
+
+These tests and benchmarks create off-screen pbuffers and no visible windows.
+OpenGL 3.3 compatibility is the implementation baseline; measured desktop GPU
+timings do not establish performance or driver compatibility on phones.
 
 `cargo test --workspace` creates a single-sample, windowless OpenGL pbuffer, renders every approach off-screen, reads the framebuffer back, and checks visible coverage, opaque interiors, antialiased edges, plausible cross-renderer coverage, and preservation of counters/holes. It also sends every GUI renderer a shared perspective scene with depth testing, full per-glyph transforms, and alternating glyph colours. It does not open or move desktop windows.
 

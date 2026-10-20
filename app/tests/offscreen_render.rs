@@ -10,6 +10,7 @@ use affine_coverage_renderer::AffineCoverageRenderer;
 use analytic_haar_renderer::AnalyticHaarRenderer;
 use analytic_outline::{OutlineStore, Segment};
 use area_quadtree_renderer::IntegratedAreaTreeRenderer;
+use bilinear_area_renderer::BilinearAreaRenderer;
 use bitmap_renderer::BitmapRenderer;
 use cell_axial_renderer::CellAxialRenderer;
 use compact_flux_bvh_renderer::CompactFluxBvhRenderer;
@@ -21,6 +22,7 @@ use curvature_sdf_renderer::CurvatureSdfRenderer;
 use curve_residual_tree_renderer::CurveResidualTreeRenderer;
 use direct_outline_renderer::DirectOutlineRenderer;
 use edge_flux_renderer::EdgeFluxRenderer;
+use event_flux_renderer::EventFluxRenderer;
 use ewa_coverage_renderer::EwaCoverageRenderer;
 use exact_strip_renderer::ExactAreaStripRenderer;
 use flux_bvh_renderer::FluxBvhRenderer;
@@ -913,6 +915,19 @@ fn all_renderers_produce_valid_pixels_offscreen() {
     assert_visible_output("edge flux integration", &edge_flux_pixels);
     assert_gpu_timer(&gl, || edge_flux.render([WIDTH as f32, HEIGHT as f32]));
 
+    let event_flux = EventFluxRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let event_pixels = render_and_read(&gl, || {
+        event_flux.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("event-integrated flux", &event_pixels);
+    assert_gpu_timer(&gl, || event_flux.render([WIDTH as f32, HEIGHT as f32]));
+    let bilinear_area = BilinearAreaRenderer::new(gl.clone(), &font, &layout).unwrap();
+    let bilinear_pixels = render_and_read(&gl, || {
+        bilinear_area.render([WIDTH as f32, HEIGHT as f32]);
+    });
+    assert_visible_output("bilinear area integration", &bilinear_pixels);
+    assert_gpu_timer(&gl, || bilinear_area.render([WIDTH as f32, HEIGHT as f32]));
+
     let half_edge_flux = HalfEdgeFluxRenderer::new(gl.clone(), &font, &layout).unwrap();
     let half_edge_flux_pixels = render_and_read(&gl, || {
         half_edge_flux.render([WIDTH as f32, HEIGHT as f32]);
@@ -1053,6 +1068,8 @@ fn all_renderers_produce_valid_pixels_offscreen() {
         Box::new(implicit_quadrature),
         Box::new(direct),
         Box::new(edge_flux),
+        Box::new(event_flux),
+        Box::new(bilinear_area),
         Box::new(half_edge_flux),
         Box::new(packed_edge_flux),
         Box::new(flux_bvh),

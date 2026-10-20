@@ -156,11 +156,11 @@
 <body>
   <header>
     <div class="shell">
-      <div class="eyebrow">GPU Text Rendering Lab / measured survey / 06 August 2026</div>
-      <h1>Fifty-three ways to draw <span>one glyph.</span></h1>
+      <div class="eyebrow">GPU Text Rendering Lab / measured survey / updated 21 October 2026</div>
+      <h1>Fifty-five ways to draw <span>one glyph.</span></h1>
       <p class="lede">Every renderer currently available in the lab, from a fixed bitmap to exact curve integration, measured across six deliberately different fonts and explained in plain language.</p>
       <div class="hero-stats">
-        <div class="hero-stat"><strong>53</strong><span>rendering approaches</span></div>
+        <div class="hero-stat"><strong>55</strong><span>rendering approaches</span></div>
         <div class="hero-stat"><strong>6</strong><span>test font faces</span></div>
         <div class="hero-stat"><strong>40</strong><span>timed frames each</span></div>
         <div class="hero-stat"><strong>64×</strong><span>reference samples / pixel</span></div>
@@ -182,6 +182,9 @@
         <div><strong>Reference</strong><span>Original outlines tested at an 8×8 screen-space grid; no MSAA.</span></div>
       </div>
 
+      <p class="caveat"><strong>These measurements span two driver snapshots.</strong> The 53 historical approaches use Mesa 26.1.5. Event-integrated flux and Bilinear area integration were measured on 21 October 2026 with Mesa 26.2.4 on the same Renoir GPU. This is a catalog, not a matched rerun of all 55 techniques; cross-snapshot speed rankings are indicative. See <a href="../RESULTS.md">RESULTS.md</a> for current matched benchmarks.</p>
+      <p>The catalog's 8×8 oracle has sampling error: an analytic area integral can differ from it while being closer to true coverage. The new experiments also have a separate <a href="../app/tests/area_experiments.rs">CPU-reference test suite</a> across scales, subpixel positions, rotation, shear, reflection and perspective. It checks reference convergence using 32×32 and 64×64 grids and increases sampling when needed; the hardest current cases require 512×512. Those tests are separate from the single-glyph numbers below.</p>
+
       <div class="controls">
         <div class="control"><label for="font">Font</label><select id="font"></select></div>
         <div class="control"><label for="sort">Order by</label><select id="sort"><option value="mae">Reference error</option><option value="p50">GPU p50</option><option value="p95">GPU p95</option><option value="vram">GPU memory</option><option value="name">Technique name</option></select></div>
@@ -201,7 +204,7 @@
     <section id="matrix-section">
       <div class="section-head">
         <h2>All-font matrix</h2>
-        <p>Each cell shows alpha MAE, with GPU p50 beneath it in microseconds. This is the compact view of all 1,272 recorded measurements.</p>
+        <p>Each cell shows alpha MAE, with GPU p50 beneath it in microseconds. The 330 font–technique pairs contain 1,320 recorded metrics: MAE, GPU p50, GPU p95 and GPU memory.</p>
       </div>
       <div class="table-wrap matrix">
         <table id="matrix"><thead></thead><tbody></tbody></table>
@@ -219,7 +222,7 @@
     </section>
   </main>
 
-  <footer><div class="shell">GPU Text Rendering Lab · AMD Radeon Graphics (Renoir, radeonsi/ACO) · OpenGL 4.6 · Mesa 26.1.5 · release build · headless single-sample pbuffer</div></footer>
+  <footer><div class="shell">GPU Text Rendering Lab · AMD Radeon Graphics (Renoir, radeonsi/ACO) · OpenGL 4.6 driver, GLSL 330 experiments · Mesa 26.1.5 historical / 26.2.4 October additions · release build · headless single-sample pbuffer · desktop measurements, not mobile-device validation</div></footer>
 
   <script>
     const fonts = [
@@ -239,6 +242,8 @@
       ["Affine coverage quadrature", "Raster & integral", "Maps each screen pixel to its actual derivative-derived atlas-space parallelogram and averages sixteen midpoint samples. A mip level represents each sub-footprint, preserving rotated and anisotropic pixel energy at a fixed but relatively high sampling cost."],
       ["Triangle area integration", "Volumetric geometry", "Tessellates the filled glyph into non-overlapping triangles held in a stackless area BVH. Enclosed nodes contribute stored area immediately, while boundary triangles are analytically clipped against the derivative-derived pixel parallelogram."],
       ["Edge flux integration", "Analytic boundary", "Maps original directed edges into the local unit pixel and uses Green's theorem to integrate clamped quadratic boundary flux. It directly recovers average energy under affine transforms without tessellating or sampling the interior."],
+      ["Event-integrated flux", "Analytic boundary", "Intersects quadratic parameter intervals instead of sorting boundary events. It integrates original curves in the oriented pixel basis and evaluates exact local polynomial integrals to avoid large antiderivative cancellation, with a separate line kernel and no hierarchy."],
+      ["Bilinear area integration", "Raster & integral", "Clips an oriented pixel parallelogram against a finite coverage field and integrates bilinear density using polygon moments. The integral is analytic for that field; finite source resolution and mip prefiltering still soften edges, so it is an experimental comparison rather than a vector-accuracy method."],
       ["Half edge flux", "Analytic boundary", "Stores the same original directed line and quadratic control points in RGBA16F, then runs the identical closed-form Green-theorem flux integral. It halves edge-texture storage with only small coordinate-quantization error at strong magnification."],
       ["Packed edge flux", "Analytic boundary", "Packs six glyph-relative 10-bit control-point coordinates and the curve flag into one RG32UI texel per edge. It quarters the original segment store while accepting integer decode cost and quantization under extreme enlargement."],
       ["Flux BVH", "Analytic boundary", "Bounds original edges in a stackless hierarchy and stores exact boundary moments in each node. A fragment rejects transformed nodes outside its pixel, consumes right-side subtrees as endpoint flux, and integrates wholly interior subtrees from their moments."],
@@ -606,6 +611,18 @@ DancingScript[wght].ttf|Compact flux BVH|5.714|0.175|0.175|5.1
 UnifrakturCook-Bold.ttf|Compact flux BVH|3.111|0.167|0.169|5.1
 RubikDirt-Regular.ttf|Compact flux BVH|4.405|1.172|1.174|208.1
 ipag.ttf|Compact flux BVH|14.302|0.167|0.167|5.1
+DejaVuSans.ttf|Event-integrated flux|4.556|0.045|0.048|1.0
+DejaVuSans.ttf|Bilinear area integration|15.140|0.011|0.017|682.8
+DejaVuSerif-Italic.ttf|Event-integrated flux|4.407|0.037|0.039|1.0
+DejaVuSerif-Italic.ttf|Bilinear area integration|15.062|0.011|0.012|682.8
+DancingScript[wght].ttf|Event-integrated flux|5.714|0.068|0.082|1.8
+DancingScript[wght].ttf|Bilinear area integration|14.630|0.011|0.012|682.8
+UnifrakturCook-Bold.ttf|Event-integrated flux|3.111|0.040|0.041|1.3
+UnifrakturCook-Bold.ttf|Bilinear area integration|15.738|0.011|0.013|682.8
+RubikDirt-Regular.ttf|Event-integrated flux|4.405|3.264|4.546|80.1
+RubikDirt-Regular.ttf|Bilinear area integration|14.262|0.011|0.012|682.8
+ipag.ttf|Event-integrated flux|14.302|0.050|0.058|2.0
+ipag.ttf|Bilinear area integration|20.886|0.011|0.011|682.8
 `;
 
     const rows = raw.trim().split("\n").map(line => {
@@ -615,8 +632,8 @@ ipag.ttf|Compact flux BVH|14.302|0.167|0.167|5.1
     const techniqueByName = new Map(techniques.map(item => [item.name, item]));
     const categoryColors = {
       "Raster & integral": "#77e6ba", "Area hierarchies": "#8dbdff", "Moment fields": "#c7a7ff",
-      "Global bases": "#ffb38f", "Distance fields": "#ffc66d", "Analytic outlines": "#ff846f",
-      "Hybrids": "#e5ea82", "Geometry": "#74d5e8", "Reference": "#ffffff", "Curve-area strips": "#eb91bd"
+      "Global bases": "#ffb38f", "Distance fields": "#ffc66d", "Analytic outlines": "#ff846f", "Analytic boundary": "#ff967e",
+      "Hybrids": "#e5ea82", "Geometry": "#74d5e8", "Volumetric geometry": "#9ad8df", "Reference": "#ffffff", "Curve-area strips": "#eb91bd", "Curved trapezoids": "#eea8c8"
     };
     let selectedCategory = "All";
 

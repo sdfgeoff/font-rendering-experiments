@@ -1,6 +1,123 @@
 # GPU text rendering results
 
-Results captured on 2026-08-04–05. They are a point-in-time comparison on one GPU, not universal performance claims.
+Measurements below are dated snapshots on one GPU, not universal performance claims.
+
+## Event flux and bilinear area experiments (2026-10-21)
+
+Two new selectable approaches test different ways of calculating pixel energy.
+Both use GLSL 330, ordinary textures and instanced glyph quads, with no compute,
+storage buffers, subgroup operations or MSAA. The existing approaches remain
+available as baselines.
+
+1. **Event-integrated flux** keeps the original full-precision outline, but
+   intersects quadratic parameter intervals directly instead of sorting up to
+   ten curve/pixel crossing events. Each interval uses an exact local cubic
+   integral. A separate line kernel integrates a clipped ramp. This removes
+   sorting and avoids subtracting large, nearly equal quartic antiderivatives.
+   It has no BVH and still visits every original edge.
+2. **Bilinear area integration** treats a coverage texture as a continuous
+   density field. It clips the oriented pixel parallelogram against bilinear
+   cells and integrates their area, first moments and mixed moment exactly.
+   This is exact for the represented field, not the original glyph: the 192 px
+   source raster, mip prefilter and bilinear reconstruction remain lossy.
+
+### Matched throughput measurements
+
+Release build, AMD Radeon Graphics (Renoir, radeonsi/ACO), Mesa 26.2.4,
+OpenGL 4.6 core; shaders target 3.3. Each renderer gets 8 warmup and 40 measured
+frames in a 1440×900 single-sample pbuffer. Renderers and benchmark processes
+run serially. Entries are **GPU p50 / p95 milliseconds**, not single-frame
+measurements. Build time is excluded. These are desktop measurements; they do
+not establish performance on a phone.
+
+| Workload | Glyphs | Event flux | Edge flux | Flux BVH | Slug | Bilinear area |
+|---|---:|---:|---:|---:|---:|---:|
+| DejaVu Sans, 8 px | 9,247 | 2.831 / 2.850 | 5.508 / 5.527 | 8.126 / 8.150 | 0.899 / 0.906 | 2.311 / 2.483 |
+| DejaVu Sans, 16 px | 9,213 | 4.298 / 4.917 | 8.447 / 8.482 | 11.695 / 11.731 | 1.579 / 1.592 | 7.210 / 7.306 |
+| DejaVu Sans, size ladder | 428 | 1.099 / 1.101 | 1.900 / 1.912 | 2.158 / 2.181 | 0.625 / 0.626 | 1.030 / 1.032 |
+| Rubik Dirt, 8 px | 9,246 | 69.805 / 70.112 | 141.051 / 141.644 | 58.105 / 58.390 | 17.134 / 17.468 | 2.583 / 2.672 |
+| IPA Gothic, Japanese 8 px | 5,720 | 4.324 / 4.340 | 9.579 / 9.616 | 13.781 / 13.830 | 1.655 / 1.673 | 2.693 / 2.699 |
+
+Event flux is 1.7–2.2× faster than direct Edge Flux in these workloads with
+identical accounted storage (747.6 KiB for dense DejaVu, including instances).
+A separate 40-frame DejaVu 8 px run measured 2.844 / 2.921 ms versus Edge Flux's
+5.487 / 5.521 ms. Slug remains faster; Rubik Dirt still favors the BVH over
+direct event integration. Removing traversal is therefore not a universal
+answer to complex outlines.
+
+Bilinear area uses the coverage pyramid's storage (2,100.3 KiB for dense
+DejaVu), but is slower and softer than that baseline. In the matched 8 px run,
+the pyramid takes 0.062 ms and affine coverage quadrature takes 0.334 ms versus
+bilinear integration's 2.311 ms. At 16 px those values are 0.084, 0.482 and
+7.210 ms. Exact integration does not recover information lost by prefiltering;
+this experiment is retained as a measured negative result, not a new default.
+
+### Accuracy and limitations
+
+The focused `area_experiments` integration test compares the new shaders with
+an independent f64 CPU nonzero-fill oracle, not just the GUI's 8×8 GPU
+reference. Rational-quadratic scanline crossings count the same sample centres
+as a dense screen-space sample grid. It starts at 32×32 versus 64×64 and raises
+resolution through 1024×1024 when the convergence check requires it. A separate
+inverse-homography point sampler cross-checks the perspective oracle; known
+rectangle, hole and overlapping-contour cases validate its fill rule.
+Every reference-convergence stage uses the same 0.75 edge-MAE / 3 maximum
+alpha-unit tolerance. Here edge MAE averages pixels where either image is
+partially covered or the images differ. That pairwise mask can grow for a
+blurrier result, so these values are not an identical-mask ranking; maximum
+pixel error and total alpha energy are reported separately.
+
+The corpus uses actual sans, italic, script, rough decorative, blackletter and
+Japanese glyphs. Cases include 1–48 px, cropped 384/768 px magnification,
+subpixel phases, rotation, shear, reflection and a perspective camera. Atlas
+growth checks call the same dynamic `Renderer::prepare` path used by the GUI,
+verify newly introduced glyphs, and check transparent support for leakage.
+Image strips can be saved with `TEXT_RENDER_AREA_IMAGES=/tmp/text-area-images`.
+
+All **73 cases** pass on the normal context and with Mesa explicitly limited to
+OpenGL 3.3 / GLSL 330. Event flux's mean of per-case edge MAE is **0.124 / 255**,
+worst case edge MAE **0.667 / 255**, and maximum single-pixel error **2 / 255**.
+The hardest reference cases require 512×512 samples. Local integration also
+removes large baseline cancellation artifacts: the IPA Gothic 768 px crop
+changes from 168.42 edge MAE / 255 maximum to 0.041 / 1; the italic 384 px crop
+reduces maximum error from 46 to 1. These are measured cases, not a universal
+floating-point error bound.
+
+Bilinear area's mean case edge MAE is 19.492, worst 44.914 and maximum pixel
+error 218, on the same 0–255 scale. Every uncropped affine case preserves total
+alpha energy within the test's 3% plus four quantization-unit allowance,
+including 1 px and 2 px glyphs. This illustrates why energy alone is not enough:
+a blurry renderer can preserve total ink while placing it in the wrong pixels.
+Atlas growth leaves Event Flux bit-identical, but changes Bilinear's same-glyph
+maximum alpha by 9 at 8 px and 31 under rotation because of shared mip phase;
+the corresponding energy changes are only −0.040% and +0.015%.
+
+All 93 workspace library/binary unit tests and the three-test full off-screen
+suite also pass, including shared scene contracts for all 55 renderers. The
+release GUI is built without opening a window.
+
+Event flux still integrates signed winding, not the Boolean union of arbitrary
+overlapping same-direction contours. Exactness applies to original lines and
+quadratics under affine transforms; perspective uses a locally affine pixel
+footprint, and CFF cubics retain the shared loader's eight-quadratic
+approximation. The tests do not establish arbitrary-font or extreme-perspective
+exactness. Bilinear integration caps shared mips at level four to keep their
+support inside the transparent glyph guard; atlas repacking can change mip
+phase even without bleeding.
+
+The [HTML catalogue](docs/approaches.html) has measurements for both new methods
+on all six fonts. Its 8×8 reference is deliberately retained for historical
+comparability, so its error values include reference sampling error and must
+not be mistaken for the converged-CPU results. Historical rows were not all
+recaptured on the current driver; use the matched table above for these speed
+comparisons.
+
+```sh
+cargo test -p direct-outline-renderer -p bilinear-area-renderer --lib
+cargo test -p text-render-lab --test area_experiments -- --nocapture
+cargo run --release -p text-render-lab --bin benchmark -- test-fonts/DejaVuSans.ttf --tiny --only event-flux,bilinear-area,edge-flux,flux-bvh,slug,affine-coverage,coverage-pyramid
+cargo run --release -p text-render-lab --bin benchmark -- test-fonts/ipag.ttf --cjk --only event-flux,bilinear-area,edge-flux,flux-bvh,slug
+```
 
 ## Curved trapezoid and direct scanline comparison (2026-08-12)
 
@@ -28,13 +145,17 @@ only candidate selection; it produces the same curved-trapezoid coverage.
 
 The p95 values stayed within 0.006–1.177 ms of p50, so the ordering is not a
 single-frame scheduling accident. Direct boundary flux wins the five ordinary,
-script, blackletter, and CJK workloads because it retains fewer primitives and
+script, blackletter, and IPA Gothic Latin workloads because it retains fewer primitives and
 does no hierarchy traversal. Curved trapezoids become competitive after local
 interval rejection, but resolving the interior can create more spans than the
 source outline has curves. Rubik Dirt is the reversal: its extreme outline
 complexity makes the BVH's 58.924 ms substantially better than direct Flux's
 143.543 ms or indexed trapezoids' 155.580 ms, at the cost of 2,815.0 KiB versus
 1,439.0 KiB for direct Flux.
+
+The IPA Gothic row above uses Latin Lorem Ipsum, not Japanese glyphs. Use the
+new `--cjk` benchmark workload with `test-fonts/ipag.ttf` to measure Japanese
+text throughput; representative `語` accuracy is tested separately.
 
 The full off-screen suite passed after this comparison, including shared
 rotation, perspective, depth, overlap, colour, complex-font, and reference

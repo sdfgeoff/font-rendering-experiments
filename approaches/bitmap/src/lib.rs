@@ -222,6 +222,7 @@ pub struct BitmapRenderer {
     mipmapped: bool,
     summed_area_table: bool,
     units_per_em: f32,
+    padded_quads: bool,
 }
 
 impl BitmapRenderer {
@@ -235,6 +236,38 @@ impl BitmapRenderer {
         layout: &Layout,
         variant: Variant,
     ) -> Result<Self> {
+        Self::new_variant_shader(gl, font, layout, variant, None)
+    }
+
+    /// Reuse the coverage pyramid's atlas and scene submission for an experimental
+    /// fragment shader. Padded quads include the transparent guard in the draw so
+    /// that explicit pixel-footprint filters can contribute beyond glyph bounds.
+    pub fn new_coverage_shaders(
+        gl: Arc<glow::Context>,
+        font: &FontData,
+        layout: &Layout,
+        name: &str,
+        vertex_path: &str,
+        vertex: &str,
+        fragment_path: &str,
+        fragment: &str,
+    ) -> Result<Self> {
+        Self::new_variant_shader(
+            gl,
+            font,
+            layout,
+            PYRAMID_VARIANT,
+            Some((name, vertex_path, vertex, fragment_path, fragment)),
+        )
+    }
+
+    fn new_variant_shader(
+        gl: Arc<glow::Context>,
+        font: &FontData,
+        layout: &Layout,
+        variant: Variant,
+        custom_shader: Option<(&str, &str, &str, &str, &str)>,
+    ) -> Result<Self> {
         let atlas = Atlas::build(
             font,
             layout.glyphs.iter().map(|glyph| glyph.glyph_id),
@@ -243,7 +276,9 @@ impl BitmapRenderer {
             variant.padding,
         )?;
         let (program, vao, instance_buffer, texture) = unsafe {
-            let program = if variant.affine_quadrature {
+            let program = if let Some((name, vertex_path, vertex, path, source)) = custom_shader {
+                create_named_program_with_vertex(&gl, name, path, source, vertex_path, vertex)?
+            } else if variant.affine_quadrature {
                 create_affine_quadrature_program(&gl)?
             } else if variant.ewa {
                 create_ewa_program(&gl)?
@@ -308,6 +343,7 @@ impl BitmapRenderer {
             mipmapped: variant.mipmapped,
             summed_area_table: variant.summed_area_table,
             units_per_em: f32::from(font.summary().units_per_em),
+            padded_quads: custom_shader.is_some(),
         };
         renderer.prepare(font, layout)?;
         Ok(renderer)
@@ -363,7 +399,7 @@ impl BitmapRenderer {
                 continue;
             }
             let design_to_units = self.units_per_em / self.design_px;
-            let filter_padding = if self.summed_area_table {
+            let filter_padding = if self.summed_area_table || self.padded_quads {
                 self.padding as f32
             } else {
                 0.0
@@ -378,7 +414,7 @@ impl BitmapRenderer {
                     (atlas_glyph.metrics.width as f32 + 2.0 * filter_padding) * design_to_units,
                     -(atlas_glyph.metrics.height as f32 + 2.0 * filter_padding) * design_to_units,
                 ],
-                uv: if self.summed_area_table {
+                uv: if self.summed_area_table || self.padded_quads {
                     atlas_glyph.padded_uv
                 } else {
                     atlas_glyph.uv
@@ -436,6 +472,13 @@ impl BitmapRenderer {
             self.gl.use_program(Some(self.program));
             self.gl.bind_vertex_array(Some(self.vao));
             self.gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
+            if let Some(location) = self.gl.get_uniform_location(self.program, "u_viewport") {
+                self.gl.uniform_2_f32(
+                    Some(&location),
+                    frame.viewport_px[0] as f32,
+                    frame.viewport_px[1] as f32,
+                );
+            }
             for (name, matrix) in [
                 ("u_view", &frame.camera.view),
                 ("u_projection", &frame.camera.projection),
@@ -765,16 +808,31 @@ unsafe fn create_named_program(
     fragment: &str,
 ) -> Result<glow::Program> {
     unsafe {
+        create_named_program_with_vertex(
+            gl,
+            name,
+            fragment_path,
+            fragment,
+            "approaches/bitmap/shaders/scene.vert",
+            include_str!("../shaders/scene.vert"),
+        )
+    }
+}
+
+unsafe fn create_named_program_with_vertex(
+    gl: &glow::Context,
+    name: &str,
+    fragment_path: &str,
+    fragment: &str,
+    vertex_path: &str,
+    vertex: &str,
+) -> Result<glow::Program> {
+    unsafe {
         gl_shader::create_program(
             gl,
             name,
             &[
-                gl_shader::ShaderSource::new(
-                    glow::VERTEX_SHADER,
-                    "vertex",
-                    "approaches/bitmap/shaders/scene.vert",
-                    include_str!("../shaders/scene.vert"),
-                ),
+                gl_shader::ShaderSource::new(glow::VERTEX_SHADER, "vertex", vertex_path, vertex),
                 gl_shader::ShaderSource::new(
                     glow::FRAGMENT_SHADER,
                     "fragment",

@@ -59,7 +59,7 @@ pub struct EdgeFluxRenderer {
 
 impl EdgeFluxRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
-        Self::new_variant(gl, font, layout, false, false, false)
+        Self::new_variant(gl, font, layout, false, false, false, false)
     }
 
     fn new_variant(
@@ -69,9 +69,10 @@ impl EdgeFluxRenderer {
         polygon_union: bool,
         half_precision: bool,
         packed_10bit: bool,
+        event_integral: bool,
     ) -> Result<Self> {
         let (program, vao, instance_buffer, segment_texture) = unsafe {
-            let program = create_program(&gl, polygon_union, packed_10bit)?;
+            let program = create_program(&gl, polygon_union, packed_10bit, event_integral)?;
             let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
             let instance_buffer = gl.create_buffer().map_err(anyhow::Error::msg)?;
             let segment_texture = gl.create_texture().map_err(anyhow::Error::msg)?;
@@ -389,7 +390,7 @@ pub struct PolygonFluxRenderer {
 impl PolygonFluxRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
         Ok(Self {
-            inner: EdgeFluxRenderer::new_variant(gl, font, layout, true, false, false)?,
+            inner: EdgeFluxRenderer::new_variant(gl, font, layout, true, false, false, false)?,
         })
     }
 
@@ -429,7 +430,7 @@ pub struct HalfEdgeFluxRenderer {
 impl HalfEdgeFluxRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
         Ok(Self {
-            inner: EdgeFluxRenderer::new_variant(gl, font, layout, false, true, false)?,
+            inner: EdgeFluxRenderer::new_variant(gl, font, layout, false, true, false, false)?,
         })
     }
 
@@ -481,7 +482,7 @@ pub struct PackedEdgeFluxRenderer {
 impl PackedEdgeFluxRenderer {
     pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
         Ok(Self {
-            inner: EdgeFluxRenderer::new_variant(gl, font, layout, false, false, true)?,
+            inner: EdgeFluxRenderer::new_variant(gl, font, layout, false, false, true, false)?,
         })
     }
 
@@ -517,6 +518,62 @@ impl PackedEdgeFluxRenderer {
 impl Renderer for PackedEdgeFluxRenderer {
     fn info(&self) -> RendererInfo {
         Self::info()
+    }
+    fn update_scene(&mut self, scene: &GlyphScene) {
+        Self::update_scene(self, scene);
+    }
+    fn render(&mut self, frame: RenderFrame) -> FrameMetrics {
+        self.render_frame(frame)
+    }
+}
+
+/// Sorting-free exact edge integration with quadratic parameter intervals.
+pub struct EventFluxRenderer {
+    inner: EdgeFluxRenderer,
+}
+
+impl EventFluxRenderer {
+    pub fn new(gl: Arc<glow::Context>, font: &FontData, layout: &Layout) -> Result<Self> {
+        Ok(Self {
+            inner: EdgeFluxRenderer::new_variant(gl, font, layout, false, false, false, true)?,
+        })
+    }
+
+    pub fn info() -> RendererInfo {
+        RendererInfo {
+            name: "Event-integrated flux",
+            description: "Exact original-curve pixel area from unsorted root intervals and local polynomial integrals",
+            resolution_independent: true,
+        }
+    }
+
+    pub fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        self.inner.prepare(font, layout)
+    }
+
+    pub fn update_scene(&mut self, scene: &GlyphScene) {
+        self.inner.update_scene(scene);
+    }
+
+    pub fn render(&self, viewport_points: [f32; 2]) -> FrameMetrics {
+        self.inner.render(viewport_points)
+    }
+
+    pub fn render_frame(&self, frame: RenderFrame) -> FrameMetrics {
+        self.inner.render_frame(frame)
+    }
+
+    pub fn gpu_bytes(&self) -> usize {
+        self.inner.gpu_bytes()
+    }
+}
+
+impl Renderer for EventFluxRenderer {
+    fn info(&self) -> RendererInfo {
+        Self::info()
+    }
+    fn prepare(&mut self, font: &FontData, layout: &Layout) -> Result<()> {
+        Self::prepare(self, font, layout)
     }
     fn update_scene(&mut self, scene: &GlyphScene) {
         Self::update_scene(self, scene);
@@ -565,6 +622,7 @@ unsafe fn create_program(
     gl: &glow::Context,
     polygon_union: bool,
     packed_10bit: bool,
+    event_integral: bool,
 ) -> Result<glow::Program> {
     unsafe {
         let vertex = if packed_10bit {
@@ -575,7 +633,9 @@ unsafe fn create_program(
         } else {
             include_str!("../shaders/edge-flux.vert").into()
         };
-        let fragment = if polygon_union {
+        let fragment = if event_integral {
+            include_str!("../shaders/event-flux.frag").into()
+        } else if polygon_union {
             gl_shader::with_defines(
                 include_str!("../shaders/edge-flux.frag"),
                 &["#define POLYGON_LINES"],
@@ -590,7 +650,11 @@ unsafe fn create_program(
         };
         gl_shader::create_program(
             gl,
-            "edge flux integration",
+            if event_integral {
+                "event-integrated flux"
+            } else {
+                "edge flux integration"
+            },
             &[
                 gl_shader::ShaderSource::new(
                     glow::VERTEX_SHADER,
@@ -601,7 +665,11 @@ unsafe fn create_program(
                 gl_shader::ShaderSource::new(
                     glow::FRAGMENT_SHADER,
                     "fragment",
-                    "approaches/direct-outline/shaders/edge-flux.frag",
+                    if event_integral {
+                        "approaches/direct-outline/shaders/event-flux.frag"
+                    } else {
+                        "approaches/direct-outline/shaders/edge-flux.frag"
+                    },
                     &fragment,
                 ),
             ],
@@ -618,5 +686,302 @@ mod tests {
         assert_eq!(texture_dimensions(0), (1, 1));
         assert_eq!(texture_dimensions(417), (417, 1));
         assert_eq!(texture_dimensions(TEXTURE_WIDTH + 1), (TEXTURE_WIDTH, 2));
+    }
+
+    // Independent scalar mirrors exercise the interval formulation against a
+    // double-precision, sorted-event reference before the GPU image tests.
+    type Point = [f32; 2];
+    const EMPTY: [f32; 2] = [1.0, 0.0];
+
+    fn roots(a: f32, b: f32, c: f32, d: f32) -> [f32; 2] {
+        let radical = d.max(0.0).sqrt();
+        let q = -0.5 * (b + if b >= 0.0 { radical } else { -radical });
+        if q == 0.0 {
+            return [-b / (2.0 * a); 2];
+        }
+        let (r0, r1) = (q / a, c / q);
+        [r0.min(r1), r0.max(r1)]
+    }
+
+    fn slab(mut a: f32, mut b: f32, mut c: f32, mut lo: f32, mut hi: f32) -> [[f32; 2]; 2] {
+        if a.abs() < 1e-6 {
+            if b.abs() < 1e-8 {
+                return [
+                    if c >= lo && c <= hi {
+                        [0.0, 1.0]
+                    } else {
+                        EMPTY
+                    },
+                    EMPTY,
+                ];
+            }
+            let (u, v) = ((lo - c) / b, (hi - c) / b);
+            return [[u.min(v).max(0.0), u.max(v).min(1.0)], EMPTY];
+        }
+        if a < 0.0 {
+            (a, b, c, lo, hi) = (-a, -b, -c, -hi, -lo);
+        }
+        let d = b * b - 4.0 * a * (c - hi);
+        if d <= 0.0 {
+            return [EMPTY; 2];
+        }
+        let range = roots(a, b, c - hi, d);
+        let range = [range[0].max(0.0), range[1].min(1.0)];
+        if range[0] >= range[1] {
+            return [EMPTY; 2];
+        }
+        let d = b * b - 4.0 * a * (c - lo);
+        if d <= 0.0 {
+            return [range, EMPTY];
+        }
+        let hole = roots(a, b, c - lo, d);
+        [
+            [range[0], range[1].min(hole[0])],
+            [range[0].max(hole[1]), range[1]],
+        ]
+    }
+
+    fn above(a: f32, b: f32, c: f32) -> [[f32; 2]; 2] {
+        let c = c - 0.5;
+        if a.abs() < 1e-6 {
+            if b.abs() < 1e-8 {
+                return [if c >= 0.0 { [0.0, 1.0] } else { EMPTY }, EMPTY];
+            }
+            let t = -c / b;
+            return [
+                if b > 0.0 {
+                    [t.max(0.0), 1.0]
+                } else {
+                    [0.0, t.min(1.0)]
+                },
+                EMPTY,
+            ];
+        }
+        let d = b * b - 4.0 * a * c;
+        if d <= 0.0 {
+            return [if a > 0.0 { [0.0, 1.0] } else { EMPTY }, EMPTY];
+        }
+        let pair = roots(a, b, c, d);
+        if a > 0.0 {
+            [[0.0, pair[0].min(1.0)], [pair[1].max(0.0), 1.0]]
+        } else {
+            [[pair[0].max(0.0), pair[1].min(1.0)], EMPTY]
+        }
+    }
+
+    fn local_integral(points: [Point; 3], interval: [f32; 2], right: bool) -> f32 {
+        let width = interval[1] - interval[0];
+        if width <= 0.0 {
+            return 0.0;
+        }
+        let m = 0.5 * (interval[0] + interval[1]);
+        let [p0, p1, p2] = points;
+        let tangent: Point =
+            std::array::from_fn(|i| 2.0 * ((1.0 - m) * (p1[i] - p0[i]) + m * (p2[i] - p1[i])));
+        if right {
+            return width * tangent[1];
+        }
+        let x = (1.0 - m) * ((1.0 - m) * p0[0] + m * p1[0]) + m * ((1.0 - m) * p1[0] + m * p2[0]);
+        let a: Point = std::array::from_fn(|i| p0[i] - 2.0 * p1[i] + p2[i]);
+        width
+            * ((x + 0.5) * tangent[1]
+                + width * width / 12.0 * (a[0] * tangent[1] + 2.0 * a[1] * tangent[0]))
+    }
+
+    fn interval_flux(points: [Point; 3]) -> f64 {
+        let [p0, p1, p2] = points;
+        let lo: Point = std::array::from_fn(|i| p0[i].min(p1[i]).min(p2[i]));
+        let hi: Point = std::array::from_fn(|i| p0[i].max(p1[i]).max(p2[i]));
+        if hi[1] <= -0.5 || lo[1] >= 0.5 || hi[0] <= -0.5 {
+            return 0.0;
+        }
+        let a: Point = std::array::from_fn(|i| p0[i] - 2.0 * p1[i] + p2[i]);
+        let b: Point = std::array::from_fn(|i| 2.0 * (p1[i] - p0[i]));
+        let ys = slab(a[1], b[1], p0[1], -0.5, 0.5);
+        if lo[0] >= 0.5 || (lo[0] >= -0.5 && hi[0] <= 0.5) {
+            return ys
+                .into_iter()
+                .map(|y| f64::from(local_integral(points, y, lo[0] >= 0.5)))
+                .sum();
+        }
+        let mut sum = 0.0_f32;
+        for (xs, right) in [
+            (slab(a[0], b[0], p0[0], -0.5, 0.5), false),
+            (above(a[0], b[0], p0[0]), true),
+        ] {
+            for x in xs {
+                for y in ys {
+                    sum += local_integral(points, [x[0].max(y[0]), x[1].min(y[1])], right);
+                }
+            }
+        }
+        f64::from(sum)
+    }
+
+    fn sorted_reference(points: [Point; 3]) -> f64 {
+        let p: [[f64; 2]; 3] = points.map(|p| p.map(f64::from));
+        let a: [f64; 2] = std::array::from_fn(|i| p[0][i] - 2.0 * p[1][i] + p[2][i]);
+        let b: [f64; 2] = std::array::from_fn(|i| 2.0 * (p[1][i] - p[0][i]));
+        let mut cuts = vec![0.0, 1.0];
+        for i in 0..2 {
+            for edge in [-0.5, 0.5] {
+                let c = p[0][i] - edge;
+                if a[i].abs() < 1e-14 {
+                    if b[i].abs() > 1e-14 {
+                        cuts.push(-c / b[i]);
+                    }
+                } else {
+                    let d = b[i] * b[i] - 4.0 * a[i] * c;
+                    if d >= 0.0 {
+                        cuts.push((-b[i] - d.sqrt()) / (2.0 * a[i]));
+                        cuts.push((-b[i] + d.sqrt()) / (2.0 * a[i]));
+                    }
+                }
+            }
+        }
+        cuts.retain(|&t| (0.0..=1.0).contains(&t));
+        cuts.sort_by(f64::total_cmp);
+        let point =
+            |t: f64| -> [f64; 2] { std::array::from_fn(|i| (a[i] * t + b[i]) * t + p[0][i]) };
+        cuts.windows(2)
+            .map(|pair| {
+                let width = pair[1] - pair[0];
+                let midpoint = 0.5 * (pair[0] + pair[1]);
+                let p = point(midpoint);
+                if p[1] <= -0.5 || p[1] >= 0.5 || p[0] <= -0.5 {
+                    return 0.0;
+                }
+                // Two-point Gauss is exact for the unclamped cubic on each
+                // independently sorted and classified interval.
+                [-1.0_f64, 1.0]
+                    .into_iter()
+                    .map(|sign| {
+                        let t = midpoint + sign * width / (2.0 * 3.0_f64.sqrt());
+                        (point(t)[0] + 0.5).clamp(0.0, 1.0) * (2.0 * a[1] * t + b[1])
+                    })
+                    .sum::<f64>()
+                    * width
+                    * 0.5
+            })
+            .sum()
+    }
+
+    fn direct_line_flux(p0: Point, p2: Point) -> f64 {
+        let delta: Point = std::array::from_fn(|i| p2[i] - p0[i]);
+        let low_y = p0[1].min(p2[1]);
+        let high_y = p0[1].max(p2[1]);
+        if high_y <= -0.5 || low_y >= 0.5 || delta[1] == 0.0 {
+            return 0.0;
+        }
+        let mut interval = [0.0, 1.0];
+        if low_y < -0.5 || high_y > 0.5 {
+            let crossings = [(-0.5 - p0[1]) / delta[1], (0.5 - p0[1]) / delta[1]];
+            interval = [
+                crossings[0].min(crossings[1]).max(0.0),
+                crossings[0].max(crossings[1]).min(1.0),
+            ];
+            if interval[0] >= interval[1] {
+                return 0.0;
+            }
+        }
+        let width = interval[1] - interval[0];
+        let dy = width * delta[1];
+        let midpoint = 0.5 * (interval[0] + interval[1]);
+        let x = (1.0 - midpoint) * p0[0] + midpoint * p2[0];
+        let half_span = 0.5 * width * delta[0].abs();
+        let lo = x - half_span + 0.5;
+        let hi = x + half_span + 0.5;
+        if hi <= 0.0 {
+            return 0.0;
+        }
+        if lo >= 1.0 {
+            return f64::from(dy);
+        }
+        if lo >= 0.0 && hi <= 1.0 {
+            return f64::from(dy * (x + 0.5));
+        }
+        let (r0, r1) = (lo.clamp(0.0, 1.0), hi.clamp(0.0, 1.0));
+        f64::from(dy * (0.5 * (r1 - r0) * (r1 + r0) + (hi - lo.max(1.0)).max(0.0)) / (hi - lo))
+    }
+
+    #[test]
+    fn event_flux_line_kernel_preserves_tiny_slopes_and_clipped_area() {
+        let cases = [
+            [[-0.5, -0.5], [0.5, 0.5]],
+            [[0.5, -0.5], [0.5, 0.5]],
+            [[-0.5, -0.5], [-0.5, 0.5]],
+            [[-1.0, 0.0], [1.0, 1e-10]],
+            [[-1.0, 0.0], [1.0, -1e-10]],
+            [[-1e6, 0.0], [1e6, 1e-6]],
+            [[-1000.0, -1000.0], [1000.0, 1000.0]],
+            [[0.0, -1000.0], [1e-10, 1000.0]],
+            [[-1.0, -1.0], [1.0, -1.0]],
+            [[0.1, 0.1], [0.1, 0.1]],
+        ];
+        for [p0, p2] in cases {
+            let p1 = std::array::from_fn(|i| 0.5 * (p0[i] + p2[i]));
+            let reference = sorted_reference([p0, p1, p2]);
+            let tolerance = 1e-4 * reference.abs().max(1e-12);
+            assert!(
+                (direct_line_flux(p0, p2) - reference).abs() < tolerance,
+                "{p0:?}, {p2:?}: {} != {reference}",
+                direct_line_flux(p0, p2)
+            );
+            assert!((direct_line_flux(p2, p0) + reference).abs() < tolerance);
+        }
+    }
+
+    #[test]
+    fn event_flux_handles_tangencies_degeneracy_and_corner_endpoints() {
+        let cases = [
+            [[-0.5, -0.5], [0.0, 0.0], [0.5, 0.5]],
+            [[0.5, -0.5], [0.5, 0.0], [0.5, 0.5]],
+            [[-0.5, -0.5], [-0.5, 0.0], [-0.5, 0.5]],
+            [[1.5, -0.5], [-0.5, 0.0], [1.5, 0.5]],
+            [[-1.5, -0.5], [0.5, 0.0], [-1.5, 0.5]],
+            [[-0.5, 1.5], [0.0, -0.5], [0.5, 1.5]],
+            [[-0.2, 0.1]; 3],
+            [[-1000.0, -1000.0], [0.0, 0.0], [1000.0, 1000.0]],
+            [[0.1, -1.0], [0.1000001, 0.0], [0.1, 1.0]],
+        ];
+        for points in cases {
+            let expected = sorted_reference(points);
+            assert!(
+                (interval_flux(points) - expected).abs() < 1e-4,
+                "{points:?}: {} != {expected}",
+                interval_flux(points)
+            );
+            let reversed = [points[2], points[1], points[0]];
+            assert!((interval_flux(reversed) + expected).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn event_flux_matches_sorted_integrals_across_random_affine_footprints() {
+        let mut seed = 0x5eed1234_u32;
+        let mut random = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as f32 / 16777216.0
+        };
+        for i in 0..4000 {
+            let scale = [0.001, 0.1, 1.0, 8.0, 128.0, 1000.0][i % 6];
+            let angle = random() * std::f32::consts::TAU;
+            let shear = 3.0 * random() - 1.5;
+            let phase = [random() - 0.5, random() - 0.5];
+            let points: [Point; 3] = std::array::from_fn(|_| {
+                let x = 2.0 * random() - 1.0;
+                let y = 2.0 * random() - 1.0;
+                [
+                    scale * (angle.cos() * x + (shear - angle.sin()) * y) + phase[0],
+                    scale * (angle.sin() * x + angle.cos() * y) + phase[1],
+                ]
+            });
+            let expected = sorted_reference(points);
+            let actual = interval_flux(points);
+            assert!(
+                (actual - expected).abs() < 0.001,
+                "case {i}: {points:?}: {actual} != {expected}"
+            );
+        }
     }
 }

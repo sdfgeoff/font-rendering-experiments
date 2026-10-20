@@ -10,6 +10,7 @@ use affine_coverage_renderer::AffineCoverageRenderer;
 use analytic_haar_renderer::AnalyticHaarRenderer;
 use anyhow::{Context as _, Result, bail};
 use area_quadtree_renderer::IntegratedAreaTreeRenderer;
+use bilinear_area_renderer::BilinearAreaRenderer;
 use bitmap_renderer::BitmapRenderer;
 use cell_axial_renderer::CellAxialRenderer;
 use compact_flux_bvh_renderer::CompactFluxBvhRenderer;
@@ -22,6 +23,7 @@ use curve_residual_tree_renderer::CurveResidualTreeRenderer;
 use direct_outline_renderer::DirectOutlineRenderer;
 use edge_flux_renderer::EdgeFluxRenderer;
 use eframe::{egui, glow, glow::HasContext as _};
+use event_flux_renderer::EventFluxRenderer;
 use ewa_coverage_renderer::EwaCoverageRenderer;
 use exact_strip_renderer::ExactAreaStripRenderer;
 use flux_bvh_renderer::FluxBvhRenderer;
@@ -917,6 +919,12 @@ fn approach_summary(id: &str) -> &'static str {
         "edge-flux" => {
             "Maps original directed line and quadratic segments into the derivative-defined unit pixel. Green's theorem turns covered area into a sum of closed-form clamped boundary-flux integrals, avoiding interior tessellation, raster sampling, and inside/outside probes."
         }
+        "event-flux" => {
+            "Integrates original quadratic outlines by intersecting parameter intervals instead of sorting pixel-edge crossings. It retains the full oriented pixel footprint and exact boundary integral, with no hierarchy or raster approximation; perspective uses a local affine footprint."
+        }
+        "bilinear-area" => {
+            "Integrates a bilinear coverage field over each oriented pixel parallelogram using exact clipped-polygon moments. Its work is bounded independently of outline complexity, but the finite coverage pyramid still limits sharpness and magnification."
+        }
         "half-edge-flux" => {
             "Runs the same closed-form Green-theorem area integral as edge flux, but stores the original line and quadratic control points in an RGBA16F texture. It tests the bandwidth and memory benefit of half precision against its coordinate-quantization error."
         }
@@ -975,6 +983,7 @@ fn technique_registry() -> Vec<TechniqueEntry> {
     add!("coverage-pyramid", CoveragePyramidRenderer);
     add!("ewa-coverage", EwaCoverageRenderer);
     add!("affine-coverage", AffineCoverageRenderer);
+    add!("bilinear-area", BilinearAreaRenderer);
     add!("analytic-haar", AnalyticHaarRenderer);
     add!("spline-area-tree", SplineAreaTreeRenderer);
     add!("area-quadtree", IntegratedAreaTreeRenderer);
@@ -1011,6 +1020,7 @@ fn technique_registry() -> Vec<TechniqueEntry> {
     add!("triangle-area", TriangleAreaRenderer);
     add!("direct-outline", DirectOutlineRenderer);
     add!("edge-flux", EdgeFluxRenderer);
+    add!("event-flux", EventFluxRenderer);
     add!("half-edge-flux", HalfEdgeFluxRenderer);
     add!("packed-edge-flux", PackedEdgeFluxRenderer);
     add!("flux-bvh", FluxBvhRenderer);
@@ -1329,7 +1339,7 @@ mod tests {
     #[test]
     fn technique_registry_is_lazy() {
         let registry = technique_registry();
-        assert_eq!(registry.len(), 53);
+        assert_eq!(registry.len(), 55);
         assert_eq!(registry.iter().filter(|entry| entry.visible).count(), 2);
         assert!(registry.iter().all(|entry| entry.renderer.is_none()));
     }

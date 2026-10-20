@@ -11,6 +11,7 @@ use affine_coverage_renderer::AffineCoverageRenderer;
 use analytic_haar_renderer::AnalyticHaarRenderer;
 use anyhow::{Context as _, Result, bail};
 use area_quadtree_renderer::IntegratedAreaTreeRenderer;
+use bilinear_area_renderer::BilinearAreaRenderer;
 use bitmap_renderer::BitmapRenderer;
 use cell_axial_renderer::CellAxialRenderer;
 use compact_flux_bvh_renderer::CompactFluxBvhRenderer;
@@ -22,6 +23,7 @@ use curvature_sdf_renderer::CurvatureSdfRenderer;
 use curve_residual_tree_renderer::CurveResidualTreeRenderer;
 use direct_outline_renderer::DirectOutlineRenderer;
 use edge_flux_renderer::EdgeFluxRenderer;
+use event_flux_renderer::EventFluxRenderer;
 use ewa_coverage_renderer::EwaCoverageRenderer;
 use exact_strip_renderer::ExactAreaStripRenderer;
 use flux_bvh_renderer::FluxBvhRenderer;
@@ -99,7 +101,23 @@ fn main() -> Result<()> {
                 px: 8.0,
             }],
         },
+        BenchmarkWorkload::Cjk => Workload {
+            name: "Japanese 8 px text",
+            kind: WorkloadKind::LoremIpsum,
+            runs: vec![TextRun {
+                text: "日本語の文字を小さく正確に表示する。東京大阪京都、春夏秋冬、山川森林。 "
+                    .repeat(160),
+                px: 8.0,
+            }],
+        },
     };
+    if workload_kind == BenchmarkWorkload::Cjk {
+        for character in workload.runs[0].text.chars().filter(|c| !c.is_whitespace()) {
+            if font.face().glyph_index(character).is_none() {
+                bail!("CJK workload requires a font containing {character:?}");
+            }
+        }
+    }
     let layout = LayoutEngine.layout(
         &font,
         &workload,
@@ -243,6 +261,12 @@ fn main() -> Result<()> {
     let started = Instant::now();
     let strip_cells = StripCellRenderer::new(gl.clone(), &font, &layout)?;
     let strip_cells_build = started.elapsed();
+    let started = Instant::now();
+    let event_flux = EventFluxRenderer::new(gl.clone(), &font, &layout)?;
+    let event_flux_build = started.elapsed();
+    let started = Instant::now();
+    let bilinear_area = BilinearAreaRenderer::new(gl.clone(), &font, &layout)?;
+    let bilinear_area_build = started.elapsed();
     let started = Instant::now();
     let sdf = SdfRenderer::new(gl.clone(), &font, &layout)?;
     let sdf_build = started.elapsed();
@@ -416,6 +440,12 @@ fn main() -> Result<()> {
         benchmark(&gl, "Edge flux integration", || {
             edge_flux.render([WIDTH as f32, HEIGHT as f32])
         }),
+        benchmark(&gl, "Event-integrated flux", || {
+            event_flux.render([WIDTH as f32, HEIGHT as f32])
+        }),
+        benchmark(&gl, "Bilinear area integration", || {
+            bilinear_area.render([WIDTH as f32, HEIGHT as f32])
+        }),
         benchmark(&gl, "Half edge flux", || {
             half_edge_flux.render([WIDTH as f32, HEIGHT as f32])
         }),
@@ -549,6 +579,8 @@ fn main() -> Result<()> {
         ("Implicit quadrature", implicit_quadrature_build),
         ("Direct outline", direct_build),
         ("Edge flux integration", edge_flux_build),
+        ("Event-integrated flux", event_flux_build),
+        ("Bilinear area integration", bilinear_area_build),
         ("Half edge flux", half_edge_flux_build),
         ("Packed edge flux", packed_edge_flux_build),
         ("Flux BVH", flux_bvh_build),
@@ -682,6 +714,9 @@ fn benchmark_focused(
     focused: &str,
 ) -> Result<()> {
     let run_exact = focused.split(',').any(|name| name == "exact-strips");
+    let run_event = focused.split(',').any(|name| name == "event-flux");
+    let run_bilinear = focused.split(',').any(|name| name == "bilinear-area");
+    let run_slug = focused.split(',').any(|name| name == "slug");
     let run_edge_flux = focused.split(',').any(|name| name == "edge-flux");
     let run_half_edge_flux = focused.split(',').any(|name| name == "half-edge-flux");
     let run_packed_edge_flux = focused.split(',').any(|name| name == "packed-edge-flux");
@@ -712,6 +747,9 @@ fn benchmark_focused(
         .any(|name| name == "half-low-rank-integral");
     let run_curve_residual = focused.split(',').any(|name| name == "curve-residual-tree");
     if !run_exact
+        && !run_event
+        && !run_bilinear
+        && !run_slug
         && !run_edge_flux
         && !run_half_edge_flux
         && !run_packed_edge_flux
@@ -739,13 +777,65 @@ fn benchmark_focused(
         && !run_curve_residual
     {
         bail!(
-            "focused benchmark supports coverage-pyramid, ewa-coverage, affine-coverage, triangle-area, edge-flux, half-edge-flux, packed-edge-flux, flux-bvh, compact-flux-bvh, polygon-flux, sdf, msdf, signed-displacement-field, covariant-sdf, unit-normal-sdf, spline-area-tree, area-quadtree, exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, spectral-glyph, legendre-glyph, low-rank-integral, half-low-rank-integral, and curve-residual-tree"
+            "focused benchmark supports event-flux, bilinear-area, slug, coverage-pyramid, ewa-coverage, affine-coverage, triangle-area, edge-flux, half-edge-flux, packed-edge-flux, flux-bvh, compact-flux-bvh, polygon-flux, sdf, msdf, signed-displacement-field, covariant-sdf, unit-normal-sdf, spline-area-tree, area-quadtree, exact-strips, interval-strips, full-moment-grid, cubic-moment-grid, spectral-glyph, legendre-glyph, low-rank-integral, half-low-rank-integral, and curve-residual-tree; add reference for new-experiment catalog metrics"
         );
     }
     println!("Font: {} ({})", font.summary().family, font_path.display());
     println!("GPU: {gl_description}");
+    println!(
+        "Workload: {} glyphs, {WARMUP_FRAMES} warmup and {SAMPLES} measured frames",
+        layout.glyphs.len()
+    );
+    let reference_alpha = if focused.split(',').any(|name| name == "reference") {
+        let renderer = ReferenceRenderer::new(gl.clone(), font, layout)?;
+        Some(
+            benchmark_n(gl, "8×8 outline reference", 1, 1, || {
+                renderer.render([WIDTH as f32, HEIGHT as f32])
+            })
+            .alpha,
+        )
+    } else {
+        None
+    };
     println!("| Renderer | GPU p50 | GPU p95 | VRAM | Build |");
     println!("|---|---:|---:|---:|---:|");
+    macro_rules! focused_renderer {
+        ($enabled:expr, $renderer:ty, $name:literal) => {
+            if $enabled {
+                let started = Instant::now();
+                let renderer = <$renderer>::new(gl.clone(), font, layout)?;
+                let build = started.elapsed();
+                let result =
+                    benchmark(gl, $name, || renderer.render([WIDTH as f32, HEIGHT as f32]));
+                println!(
+                    "| {} | {:.3} ms | {:.3} ms | {:.1} KiB | {:.3} ms |",
+                    result.name,
+                    millis(result.gpu_p50),
+                    millis(result.gpu_p95),
+                    result.metrics.gpu_bytes as f64 / 1024.0,
+                    millis(build)
+                );
+                if let Some(reference) = &reference_alpha {
+                    println!(
+                        "CATALOG|{}|{}|{:.3}|{:.3}|{:.3}|{:.1}",
+                        font_path.file_name().unwrap().to_string_lossy(),
+                        result.name,
+                        glyph_alpha_mae(&result.alpha, reference),
+                        millis(result.gpu_p50),
+                        millis(result.gpu_p95),
+                        result.metrics.gpu_bytes as f64 / 1024.0
+                    );
+                }
+            }
+        };
+    }
+    focused_renderer!(run_event, EventFluxRenderer, "Event-integrated flux");
+    focused_renderer!(
+        run_bilinear,
+        BilinearAreaRenderer,
+        "Bilinear area integration"
+    );
+    focused_renderer!(run_slug, SlugRenderer, "Slug bands");
     if run_edge_flux {
         let started = Instant::now();
         let renderer = EdgeFluxRenderer::new(gl.clone(), font, layout)?;
@@ -1207,6 +1297,7 @@ enum BenchmarkWorkload {
     SizeLadder,
     Tiny,
     Glyph(char),
+    Cjk,
 }
 
 fn benchmark_args() -> Result<(PathBuf, BenchmarkWorkload, Option<String>)> {
@@ -1225,6 +1316,11 @@ fn benchmark_args() -> Result<(PathBuf, BenchmarkWorkload, Option<String>)> {
                 bail!("choose only one benchmark workload");
             }
             workload = BenchmarkWorkload::Tiny;
+        } else if argument == "--cjk" {
+            if workload != BenchmarkWorkload::Normal {
+                bail!("choose only one benchmark workload");
+            }
+            workload = BenchmarkWorkload::Cjk;
         } else if argument == "--glyph" {
             if workload != BenchmarkWorkload::Normal {
                 bail!("choose only one benchmark workload");
@@ -1254,7 +1350,7 @@ fn benchmark_args() -> Result<(PathBuf, BenchmarkWorkload, Option<String>)> {
             font_path = Some(PathBuf::from(argument));
         } else {
             bail!(
-                "usage: benchmark [FONT.ttf] [--size-ladder|--tiny|--glyph CHARACTER] [--only exact-strips,interval-strips]"
+                "usage: benchmark [FONT.ttf] [--size-ladder|--tiny|--glyph CHARACTER|--cjk] [--only event-flux,bilinear-area,edge-flux]"
             );
         }
     }
